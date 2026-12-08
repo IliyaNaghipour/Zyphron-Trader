@@ -16,7 +16,7 @@ class Settings(BaseSettings):
     STRATEGY_MODE: Literal["CORE_5_3", "PARITY_5_2"] = "CORE_5_3"
     DB_PATH: str = "/root/pip-core-53/data/demo_ledger.db"
     LOG_LEVEL: str = "INFO"
-    APP_DOMAIN: str = "app.YOUR_DOMAIN.com"
+    APP_DOMAIN: str = "zafroon.zyphron.ir"
 
     CTRADER_CLIENT_ID: str = ""
     CTRADER_CLIENT_SECRET: str = ""

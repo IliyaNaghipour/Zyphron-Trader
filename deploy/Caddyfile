@@ -1,4 +1,4 @@
-app.YOUR_DOMAIN.com {
+zafroon.zyphron.ir {
     encode zstd gzip
 
     handle /api/* {

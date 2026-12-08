@@ -13,7 +13,7 @@ from fundamental.calendar_client import (
 from fundamental.fred_alfred import FredAlfredClient, query_observations_pit
 from fundamental.macro_proxies import compute_synthetic_dxy
 from fundamental.macro_scorer import compute_macro_bias, compute_surprise_z, evaluate_news_guard
-from fundamental.models import EconomicEvent, MacroObservation
+from fundamental.models import EconomicEvent
 from fundamental.shock_feeds import FedPressRssClient, GdeltClient
 
 

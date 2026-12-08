@@ -1,6 +1,6 @@
 import math
 
-from core.indicators import chop, ker, tv_ema, tv_pivothigh, tv_pivotlow, tv_rma, tv_tr, tv_adx
+from core.indicators import chop, ker, tv_adx, tv_ema, tv_pivothigh, tv_pivotlow, tv_rma, tv_tr
 
 
 def test_tv_rma_reference_value():

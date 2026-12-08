@@ -23,8 +23,8 @@ export class ChartManager {
 
   constructor(container: HTMLElement) {
     this.chart = createChart(container, {
-      attributionLogo: true,
       layout: {
+        attributionLogo: true,
         background: { type: ColorType.Solid, color: "#0d1117" },
         textColor: "#c9d1d9",
       },

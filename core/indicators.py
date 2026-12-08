@@ -177,10 +177,7 @@ class Resampler:
         if tf == "1M":
             return _month_start_ms(ts_ms), _next_month_start_ms(ts_ms)
         period = TF_MS[tf]
-        if tf == "1D":
-            start = ((ts_ms - self.anchor_ms) // period) * period + self.anchor_ms
-        else:
-            start = (ts_ms // period) * period
+        start = ((ts_ms - self.anchor_ms) // period) * period + self.anchor_ms if tf == "1D" else (ts_ms // period) * period
         return start, start + period
 
     def push(self, bar: Bar) -> list[Bar]:

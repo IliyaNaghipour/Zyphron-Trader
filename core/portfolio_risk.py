@@ -60,7 +60,7 @@ def pearson_corr(xs: list[float], ys: list[float]) -> float:
     y = ys[-n:]
     mx = sum(x) / n
     my = sum(y) / n
-    num = sum((a - mx) * (b - my) for a, b in zip(x, y))
+    num = sum((a - mx) * (b - my) for a, b in zip(x, y, strict=True))
     dx = math.sqrt(sum((a - mx) ** 2 for a in x))
     dy = math.sqrt(sum((b - my) ** 2 for b in y))
     if dx <= 1e-12 or dy <= 1e-12:

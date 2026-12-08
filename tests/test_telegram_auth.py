@@ -27,6 +27,7 @@ def _build_signed_init_data(bot_token: str, admin_id: int, auth_date: int) -> st
 def test_tma_init_data_and_jwt():
     pytest.importorskip("jwt")
     import jwt
+
     from api.auth_tma import create_session_jwt, verify_session_jwt, verify_telegram_init_data
 
     token = "123456:ABC-DEF_test_token"

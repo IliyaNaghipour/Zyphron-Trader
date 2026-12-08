@@ -1,8 +1,8 @@
 import sqlite3
 import threading
 
-from storage.db import Database
 from storage import repositories as repo
+from storage.db import Database
 
 
 def make(tmp_path):
@@ -27,7 +27,7 @@ def test_concurrent_reader_writer_checkpoint(tmp_path):
             while not stop.is_set():
                 with db.read() as c:
                     c.execute("SELECT COUNT(*) FROM runtime_state").fetchone()
-        except Exception as e:  # noqa: BLE001
+        except Exception as e:
             errors.append(e)
 
     t = threading.Thread(target=reader)

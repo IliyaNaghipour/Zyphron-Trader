@@ -1,7 +1,13 @@
 from datetime import date, datetime, timezone
 
-from core.sessions import (classify, entry_window, in_rollover_blackout, is_trading_allowed, range_window,
-                           weekend_guard_stage)
+from core.sessions import (
+    classify,
+    entry_window,
+    in_rollover_blackout,
+    is_trading_allowed,
+    range_window,
+    weekend_guard_stage,
+)
 
 U = timezone.utc
 

@@ -49,9 +49,9 @@ class SteppedDerisker:
             self.tier = max(self.tier, 2)
             self._tier2_peak_dd = max(self._tier2_peak_dd, cur_dd_pct)
         elif cur_dd_pct >= 3.0:
-            if self.tier < 1:
-                self.tier = 1
-            elif self.tier == 2 and (cur_dd_pct < 3.5 or (self._clean_trades >= 10 and cur_dd_pct <= 0.5 * self._tier2_peak_dd)):
+            if self.tier < 1 or (
+                self.tier == 2 and (cur_dd_pct < 3.5 or (self._clean_trades >= 10 and cur_dd_pct <= 0.5 * self._tier2_peak_dd))
+            ):
                 self.tier = 1
         else:
             if self.tier == 2 and cur_dd_pct < 3.5:

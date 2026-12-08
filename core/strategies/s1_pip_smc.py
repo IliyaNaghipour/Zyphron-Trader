@@ -18,7 +18,8 @@ from core.market_structure import MarketStructureEngine
 from core.models import Bar, Signal
 from core.ob_fvg_engine import OBFVGEngine
 from core.patterns import FlagDetector, Pattern123Detector
-from core.sessions import classify as classify_session, is_trading_allowed
+from core.sessions import classify as classify_session
+from core.sessions import is_trading_allowed
 from core.strategies.base import BaseStrategy
 
 

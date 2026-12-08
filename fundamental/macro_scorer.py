@@ -61,11 +61,10 @@ def evaluate_news_guard(
                 state.entry_blocked = True
                 state.reason = f"TIER1_REOPEN_GATE:{ev.name}"
 
-        elif ev.tier == 2:
-            if -10.0 <= diff_min <= 15.0:
-                state.entry_blocked = True
-                if not state.reason:
-                    state.reason = f"TIER2_WINDOW:{ev.name}"
+        elif ev.tier == 2 and -10.0 <= diff_min <= 15.0:
+            state.entry_blocked = True
+            if not state.reason:
+                state.reason = f"TIER2_WINDOW:{ev.name}"
 
         # Post-news shock (PIT enforced: available_at_utc <= current_utc)
         if (

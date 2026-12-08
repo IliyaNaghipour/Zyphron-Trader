@@ -90,7 +90,7 @@ class FinanceCalendarClient:
             collected: list[EconomicEvent] = []
             restarted = False
             while True:
-                params = {
+                params: dict[str, str | int] = {
                     "start": start_utc.strftime("%Y-%m-%dT%H:%M:%SZ"),
                     "end": end_utc.strftime("%Y-%m-%dT%H:%M:%SZ"),
                     "page": page,

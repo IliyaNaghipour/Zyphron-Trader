@@ -94,7 +94,8 @@ def test_123_and_flag_lock():
         (None, None, 21.0),
     ]
     outs = [p.update(i, ph, pl, c) for i, (ph, pl, c) in enumerate(seq)]
-    assert outs[3].bull_123 is True
+    assert outs[3].bull_123 is True and outs[3].bp3 == 12.0
+    assert p.b_stage == 0  # CORE_5_3 resets immediately without wasting 1 bar
 
     fd = FlagDetector(flag_trade_enabled=False)
     sig = fd.update(15, [100.0 + i for i in range(16)], [98.0 + i for i in range(16)], [99.0 + i for i in range(16)], [100.0] * 16, 1.0)

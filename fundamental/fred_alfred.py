@@ -25,7 +25,7 @@ class FredAlfredClient:
 
     def fetch_initial_releases(self, series_id: str) -> list[MacroObservation]:
         """Fetch ALFRED initial releases (output_type=4) without future revision leakage."""
-        params = {
+        params: dict[str, str | int] = {
             "series_id": series_id,
             "api_key": self.api_key,
             "file_type": "json",

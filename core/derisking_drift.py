@@ -118,6 +118,7 @@ class ExecutionDriftMonitor:
     def __init__(self, baseline_slippage: float, baseline_spread: float, window: int = 20, mult: float = 1.8) -> None:
         self.baseline_slippage = baseline_slippage
         self.baseline_spread = baseline_spread
+        self.window = window
         self.mult = mult
         self._slips: deque[float] = deque(maxlen=window)
         self._spreads: deque[float] = deque(maxlen=window)
@@ -125,7 +126,7 @@ class ExecutionDriftMonitor:
     def record(self, slippage: float, spread: float) -> Optional[str]:
         self._slips.append(slippage)
         self._spreads.append(spread)
-        if len(self._slips) < self._slips.maxlen:  # type: ignore[arg-type]
+        if len(self._slips) < self.window:
             return None
         avg_slip = sum(self._slips) / len(self._slips)
         avg_spread = sum(self._spreads) / len(self._spreads)

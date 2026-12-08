@@ -88,6 +88,7 @@ class Pattern123Detector:
         elif self.b_stage in (4, 5):
             self._reset_bull()
 
+        bp3_out = self.b_p3
         if self.mode == "CORE_5_3" and self.b_stage in (4, 5):
             self._reset_bull()
 
@@ -126,14 +127,15 @@ class Pattern123Detector:
         elif self.s_stage in (4, 5):
             self._reset_bear()
 
+        sp3_out = self.s_p3
         if self.mode == "CORE_5_3" and self.s_stage in (4, 5):
             self._reset_bear()
 
         return Pattern123Update(
             bull_123=bull_evt,
             bear_123=bear_evt,
-            bp3=self.b_p3,
-            sp3=self.s_p3,
+            bp3=bp3_out,
+            sp3=sp3_out,
         )
 
 

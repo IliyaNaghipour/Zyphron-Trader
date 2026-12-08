@@ -112,8 +112,6 @@ def create_app(settings: Settings | None = None, csv_path: str = "data/xauusd_15
         except (jwt.InvalidTokenError, PermissionError, ValueError) as exc:
             raise HTTPException(status_code=401, detail=f"Invalid token: {exc}") from exc
 
-    JwtUser = Annotated[dict, Depends(_require_jwt)]
-
     @app.get("/health")
     async def health() -> dict[str, str]:
         return {"status": "ok", "env": cfg.PIP_ENV}
@@ -159,7 +157,7 @@ def create_app(settings: Settings | None = None, csv_path: str = "data/xauusd_15
         return {"access_token": token, "token_type": "bearer", "expires_in": 900}
 
     @app.get("/api/status")
-    async def api_status(_user: JwtUser) -> dict[str, Any]:
+    async def api_status(_user: Annotated[dict, Depends(_require_jwt)]) -> dict[str, Any]:
         mds: MarketDataService = app.state.market_data
         return {
             "env": cfg.PIP_ENV,
@@ -172,7 +170,7 @@ def create_app(settings: Settings | None = None, csv_path: str = "data/xauusd_15
 
     @app.get("/api/candles")
     async def api_candles(
-        _user: JwtUser,
+        _user: Annotated[dict, Depends(_require_jwt)],
         tf: str = Query(default="15m"),
         limit: int = Query(default=500, ge=10, le=2000),
     ) -> dict[str, Any]:
@@ -180,22 +178,22 @@ def create_app(settings: Settings | None = None, csv_path: str = "data/xauusd_15
         return mds.get_candles_payload(tf=tf, limit=limit)
 
     @app.get("/api/mtf")
-    async def api_mtf(_user: JwtUser) -> dict[str, Any]:
+    async def api_mtf(_user: Annotated[dict, Depends(_require_jwt)]) -> dict[str, Any]:
         mds: MarketDataService = app.state.market_data
         return mds.get_mtf_payload()
 
     @app.get("/api/stats")
-    async def api_stats(_user: JwtUser) -> dict[str, Any]:
+    async def api_stats(_user: Annotated[dict, Depends(_require_jwt)]) -> dict[str, Any]:
         mds: MarketDataService = app.state.market_data
         return mds.get_stats_payload()
 
     @app.get("/api/journal")
-    async def api_journal(_user: JwtUser, limit: int = Query(default=30, ge=1, le=200)) -> dict[str, Any]:
+    async def api_journal(_user: Annotated[dict, Depends(_require_jwt)], limit: int = Query(default=30, ge=1, le=200)) -> dict[str, Any]:
         mds: MarketDataService = app.state.market_data
         return {"trades": mds.get_journal_payload(limit=limit)}
 
     @app.get("/api/calendar")
-    async def api_calendar(_user: JwtUser, limit: int = Query(default=20, ge=1, le=100)) -> dict[str, Any]:
+    async def api_calendar(_user: Annotated[dict, Depends(_require_jwt)], limit: int = Query(default=20, ge=1, le=100)) -> dict[str, Any]:
         with app.state.db.read() as c:
             rows = c.execute(
                 "SELECT event_uid, name, currency, impact, tier, release_at_utc, forecast, actual "
@@ -205,13 +203,13 @@ def create_app(settings: Settings | None = None, csv_path: str = "data/xauusd_15
         return {"events": [dict(r) for r in rows]}
 
     @app.post("/api/control/pause")
-    async def api_toggle_pause(_user: JwtUser) -> dict[str, Any]:
+    async def api_toggle_pause(_user: Annotated[dict, Depends(_require_jwt)]) -> dict[str, Any]:
         app.state.control_state["paused"] = not bool(app.state.control_state.get("paused", False))
         repo.set_state(app.state.db, "control_state", app.state.control_state)
         return dict(app.state.control_state)
 
     @app.post("/api/control/shadow")
-    async def api_toggle_shadow(_user: JwtUser) -> dict[str, Any]:
+    async def api_toggle_shadow(_user: Annotated[dict, Depends(_require_jwt)]) -> dict[str, Any]:
         app.state.control_state["shadow"] = not bool(app.state.control_state.get("shadow", False))
         repo.set_state(app.state.db, "control_state", app.state.control_state)
         return dict(app.state.control_state)

@@ -13,3 +13,4 @@
 - تست Chaos 2: چون UFW خروجی را باز گذاشته، باید صریحاً `ufw deny out 5035/tcp` گذاشت و بعد `ufw delete deny out 5035/tcp`.
 - نام استراتژی S2 در دیتابیس: `S2_SESSION`؛ مقادیر `setup_source`: `ASIAN_BO` و `LDN_BO`.
 - Pine ارسال‌شده نسخه CP1-r5 است (Runbook از CP1-r2 نام می‌برد)؛ هدف Parity باید تأیید شود.
+- پکیج ctrader-open-api==0.9.2 دقیقاً Twisted==24.3.0 و pyOpenSSL==24.1.0 را می‌خواهد؛ کف نسخه در pyproject.toml متناسب با آن تنظیم شد.

@@ -32,6 +32,10 @@ export class ChartManager {
         vertLines: { color: "#1c2128" },
         horzLines: { color: "#1c2128" },
       },
+      timeScale: {
+        timeVisible: true,
+        secondsVisible: false,
+      },
       autoSize: true,
     });
 
@@ -59,6 +63,7 @@ export class ChartManager {
 
   setInitialBars(bars: CandlestickData<Time>[]): void {
     this.candleSeries.setData(bars.slice(-500));
+    this.chart.timeScale().fitContent();
   }
 
   updateBar(bar: CandlestickData<Time>): void {

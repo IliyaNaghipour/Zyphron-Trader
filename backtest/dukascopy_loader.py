@@ -35,7 +35,7 @@ def iter_ticks_parquet(path: str | Path, batch_size: int = 50_000) -> Iterator[T
         ts_col = batch.column("ts_ms").to_pylist()
         bid_col = batch.column("bid").to_pylist()
         ask_col = batch.column("ask").to_pylist()
-        for ts_ms, bid, ask in zip(ts_col, bid_col, ask_col):
+        for ts_ms, bid, ask in zip(ts_col, bid_col, ask_col, strict=True):
             yield Tick(ts_ms=int(ts_ms), bid=float(bid), ask=float(ask))
 
 

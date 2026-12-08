@@ -1,14 +1,27 @@
-"""aiogram v3 Dispatcher locked to TELEGRAM_ADMIN_ID with 2-step 30s safety confirmations."""
+"""aiogram v3 Dispatcher locked to TELEGRAM_ADMIN_ID with real /chart, /mtf, /stats & 2-step safety."""
 from __future__ import annotations
 
 import secrets
 import time
 from dataclasses import dataclass
-from typing import Any, Awaitable, Callable
+from typing import Any, Awaitable, Callable, ClassVar
 
+import anyio
 from aiogram import BaseMiddleware, Dispatcher, F, Router
 from aiogram.filters import Command
-from aiogram.types import CallbackQuery, InlineKeyboardButton, InlineKeyboardMarkup, Message, TelegramObject, WebAppInfo
+from aiogram.types import (
+    BufferedInputFile,
+    CallbackQuery,
+    InlineKeyboardButton,
+    InlineKeyboardMarkup,
+    Message,
+    TelegramObject,
+    WebAppInfo,
+)
+
+from bot.chart_snapshot import render_chart_snapshot_png
+from storage import repositories as repo
+from storage.db import Database
 
 
 class AdminOnlyMiddleware(BaseMiddleware):
@@ -38,7 +51,12 @@ class _PendingAction:
 class TwoStepConfirmManager:
     """30-second one-time confirmation gate for PAUSE_NEW_ENTRIES, SHADOW_ONLY, RISK_CHANGE, FLATTEN_ALL."""
 
-    ALLOWED_ACTIONS = {"PAUSE_NEW_ENTRIES", "SHADOW_ONLY", "RISK_CHANGE", "FLATTEN_ALL"}
+    ALLOWED_ACTIONS: ClassVar[frozenset[str]] = frozenset({
+        "PAUSE_NEW_ENTRIES",
+        "SHADOW_ONLY",
+        "RISK_CHANGE",
+        "FLATTEN_ALL",
+    })
 
     def __init__(self, ttl_sec: float = 30.0) -> None:
         self.ttl_sec = ttl_sec
@@ -65,6 +83,9 @@ def build_dispatcher(
     webapp_url: str,
     confirm_mgr: TwoStepConfirmManager | None = None,
     state_ref: dict[str, Any] | None = None,
+    market_data: Any = None,
+    db: Database | None = None,
+    env_name: str = "DEMO",
 ) -> Dispatcher:
     dp = Dispatcher()
     mgr = confirm_mgr or TwoStepConfirmManager()
@@ -81,19 +102,66 @@ def build_dispatcher(
                 [InlineKeyboardButton(text="Open PIP 5.3 Terminal", web_app=WebAppInfo(url=webapp_url))]
             ]
         )
-        await msg.answer("PIP Core 5.3 ready.", reply_markup=kb)
+        await msg.answer(
+            "PIP Core 5.3 ready.\nCommands: /status /stats /mtf /chart /pause /shadow /flatten",
+            reply_markup=kb,
+        )
 
     @router.message(Command("status"))
     async def cmd_status(msg: Message) -> None:
-        await msg.answer(f"paused={state.get('paused', False)} shadow={state.get('shadow', False)}")
+        px = market_data.last_price() if market_data is not None else None
+        reg = market_data.regime_name if market_data is not None else "N/A"
+        await msg.answer(
+            f"PIP Core 5.3 [{env_name}]\n"
+            f"XAUUSD: {px}\n"
+            f"Regime: {reg}\n"
+            f"paused={state.get('paused', False)} | shadow={state.get('shadow', False)}"
+        )
 
     @router.message(Command("stats"))
     async def cmd_stats(msg: Message) -> None:
-        await msg.answer("Stats endpoint active. Open Mini App for full Net P/L & Drawdown breakdown.")
+        if market_data is None:
+            await msg.answer("Market data not loaded.")
+            return
+        st = market_data.get_stats_payload()
+        await msg.answer(
+            f"S1 Stats (Net P/L | XAUUSD 15m)\n"
+            f"Trades: {st['total_trades']} (W:{st['wins']} / L:{st['losses']})\n"
+            f"WinRate: {st['win_rate_pct']}% | PF: {st['profit_factor']}\n"
+            f"Net P/L: ${st['net_profit']} (Comm: ${st['commission']})\n"
+            f"MaxDD: ${st['max_abs_dd']} ({st['max_pct_dd']}%)\n"
+            f"OB: {st['ob_trades']} | 1-2-3: {st['x123_trades']}"
+        )
 
     @router.message(Command("mtf"))
     async def cmd_mtf(msg: Message) -> None:
-        await msg.answer("7TF Matrix: 1m | 5m | 15m | 1H | 4H | 1D | 1M")
+        if market_data is None:
+            await msg.answer("Market data not loaded.")
+            return
+        mtf = market_data.get_mtf_payload()
+        lines = [f"7TF Matrix ({mtf['symbol']}) | Regime: {mtf['regime']}"]
+        for r in mtf["rows"]:
+            if r["status"] == "READY":
+                arrow = "▲" if r["trend"] == 1 else ("▼" if r["trend"] == -1 else "●")
+                lines.append(f"{r['tf']:>3}: {arrow} | EMA {r['ema_dist_pct']:+.2f}% | ATR {r['atr']}")
+            else:
+                lines.append(f"{r['tf']:>3}: {r['status']}")
+        await msg.answer("\n".join(lines))
+
+    @router.message(Command("chart"))
+    async def cmd_chart(msg: Message) -> None:
+        if market_data is None:
+            await msg.answer("Market data not loaded.")
+            return
+        bars, zones = market_data.get_snapshot_bars_and_zones(limit=80)
+        if not bars:
+            await msg.answer("No candles loaded yet.")
+            return
+        png = await anyio.to_thread.run_sync(render_chart_snapshot_png, bars, "XAUUSD 15m (PIP 5.3)", zones)
+        await msg.answer_photo(
+            photo=BufferedInputFile(png, filename="xauusd_15m.png"),
+            caption=f"XAUUSD 15m | Regime: {market_data.regime_name} | Last: {market_data.last_price()}",
+        )
 
     async def _ask_confirm(msg: Message, action: str, label: str) -> None:
         tok = mgr.create(action)
@@ -122,11 +190,13 @@ def build_dispatcher(
             await cb.answer("Expired or invalid confirmation.", show_alert=True)
             return
         if action == "PAUSE_NEW_ENTRIES":
-            state["paused"] = True
+            state["paused"] = not bool(state.get("paused", False))
         elif action == "SHADOW_ONLY":
-            state["shadow"] = True
+            state["shadow"] = not bool(state.get("shadow", False))
         elif action == "FLATTEN_ALL":
             state["flatten_requested"] = True
+        if db is not None:
+            repo.set_state(db, "control_state", state)
         await cb.answer(f"Executed: {action}", show_alert=True)
 
     dp.include_router(router)

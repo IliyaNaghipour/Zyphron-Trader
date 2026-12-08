@@ -26,6 +26,7 @@ def _build_signed_init_data(bot_token: str, admin_id: int, auth_date: int) -> st
 
 def test_tma_init_data_and_jwt():
     pytest.importorskip("jwt")
+    import jwt
     from api.auth_tma import create_session_jwt, verify_session_jwt, verify_telegram_init_data
 
     token = "123456:ABC-DEF_test_token"
@@ -54,10 +55,11 @@ def test_tma_init_data_and_jwt():
     with pytest.raises(PermissionError):
         verify_telegram_init_data(other_qs, token, admin_id)
 
-    jwt_tok = create_session_jwt(admin_id, "secret123", ttl_sec=900)
-    assert verify_session_jwt(jwt_tok, "secret123", admin_id)["sub"] == str(admin_id)
-    with pytest.raises(Exception):
-        verify_session_jwt(jwt_tok, "wrong-secret", admin_id)
+    sec32 = "s" * 32
+    jwt_tok = create_session_jwt(admin_id, sec32, ttl_sec=900)
+    assert verify_session_jwt(jwt_tok, sec32, admin_id)["sub"] == str(admin_id)
+    with pytest.raises(jwt.InvalidTokenError):
+        verify_session_jwt(jwt_tok, "w" * 32, admin_id)
 
 
 def test_two_step_confirm_and_fastapi_endpoints(tmp_path):

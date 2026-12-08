@@ -13,7 +13,7 @@ from core.analytics import (
     update_drawdown,
     update_stats_on_close,
 )
-from core.indicators import tv_atr, tv_ema
+from core.indicators import tv_ema
 from core.market_structure import MarketStructureEngine
 from core.models import Bar, Signal
 from core.ob_fvg_engine import OBFVGEngine
@@ -105,6 +105,15 @@ class S1PipSmcStrategy(BaseStrategy):
         self.pend_dir: int = 0
         self.pend_sl: float = 0.0
 
+        # O(1) incremental EMA / Wilder ATR state (exact parity with tv_ema / tv_atr)
+        self._ef_sum: float = 0.0
+        self._es_sum: float = 0.0
+        self._tr_sum: float = 0.0
+        self._ef: Optional[float] = None
+        self._es: Optional[float] = None
+        self._atr: Optional[float] = None
+        self._prev_close: Optional[float] = None
+
     def on_bar(self, bar: Bar, htf_trend: int = 0, htf_ready: bool = True) -> Optional[Signal]:
         self.opens.append(bar.open)
         self.highs.append(bar.high)
@@ -113,13 +122,50 @@ class S1PipSmcStrategy(BaseStrategy):
         self.volumes.append(bar.volume)
 
         i = len(self.closes) - 1
-        ef_list = tv_ema(self.closes, self.cfg.ema_fast_len)
-        es_list = tv_ema(self.closes, self.cfg.ema_slow_len)
-        atr_list = tv_atr(self.highs, self.lows, self.closes, self.cfg.atr_len)
+        fl = self.cfg.ema_fast_len
+        sl_len = self.cfg.ema_slow_len
+        al = self.cfg.atr_len
 
-        ef = ef_list[i]
-        es = es_list[i]
-        atr_val = atr_list[i]
+        if i < fl:
+            self._ef_sum += bar.close
+            if i == fl - 1:
+                self._ef = self._ef_sum / fl
+        else:
+            assert self._ef is not None
+            alpha_f = 2.0 / (fl + 1.0)
+            self._ef = alpha_f * bar.close + (1.0 - alpha_f) * self._ef
+
+        if i < sl_len:
+            self._es_sum += bar.close
+            if i == sl_len - 1:
+                self._es = self._es_sum / sl_len
+        else:
+            assert self._es is not None
+            alpha_s = 2.0 / (sl_len + 1.0)
+            self._es = alpha_s * bar.close + (1.0 - alpha_s) * self._es
+
+        if self._prev_close is None:
+            tr = bar.high - bar.low
+        else:
+            tr = max(
+                bar.high - bar.low,
+                abs(bar.high - self._prev_close),
+                abs(bar.low - self._prev_close),
+            )
+        self._prev_close = bar.close
+
+        if i < al:
+            self._tr_sum += tr
+            if i == al - 1:
+                self._atr = self._tr_sum / al
+        else:
+            assert self._atr is not None
+            alpha_a = 1.0 / al
+            self._atr = alpha_a * tr + (1.0 - alpha_a) * self._atr
+
+        ef = self._ef
+        es = self._es
+        atr_val = self._atr
         ltf_trend = _eval_trend(bar.close, ef, es)
         htf_safe = htf_trend if htf_ready else (ltf_trend if self.cfg.htf_fallback else 0)
 
@@ -245,6 +291,10 @@ class S1BacktestResult:
     orphan_count: int = 0
     risk_blocked_count: int = 0
     trades: list[ClosedTradeSummary] = field(default_factory=list)
+    equity_curve: list[tuple[int, float]] = field(default_factory=list)
+    markers: list[dict] = field(default_factory=list)
+    active_ob_zones: list[dict] = field(default_factory=list)
+    active_fvg_zones: list[dict] = field(default_factory=list)
 
 
 def _compute_htf_series(bars_15m: list[Bar], bars_1h: Optional[list[Bar]], fast_len: int, slow_len: int) -> list[tuple[int, bool]]:
@@ -288,6 +338,25 @@ def _compute_htf_series(bars_15m: list[Bar], bars_1h: Optional[list[Bar]], fast_
     return out
 
 
+def _close_sim_leg(
+    pos: _ActiveSimPos,
+    qty_close: float,
+    exit_px: float,
+    point_value: float,
+    commission_pct: float,
+) -> float:
+    gross = (
+        (exit_px - pos.entry_price) * qty_close * point_value
+        if pos.direction == 1
+        else (pos.entry_price - exit_px) * qty_close * point_value
+    )
+    exit_comm = exit_px * qty_close * point_value * (commission_pct / 100.0)
+    pos.gross_pl += gross
+    pos.commission += exit_comm
+    pos.remaining_qty = round(pos.remaining_qty - qty_close, 8)
+    return gross - exit_comm
+
+
 def run_s1_backtest(
     bars_15m: list[Bar],
     bars_1h: Optional[list[Bar]] = None,
@@ -307,6 +376,8 @@ def run_s1_backtest(
     stats = TradeStats()
     dd = DrawdownState()
     trades: list[ClosedTradeSummary] = []
+    equity_curve: list[tuple[int, float]] = []
+    markers: list[dict] = []
 
     pending_signal: Optional[Signal] = None
     active: Optional[_ActiveSimPos] = None
@@ -345,6 +416,13 @@ def run_s1_backtest(
                     initial_risk_money=abs(fill_px - pending_signal.stop_loss) * sz.qty * point_value,
                     commission=entry_comm,
                 )
+                markers.append({
+                    "time": int(bar.ts_ms // 1000),
+                    "position": "belowBar" if pending_signal.direction == 1 else "aboveBar",
+                    "color": "#26a69a" if pending_signal.direction == 1 else "#ef5350",
+                    "shape": "arrowUp" if pending_signal.direction == 1 else "arrowDown",
+                    "text": pending_signal.setup_source,
+                })
             else:
                 risk_blocked += 1
             pending_signal = None
@@ -357,29 +435,15 @@ def run_s1_backtest(
             )
             tp2_hit = (bar.high >= active.tp2_price) if active.direction == 1 else (bar.low <= active.tp2_price)
 
-            def _close_leg(qty_close: float, exit_px: float) -> None:
-                nonlocal equity
-                assert active is not None
-                gross = (
-                    (exit_px - active.entry_price) * qty_close * point_value
-                    if active.direction == 1
-                    else (active.entry_price - exit_px) * qty_close * point_value
-                )
-                exit_comm = exit_px * qty_close * point_value * (commission_pct / 100.0)
-                active.gross_pl += gross
-                active.commission += exit_comm
-                active.remaining_qty = round(active.remaining_qty - qty_close, 8)
-                equity += gross - exit_comm
-
             if sl_hit:
-                _close_leg(active.remaining_qty, active.stop_loss)
+                equity += _close_sim_leg(active, active.remaining_qty, active.stop_loss, point_value, commission_pct)
                 active.sl_done = True
             else:
                 if tp1_hit and active.leg1_qty > 0:
-                    _close_leg(active.leg1_qty, active.tp1_price)
+                    equity += _close_sim_leg(active, active.leg1_qty, active.tp1_price, point_value, commission_pct)
                     active.tp1_done = True
                 if tp2_hit and active.remaining_qty > 0:
-                    _close_leg(active.remaining_qty, active.tp2_price)
+                    equity += _close_sim_leg(active, active.remaining_qty, active.tp2_price, point_value, commission_pct)
                     active.tp2_done = True
 
             if active.remaining_qty <= 1e-9:
@@ -398,6 +462,14 @@ def run_s1_backtest(
                 )
                 update_stats_on_close(stats, summary)
                 trades.append(summary)
+                exit_tag = "SL" if active.sl_done else ("TP2" if active.tp2_done else "TP1")
+                markers.append({
+                    "time": int(bar.ts_ms // 1000),
+                    "position": "aboveBar" if active.direction == 1 else "belowBar",
+                    "color": "#ef5350" if active.sl_done else "#38bdf8",
+                    "shape": "circle",
+                    "text": exit_tag,
+                })
                 active = None
 
         # 3. Signal generation on closed bar
@@ -407,9 +479,38 @@ def run_s1_backtest(
             pending_signal = sig
 
         update_drawdown(dd, equity, idx)
+        equity_curve.append((int(bar.ts_ms // 1000), round(equity, 2)))
 
     open_net = (active.gross_pl - active.commission) if active is not None else 0.0
     delta_net = abs((stats.net_profit + open_net) - (equity - initial_capital))
+    last_ts = int(bars_15m[-1].ts_ms // 1000) if bars_15m else 0
+    ob_out = [
+        {
+            "id": ob.zone.zone_id,
+            "label": f"OB{'+' if ob.zone.direction == 1 else '-'} {round(ob.zone.score)}",
+            "startTime": int(bars_15m[ob.zone.created_bar].ts_ms // 1000),
+            "endTime": last_ts,
+            "top": ob.zone.top,
+            "bottom": ob.zone.bottom,
+            "direction": ob.zone.direction,
+            "score": round(ob.zone.score, 1),
+        }
+        for ob in strat.zones.ob_zones
+        if ob.zone.created_bar < len(bars_15m)
+    ]
+    fvg_out = [
+        {
+            "id": fz.zone_id,
+            "label": f"FVG{'+' if fz.direction == 1 else '-'}",
+            "startTime": int(bars_15m[fz.created_bar].ts_ms // 1000),
+            "endTime": last_ts,
+            "top": fz.top,
+            "bottom": fz.bottom,
+            "direction": fz.direction,
+        }
+        for fz in strat.zones.fvg_zones
+        if fz.created_bar < len(bars_15m)
+    ]
     return S1BacktestResult(
         mode=cfg.mode,
         bars_count=len(bars_15m),
@@ -421,4 +522,8 @@ def run_s1_backtest(
         orphan_count=0,
         risk_blocked_count=risk_blocked,
         trades=trades,
+        equity_curve=equity_curve,
+        markers=markers,
+        active_ob_zones=ob_out,
+        active_fvg_zones=fvg_out,
     )

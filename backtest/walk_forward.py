@@ -77,7 +77,7 @@ def _peak_rss_mb() -> float:
 
         # Linux ru_maxrss is in KB
         return round(resource.getrusage(resource.RUSAGE_SELF).ru_maxrss / 1024.0, 2)
-    except Exception:
+    except (ImportError, AttributeError):
         return 0.0
 
 

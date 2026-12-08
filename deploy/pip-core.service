@@ -1,0 +1,25 @@
+[Unit]
+Description=PIP Core 5.3 Multi-Strategy Trading Engine (FastAPI + aiogram + cTrader)
+After=network-online.target caddy.service
+Wants=network-online.target
+
+[Service]
+Type=notify
+User=root
+WorkingDirectory=/root/pip-core-53
+EnvironmentFile=/root/pip-core-53/.env
+ExecStart=/root/pip-core-53/.venv/bin/uvicorn api.server:app --host 127.0.0.1 --port 8000 --workers 1
+Restart=on-failure
+RestartSec=10
+StartLimitIntervalSec=300
+StartLimitBurst=5
+WatchdogSec=30
+TimeoutStartSec=90
+MemoryHigh=750M
+MemoryMax=1024M
+OOMPolicy=kill
+StandardOutput=journal
+StandardError=journal
+
+[Install]
+WantedBy=multi-user.target

@@ -1,0 +1,2092 @@
+//@version=6
+// PIP Core 5.3 – Core Refactoring (Checkpoint 1 — Revision 5: Performance Optimized + Mobile Menu + 7TF MTF)
+// یکپارچه: اندیکاتور + موتور بک‌تست، Position Ledger، Risk Engine 2.0، Execution State Machine،
+// موتور ۷ تایم‌فریم (1m, 5m, 15m, 1H, 4H, 1D, 1M) و منوی سریع موبایل — Pine Script v6
+//
+// بهینه‌سازی‌های کلیدی Revision 5 (رفع خطای Script takes too long to calculate بدون حذف هیچ قابلیت):
+//  1. بهینه‌سازی معماری request.security() با dynamic_requests=true:
+//     - حذف کامل فراخوانی‌های تکراری و LTF: روی چارت 15m، تایم‌فریم‌های 1m/5m/15m صفر درخواست
+//       security دارند و 1H از همان درخواست HTF اصلی به‌صورت مشترک استفاده می‌کند.
+//     - بارگذاری تنبل (Lazy Evaluation) برای تایم‌فریم‌های نمایشی MTF (مثل 4H/1D/1M): وقتی فیلتر
+//       تاریخی MTF و هشدار MTF خاموش هستند، این تایم‌فریم‌ها صرفاً روی barstate.islast خوانده
+//       می‌شوند و دیگر روی ۲۰٬۰۰۰ کندل تاریخی تکرار نمی‌شوند (کاهش درخواست‌های تاریخی از ۸ به ۱).
+//  2. حذف ۱۴۰٬۰۰۰ تخصیص شیء UDT در تاریخچه: نگهداری ۷ نمونه ثابت (var MTFSlot) و به‌روزرسانی
+//     درجا (In-Place) صرفاً در کندل‌های مورد نیاز.
+//  3. حذف صدها هزار عملیات گرافیکی تکراری در تاریخچه:
+//     - انتقال تمدید لبه راست باکس‌های OB/FVG (box.set_right) و خطوط ریسک (line.set_x2 / label.set_x)
+//       به barstate.islast (ظاهر نهایی روی چارت ۱۰۰٪ یکسان، کاهش ~۹۹٪ فراخوانی‌های گرافیکی تاریخی).
+//     - ثبت فلگ isHighScore روی OBZone تا box.set_bgcolor فقط هنگام تغییر وضعیت امتیاز فراخوانی شود.
+//  4. بهینه‌سازی حلقه‌ها و رشته‌ها:
+//     - ادغام حلقه انقضای سنی OB و FVG با حلقه اصلی به‌روزرسانی، افزودن break به f_lastOpp و
+//       جستجوهای تکراری/FVG، حذف ۲ حلقه بلااستفاده در حالت خاموش‌بودن نمایش، و محدودکردن ساخت
+//       رشته‌های alert() به barstate.isrealtime.
+//
+// تمام امکانات نسخه r4 (هر ۷ تایم‌فریم، منوی موبایل، مینی‌بار ۱ خطی، Position Ledger با Δ=0،
+// Risk Engine 2.0 و تمام هشدارها) به‌طور کامل و بدون کم‌شدن هیچ قابلیت حفظ شده‌اند.
+
+strategy("PIP Core 5.3 — Fast Mobile + 7TF MTF (CP1-r5) | طلا", shorttitle="PIP 5.3-r5", overlay=true,
+     dynamic_requests=true,
+     initial_capital=10000, default_qty_type=strategy.percent_of_equity, default_qty_value=10,
+     currency=currency.USD, pyramiding=0, process_orders_on_close=true,
+     margin_long=5.0, margin_short=5.0,
+     commission_type=strategy.commission.percent, commission_value=0.02, slippage=2,
+     max_boxes_count=500, max_labels_count=500, max_lines_count=500)
+
+// ───────────────────────── ثابت‌های ماشین حالت، MTF و دقت عددی ─────────────────────────
+int   STATE_IDLE            = 0
+int   STATE_ENTRY_PENDING   = 1
+int   STATE_POSITION_OPEN   = 2
+int   STATE_EXIT_PENDING    = 3
+int   STATE_POSITION_CLOSED = 4
+int   MTF_ST_OFF            = 0
+int   MTF_ST_LTF            = 1
+int   MTF_ST_NODATA         = 2
+int   MTF_ST_READY          = 3
+float BE_EPS                = 1e-8
+int   MAX_STORED_POSITIONS  = 2000
+
+// ───────────────────────── ورودی‌ها (منوی موبایل در خط اول برای دسترسی فوری) ─────────────────────────
+grpMenu    = "📱 منوی سریع پنل‌ها (باز / بسته — مخصوص موبایل)"
+grpTrend   = "روند و تایم بالاتر"
+grpMTF     = "موتور ۷ تایم‌فریم (1m / 5m / 15m / 1H / 4H / 1D / 1M)"
+grpFrac    = "فرکتال"
+grpOB      = "اردر بلاک (طلا)"
+grpFVG     = "گپ ارزش منصفانه"
+grp123     = "الگوی ۱-۲-۳"
+grpFlag    = "پرچم (آزمایشی)"
+grpSess    = "سشن‌ها"
+grpRisk    = "مدیریت ریسک"
+grpSize    = "حجم و مارجین (Risk Engine 2.0)"
+grpRiskCtl = "کنترل‌های ریسک (همه پیش‌فرض خاموش‌اند)"
+grpBT      = "بک‌تست (استراتژی)"
+grpUI      = "رابط کاربری و لایه‌ها (تنظیمات دسکتاپ)"
+grpAlert   = "هشدارها (Signal / Order / Fill / MTF)"
+
+// منوی باز/بسته و نمایش موبایل
+uiMenuMode = input.string("مینی‌بار ۱ خطی (موبایل)", "حالت منو / پنل فعال", options=["بسته (چارت کامل)", "مینی‌بار ۱ خطی (موبایل)", "منو: داشبورد", "منو: ۷ تایم‌فریم (MTF)", "منو: آمار خلاصه", "منو: آمار کامل", "دسکتاپ (همه پنل‌ها هم‌زمان)"], group=grpMenu, tooltip="مینی‌بار ۱ خطی: بهترین حالت برای موبایل (چارت ۹۵٪ باز). بسته: تمام جداول حذف می‌شوند. برای دیدن داشبورد، ۷ تایم‌فریم یا آمار بک‌تست، تب مربوطه را انتخاب کنید.")
+uiMenuPos  = input.string("Bottom Left", "موقعیت منو (حالت موبایل)", options=["Bottom Left", "Bottom Center", "Bottom Right", "Top Left", "Top Center", "Top Right"], group=grpMenu)
+uiTextSize = input.string("ریز (موبایل - Tiny)", "اندازه فونت جداول", options=["خودکار (Auto)", "ریز (موبایل - Tiny)", "کوچک (Small)", "معمولی (Normal)"], group=grpMenu)
+uiBgTransp = input.int(25, "شفافیت پس‌زمینه پنل (۰=مات تا ۸۵=شفاف)", minval=0, maxval=85, step=5, group=grpMenu)
+
+// روند
+emaFastLen  = input.int(50, "میانگین سریع", minval=5, maxval=200, group=grpTrend)
+emaSlowLen  = input.int(200, "میانگین کند", minval=20, maxval=400, group=grpTrend)
+htfMode     = input.string("دستی (htfTF)", "حالت انتخاب تایم‌فریم بالاتر (HTF)", options=["دستی (htfTF)", "خودکار (پله بعدی ۷ تایم‌فریم)"], group=grpTrend)
+htfTF       = input.timeframe("60", "تایم‌فریم بالاتر (حالت دستی)", group=grpTrend)
+obOnlyHTF   = input.bool(true, "اردر بلاک فقط در جهت روند تایم بالاتر", group=grpTrend)
+htfFallback = input.bool(true, "اگر HTF نامعتبر یا کم‌داده است، از روند چارت استفاده کن", group=grpTrend)
+
+// موتور ۷ تایم‌فریم
+mtfEn1m          = input.bool(true, "فعال‌سازی تایم‌فریم ۱ دقیقه (1m)", group=grpMTF)
+mtfEn5m          = input.bool(true, "فعال‌سازی تایم‌فریم ۵ دقیقه (5m)", group=grpMTF)
+mtfEn15m         = input.bool(true, "فعال‌سازی تایم‌فریم ۱۵ دقیقه (15m)", group=grpMTF)
+mtfEn1h          = input.bool(true, "فعال‌سازی تایم‌فریم ۱ ساعته (1H)", group=grpMTF)
+mtfEn4h          = input.bool(true, "فعال‌سازی تایم‌فریم ۴ ساعته (4H)", group=grpMTF)
+mtfEn1d          = input.bool(true, "فعال‌سازی تایم‌فریم ۱ روزه (1D)", group=grpMTF)
+mtfEn1M          = input.bool(true, "فعال‌سازی تایم‌فریم ماهانه (1M)", group=grpMTF)
+mtfCompact       = input.bool(true, "نمایش فشرده ستون‌های MTF (مناسب موبایل)", group=grpMTF)
+useMtfConfluence = input.bool(false, "فیلتر ورود بر اساس هم‌راستایی MTF (پیش‌فرض خاموش)", group=grpMTF, tooltip="خاموش: تایم‌فریم‌های نمایشی فقط روی کندل آخر خوانده می‌شوند (بسیار سریع). روشن: روی کل تاریخچه برای فیلتر بک‌تست محاسبه می‌شوند.")
+mtfMinAgree      = input.int(3, "حداقل تایم‌فریم هم‌جهت برای فیلتر MTF", minval=1, maxval=7, group=grpMTF)
+mtfMaxOppose     = input.int(1, "حداکثر تایم‌فریم مخالف مجاز در فیلتر MTF", minval=0, maxval=6, group=grpMTF)
+
+// فرکتال
+showFractal = input.bool(true, "نمایش فرکتال", group=grpFrac)
+fractalLen  = input.int(2, "تعداد کندل هر طرف فرکتال", minval=1, maxval=5, group=grpFrac)
+
+// اردر بلاک
+showOB           = input.bool(true, "نمایش اردر بلاک", group=grpOB)
+obLookback       = input.int(20, "بازگشت جستجوی کندل مخالف (کندل)", minval=5, maxval=50, group=grpOB)
+obDispATR        = input.float(1.0, "حداقل جابه‌جایی (برابر ATR 14)", minval=0.3, maxval=3.0, step=0.1, group=grpOB)
+obMaxTotal       = input.int(6, "حداکثر باکس اردر بلاک در مجموع (هر دو جهت)", minval=2, maxval=12, group=grpOB)
+obExtend         = input.int(30, "تمدید باکس (کندل)", minval=5, maxval=100, group=grpOB)
+minOBScore       = input.int(55, "حداقل امتیاز OB برای ستاپ و ورود (۰ تا ۱۰۰)", minval=0, maxval=100, group=grpOB)
+showOBScore      = input.bool(true, "نمایش امتیاز روی اردر بلاک", group=grpOB)
+structLookback   = input.int(5, "مهلت تأیید ساختار برای امتیاز OB (کندل)", minval=1, maxval=20, group=grpOB)
+sweepLookback    = input.int(5, "مهلت جاروی نقدینگی برای امتیاز OB (کندل)", minval=1, maxval=20, group=grpOB)
+obMaxAge         = input.int(200, "حداکثر عمر اردر بلاک (کندل)", minval=20, maxval=500, group=grpOB)
+obFirstTouchOnly = input.bool(false, "فقط اولین لمس OB ستاپ بسازد", group=grpOB)
+
+// گپ ارزش منصفانه
+showFVG     = input.bool(true, "نمایش گپ ارزش منصفانه", group=grpFVG)
+fvgMaxTotal = input.int(6, "حداکثر باکس گپ در مجموع (هر دو جهت)", minval=2, maxval=12, group=grpFVG)
+showFVGFil  = input.bool(true, "نمایش درصد پرشدگی گپ", group=grpFVG)
+fvgMaxAge   = input.int(200, "حداکثر عمر گپ (کندل)", minval=20, maxval=500, group=grpFVG)
+fvgExtend   = input.int(30, "تمدید باکس گپ (کندل)", minval=5, maxval=100, group=grpFVG)
+
+// ۱-۲-۳ و پرچم
+show123     = input.bool(true, "الگوی ۱-۲-۳ فعال باشد (نمایش + ورود بک‌تست)", group=grp123)
+max123Age   = input.int(30, "حداکثر عمر الگوی ۱-۲-۳ (کندل)", minval=5, maxval=100, group=grp123)
+showFlag    = input.bool(true, "نمایش پرچم (آزمایشی)", group=grpFlag)
+flagPoleATR = input.float(1.5, "حداقل حرکت میله پرچم (برابر ATR)", minval=0.5, maxval=4.0, step=0.1, group=grpFlag)
+flagMaxRet  = input.float(0.5, "حداکثر اصلاح نسبت به میله", minval=0.2, maxval=0.8, step=0.05, group=grpFlag)
+
+// سشن‌ها
+showSessBG   = input.bool(false, "نمایش پس‌زمینه سشن (پیش‌فرض خاموش)", group=grpSess)
+showAsia     = input.bool(true, "پس‌زمینه سشن آسیا", group=grpSess)
+showLondon   = input.bool(true, "پس‌زمینه سشن لندن", group=grpSess)
+showNY       = input.bool(true, "پس‌زمینه سشن نیویورک", group=grpSess)
+showKillZone = input.bool(true, "پس‌زمینه Kill Zone لندن / نیویورک", group=grpSess)
+showSessHL   = input.bool(false, "نمایش سقف / کف سشن جاری", group=grpSess)
+
+// ریسک
+showRisk  = input.bool(true, "نمایش ورود / حد ضرر / حد سود آخرین ستاپ", group=grpRisk)
+atrBuffer = input.float(0.2, "فاصله حد ضرر از ناحیه (برابر ATR)", minval=0.0, maxval=1.0, step=0.05, group=grpRisk)
+tp1RR     = input.float(2.0, "نسبت حد سود ۱", minval=0.5, maxval=5.0, step=0.5, group=grpRisk)
+tp2RR     = input.float(3.0, "نسبت حد سود ۲", minval=1.0, maxval=6.0, step=0.5, group=grpRisk)
+
+// حجم و مارجین — Risk Engine 2.0
+qtyStep         = input.float(0.01, "گام حجم (حداقل افزایش حجم)", minval=0.001, maxval=10000.0, step=0.001, group=grpSize)
+minQty          = input.float(0.01, "حداقل حجم", minval=0.001, maxval=100000.0, step=0.001, group=grpSize)
+maxQty          = input.float(100.0, "حداکثر حجم", minval=0.01, maxval=10000000.0, step=1.0, group=grpSize)
+maxNotional     = input.float(1000000.0, "حداکثر ارزش اسمی معامله (ارز حساب)", minval=1000.0, maxval=50000000.0, step=1000.0, group=grpSize)
+leverage        = input.float(20.0, "اهرم مرجع محاسبه مارجین", minval=1.0, maxval=500.0, step=1.0, group=grpSize)
+maxMarginUsePct = input.float(100.0, "حداکثر مصرف مارجین (٪ سرمایه)", minval=1.0, maxval=100.0, step=5.0, group=grpSize)
+
+// کنترل‌های ریسک (همه پیش‌فرض خاموش)
+maxDailyLoss       = input.float(0.0, "حداکثر ضرر روزانه (ارز حساب، ۰ = خاموش)", minval=0.0, maxval=100000.0, step=10.0, group=grpRiskCtl)
+maxConsecLosses    = input.int(0, "حداکثر پوزیشن ضررده متوالی (۰ = خاموش)", minval=0, maxval=20, group=grpRiskCtl)
+maxTradesPerDay    = input.int(0, "حداکثر پوزیشن پرشده در روز (۰ = خاموش)", minval=0, maxval=50, group=grpRiskCtl)
+cooldownAfterSL    = input.int(0, "مکث بعد از حد ضرر (کندل، ۰ = خاموش)", minval=0, maxval=100, group=grpRiskCtl)
+maxHoldBars        = input.int(0, "حداکثر مدت نگهداری از زمان Fill واقعی (کندل، ۰ = خاموش)", minval=0, maxval=500, group=grpRiskCtl)
+minATR             = input.float(0.0, "حداقل ATR برای ورود (۰ = خاموش)", minval=0.0, maxval=50.0, step=0.1, group=grpRiskCtl)
+tradeOnlyInSession = input.bool(false, "معامله فقط در سشن لندن یا نیویورک (در 1D/1M غیرفعال خودکار)", group=grpRiskCtl)
+
+// بک‌تست
+useBacktest              = input.bool(true, "بک‌تست فعال باشد (ورود/خروج استراتژی)", group=grpBT)
+riskPct                  = input.float(1.0, "ریسک هر معامله (٪ سرمایه)", minval=0.1, maxval=5.0, step=0.1, group=grpBT)
+startDate                = input.time(timestamp("2024-01-01"), "شروع بک‌تست", group=grpBT)
+endDate                  = input.time(timestamp("2030-01-01"), "پایان بک‌تست (این روز شامل نمی‌شود)", group=grpBT)
+closedProfitIncludesComm = input.bool(true, "closedtrades.profit() کمیسیون را از پیش کم کرده است", group=grpBT)
+
+// رابط کاربری و لایه‌ها (تنظیمات تکمیلی دسکتاپ)
+showL1        = input.bool(true, "لایه ۱ — ضروری (EMA، ساختار، OB باکیفیت، پنل‌ها)", group=grpUI)
+showL2        = input.bool(true, "لایه ۲ — پیشرفته (FVG، Sweep، فرکتال، Premium/Discount، سشن)", group=grpUI)
+showL3        = input.bool(true, "لایه ۳ — ریسک (ورود، حد ضرر، حد سود)", group=grpUI)
+showDashDesk  = input.bool(true, "دسکتاپ: نمایش داشبورد", group=grpUI)
+showMtfDesk   = input.bool(true, "دسکتاپ: نمایش پنل ۷ تایم‌فریم", group=grpUI)
+showStatsDesk = input.bool(true, "دسکتاپ: نمایش جدول آمار بک‌تست", group=grpUI)
+dashPosDesk   = input.string("Top Right", "دسکتاپ: موقعیت داشبورد", options=["Top Right", "Top Left", "Bottom Right", "Bottom Left"], group=grpUI)
+mtfPosDesk    = input.string("Top Left", "دسکتاپ: موقعیت پنل MTF", options=["Top Left", "Bottom Left", "Middle Left", "Middle Right", "Top Center", "Bottom Center"], group=grpUI)
+dashCompact   = input.bool(false, "داشبورد فشرده (۵ ردیفه)", group=grpUI)
+maxLabels     = input.int(20, "حداکثر لیبل قابل مشاهده", minval=5, maxval=50, group=grpUI)
+
+// هشدارها
+alUseJson      = input.bool(false, "خروجی هشدار با فرمت Webhook JSON", group=grpAlert)
+alExecMode     = input.string("Native Fill + Close Summary (No Dup)", "حالت هشدارهای Execution", options=["Native Fill + Close Summary (No Dup)", "Reconciliation alert() Only", "Both (Backend Dedup Required)"], group=grpAlert)
+alOBBull       = input.bool(true, "هشدار لمس اردر بلاک صعودی", group=grpAlert)
+alOBBear       = input.bool(true, "هشدار لمس اردر بلاک نزولی", group=grpAlert)
+alBOSBull      = input.bool(true, "هشدار BOS صعودی", group=grpAlert)
+alBOSBear      = input.bool(true, "هشدار BOS نزولی", group=grpAlert)
+alCHBull       = input.bool(true, "هشدار CHoCH صعودی", group=grpAlert)
+alCHBear       = input.bool(true, "هشدار CHoCH نزولی", group=grpAlert)
+alSwpBull      = input.bool(true, "هشدار جاروی نقدینگی صعودی", group=grpAlert)
+alSwpBear      = input.bool(true, "هشدار جاروی نقدینگی نزولی", group=grpAlert)
+alFVGBull      = input.bool(true, "هشدار ساخت گپ صعودی", group=grpAlert)
+alFVGBear      = input.bool(true, "هشدار ساخت گپ نزولی", group=grpAlert)
+al123Bull      = input.bool(true, "هشدار ۱-۲-۳ صعودی", group=grpAlert)
+al123Bear      = input.bool(true, "هشدار ۱-۲-۳ نزولی", group=grpAlert)
+alFlgBull      = input.bool(true, "هشدار پرچم صعودی (آزمایشی)", group=grpAlert)
+alFlgBear      = input.bool(true, "هشدار پرچم نزولی (آزمایشی)", group=grpAlert)
+alMtfAlignBull = input.bool(false, "هشدار هم‌راستایی صعودی MTF", group=grpAlert)
+alMtfAlignBear = input.bool(false, "هشدار هم‌راستایی نزولی MTF", group=grpAlert)
+alTradeSig     = input.bool(true, "هشدار سیگنال معامله (BUY / SELL SIGNAL)", group=grpAlert)
+alOrderSub     = input.bool(true, "هشدار ارسال سفارش (ENTRY ORDER SUBMITTED)", group=grpAlert)
+alOrderFill    = input.bool(true, "هشدارهای Execution (مطابق حالت alExecMode)", group=grpAlert)
+
+// ───────────────────────── انواع داده (UDT) ─────────────────────────
+type OBZone
+    box   b
+    float top
+    float bottom
+    int   dir
+    int   id
+    float score
+    float baseScore
+    bool  touched
+    bool  inZone
+    bool  mitigated
+    bool  invalid
+    int   bar
+    bool  isHighScore
+
+type FVGZone
+    box   b
+    float top
+    float bottom
+    int   dir
+    int   id
+    float fillPct
+    bool  mitigated
+    bool  invalid
+    bool  fillShown
+    int   bar
+
+type MTFSlot
+    string labelTxt
+    string tfCode
+    bool   enabled
+    bool   isSameChart
+    int    status
+    int    trend
+    float  closeVal
+    float  emaFastVal
+    float  emaSlowVal
+    float  atrVal
+
+type PositionRecord
+    int    posId                = 0
+    string entryId              = ""
+    string src                  = ""
+    int    dir                  = 0
+    float  plannedEntry         = na
+    float  actualEntry          = na
+    int    submitBar            = na
+    int    entryBar             = na
+    int    entryTime            = na
+    bool   countedToday         = false
+    float  stopLoss             = na
+    float  tp1Price             = na
+    float  tp2Price             = na
+    float  plannedQty           = 0.0
+    float  tp1PlannedQty        = 0.0
+    float  tp2PlannedQty        = 0.0
+    float  actualQty            = 0.0
+    float  closedQty            = 0.0
+    float  plannedRiskMoney     = 0.0
+    float  initialRiskMoney     = 0.0
+    bool   riskLocked           = false
+    bool   tp1Executed          = false
+    float  tp1GrossPL           = 0.0
+    float  tp1NetPL             = 0.0
+    float  tp1Qty               = 0.0
+    float  tp1PriceQtySum       = 0.0
+    float  actualTP1Price       = na
+    bool   tp2Executed          = false
+    float  tp2GrossPL           = 0.0
+    float  tp2NetPL             = 0.0
+    float  tp2Qty               = 0.0
+    float  tp2PriceQtySum       = 0.0
+    float  actualTP2Price       = na
+    bool   slExecuted           = false
+    int    slRecordCount        = 0
+    float  slGrossPL            = 0.0
+    float  slNetPL              = 0.0
+    float  slQty                = 0.0
+    float  slPriceQtySum        = 0.0
+    float  actualSLPrice        = na
+    bool   otherExecuted        = false
+    float  otherGrossPL         = 0.0
+    float  otherNetPL           = 0.0
+    float  otherQty             = 0.0
+    float  otherPriceQtySum     = 0.0
+    float  actualOtherPrice     = na
+    string otherExitComment     = ""
+    float  totalExitPriceQtySum = 0.0
+    float  weightedAvgExitPrice = na
+    float  rawClosedPL          = 0.0
+    float  grossPL              = 0.0
+    float  totalCommission      = 0.0
+    float  netPL                = 0.0
+    float  finalRMultiple       = na
+    string finalResult          = "OPEN"
+    string exitReason           = ""
+    int    exitBar              = na
+    int    exitTime             = na
+    bool   isClosed             = false
+
+type TradeStats
+    int   totalTrades         = 0
+    int   wins                = 0
+    int   losses              = 0
+    int   breakeven           = 0
+    int   longTrades          = 0
+    int   longWins            = 0
+    int   shortTrades         = 0
+    int   shortWins           = 0
+    int   tp1Positions        = 0
+    int   tp2Positions        = 0
+    int   slFullPositions     = 0
+    int   slAfterTP1Positions = 0
+    int   otherClosePositions = 0
+    int   obTrades            = 0
+    int   obWins              = 0
+    int   x123Trades          = 0
+    int   x123Wins            = 0
+    float rawClosedPL         = 0.0
+    float grossBeforeComm     = 0.0
+    float totalCommission     = 0.0
+    float netProfit           = 0.0
+    float grossWinNet         = 0.0
+    float grossLossNet        = 0.0
+    float totalR              = 0.0
+    int   rCount              = 0
+    float obNetProfit         = 0.0
+    float x123NetProfit       = 0.0
+    int   curConsecWins       = 0
+    int   maxConsecWins       = 0
+    int   curConsecLosses     = 0
+    int   maxConsecLosses     = 0
+
+type DrawdownState
+    float peakEq           = na
+    float curAbsDD         = 0.0
+    float curPctDD         = 0.0
+    float maxAbsDD         = 0.0
+    float maxPctDD         = 0.0
+    bool  inDrawdown       = false
+    int   ddStartBar       = na
+    int   curDDDuration    = 0
+    int   maxDDDuration    = 0
+    int   lastRecoveryBars = 0
+    int   maxRecoveryBars  = 0
+
+type RiskSizingResult
+    bool   ok
+    float  qty
+    float  plannedRiskMoney
+    float  notionalAcct
+    float  marginAcct
+    string blockReason
+
+// ───────────────────────── توابع کمکی خالص ─────────────────────────
+f_stateName(int st) =>
+    st == STATE_IDLE ? "IDLE" : st == STATE_ENTRY_PENDING ? "ENTRY_PENDING" : st == STATE_POSITION_OPEN ? "OPEN" : st == STATE_EXIT_PENDING ? "EXIT_PEND" : "CLOSED"
+
+f_fmtMoney(float v) =>
+    if na(v)
+        "—"
+    else
+        float clean = math.abs(v) < 1e-6 ? 0.0 : v
+        str.tostring(clean, "#.##")
+
+f_fmtPrice(float v) =>
+    na(v) ? "—" : str.tostring(v, format.mintick)
+
+f_jsonNum(float v, string fmt) =>
+    na(v) ? "null" : str.tostring(v, fmt)
+
+f_resolveTextSize(string opt) =>
+    opt == "خودکار (Auto)" ? size.auto : opt == "کوچک (Small)" ? size.small : opt == "معمولی (Normal)" ? size.normal : size.tiny
+
+f_resolvePos(string p) =>
+    p == "Top Left" ? position.top_left : p == "Top Center" ? position.top_center : p == "Top Right" ? position.top_right : p == "Middle Left" ? position.middle_left : p == "Middle Right" ? position.middle_right : p == "Bottom Center" ? position.bottom_center : p == "Bottom Right" ? position.bottom_right : position.bottom_left
+
+f_evalTrend(float cVal, float efVal, float esVal) =>
+    cVal > efVal and efVal > esVal ? 1 : cVal < efVal and efVal < esVal ? -1 : 0
+
+// تاپل واحد برای تمام درخواست‌های request.security() (عدم Repaint با [1] + lookahead_on)
+f_mtfTuple(int fLen, int sLen) =>
+    float ef = ta.ema(close, fLen)
+    float es = ta.ema(close, sLen)
+    float at = ta.atr(14)
+    [close[1], ef[1], es[1], at[1]]
+
+// به‌روزرسانی درجا (In-Place) روی نمونه‌های ثابت var MTFSlot — صفر تخصیص شیء جدید در تاریخچه
+f_updateMTFSlot(MTFSlot s, bool en, int tfSec, int chartSec, float reqC, float reqEF, float reqES, float reqATR, float curC, float curEF, float curES, float curATR) =>
+    bool isSame   = tfSec == chartSec
+    bool isLtf    = tfSec < chartSec
+    s.enabled     := en
+    s.isSameChart := isSame
+    if not en
+        s.status     := MTF_ST_OFF
+        s.trend      := 0
+        s.closeVal   := na
+        s.emaFastVal := na
+        s.emaSlowVal := na
+        s.atrVal     := na
+    else if isLtf
+        s.status     := MTF_ST_LTF
+        s.trend      := 0
+        s.closeVal   := na
+        s.emaFastVal := na
+        s.emaSlowVal := na
+        s.atrVal     := na
+    else
+        float cV   = isSame ? curC : reqC
+        float efV  = isSame ? curEF : reqEF
+        float esV  = isSame ? curES : reqES
+        float atrV = isSame ? curATR : reqATR
+        s.closeVal   := cV
+        s.emaFastVal := efV
+        s.emaSlowVal := esV
+        s.atrVal     := atrV
+        if na(cV) or na(efV) or na(esV)
+            s.status := MTF_ST_NODATA
+            s.trend  := 0
+        else
+            s.status := MTF_ST_READY
+            s.trend  := f_evalTrend(cV, efV, esV)
+
+f_mtfStatusText(MTFSlot s) =>
+    s.status == MTF_ST_OFF ? "خاموش" : s.status == MTF_ST_LTF ? "LTF" : s.status == MTF_ST_NODATA ? "کم‌داده" : s.trend == 1 ? "صعودی ▲" : s.trend == -1 ? "نزولی ▼" : "خنثی ●"
+
+f_mtfStatusColor(MTFSlot s, int tr) =>
+    int t = math.min(85, tr + 5)
+    s.status == MTF_ST_OFF ? color.new(color.gray, math.min(90, tr + 35)) : s.status == MTF_ST_LTF ? color.new(color.gray, math.min(85, tr + 20)) : s.status == MTF_ST_NODATA ? color.new(color.orange, t) : s.trend == 1 ? color.new(color.green, t) : s.trend == -1 ? color.new(color.red, t) : color.new(color.gray, t)
+
+f_mtfDistText(MTFSlot s) =>
+    if s.status != MTF_ST_READY or na(s.closeVal) or na(s.emaFastVal) or s.emaFastVal == 0
+        "—"
+    else
+        float pct = (s.closeVal - s.emaFastVal) / s.emaFastVal * 100.0
+        (pct >= 0 ? "+" : "") + str.tostring(pct, "#.##") + "٪"
+
+f_cell(table tbl, int c, int r, string txt, color bg, string sz) =>
+    table.cell(tbl, c, r, txt, text_color=color.white, bgcolor=bg, text_size=sz)
+
+f_renderMTFRow(table tbl, int rowIdx, MTFSlot s, bool compact, string sz, int tr) =>
+    string tfTitle = s.labelTxt + (s.isSameChart ? " ★" : "")
+    color  rowBg   = s.isSameChart ? color.new(color.navy, tr) : color.new(#131722, tr)
+    f_cell(tbl, 0, rowIdx, tfTitle, rowBg, sz)
+    f_cell(tbl, 1, rowIdx, f_mtfStatusText(s), f_mtfStatusColor(s, tr), sz)
+    if not compact
+        f_cell(tbl, 2, rowIdx, f_mtfDistText(s), rowBg, sz)
+        f_cell(tbl, 3, rowIdx, s.status == MTF_ST_READY and not na(s.atrVal) ? f_fmtPrice(s.atrVal) : "—", rowBg, sz)
+
+f_buildSignalMsg(string evtType, string channel, string dirStr, string srcStr, float plannedEntry, float slVal, float tp1Val, float tp2Val, string detail) =>
+    if alUseJson
+        '{"system":"PIP_Core_5.3","event":"' + evtType + '","channel":"' + channel + '","source":"tv_signal","symbol":"' + syminfo.tickerid + '","tf":"' + timeframe.period + '","direction":"' + dirStr + '","setup":"' + srcStr + '","planned_entry":' + f_jsonNum(plannedEntry, format.mintick) + ',"sl":' + f_jsonNum(slVal, format.mintick) + ',"tp1":' + f_jsonNum(tp1Val, format.mintick) + ',"tp2":' + f_jsonNum(tp2Val, format.mintick) + ',"detail":"' + detail + '","bar_time":' + str.tostring(time) + '}'
+    else
+        string msg = "PIP 5.3 | " + syminfo.ticker + " | " + timeframe.period + " | " + evtType
+        if dirStr != ""
+            msg += " | " + dirStr
+        if srcStr != ""
+            msg += " | " + srcStr
+        if not na(plannedEntry)
+            msg += " | قیمت " + f_fmtPrice(plannedEntry)
+        if not na(slVal)
+            msg += " | SL " + f_fmtPrice(slVal)
+        if detail != ""
+            msg += " | " + detail
+        msg
+
+f_buildExecMsg(string evtType, string channel, string posIdStr, string legIdStr, string dirStr, string srcStr, float plannedEntry, float actualEntry, float plannedExit, float actualExit, float slVal, float tp1Val, float tp2Val, float qtyVal, float grossPL, float netPL, float commVal, float rVal, string detail) =>
+    if alUseJson
+        '{"system":"PIP_Core_5.3","event":"' + evtType + '","channel":"' + channel + '","source":"tv_emulator","symbol":"' + syminfo.tickerid + '","tf":"' + timeframe.period + '","position_id":"' + posIdStr + '","leg_id":"' + legIdStr + '","direction":"' + dirStr + '","setup":"' + srcStr + '","planned_entry":' + f_jsonNum(plannedEntry, format.mintick) + ',"actual_entry":' + f_jsonNum(actualEntry, format.mintick) + ',"planned_exit":' + f_jsonNum(plannedExit, format.mintick) + ',"actual_exit":' + f_jsonNum(actualExit, format.mintick) + ',"sl":' + f_jsonNum(slVal, format.mintick) + ',"tp1":' + f_jsonNum(tp1Val, format.mintick) + ',"tp2":' + f_jsonNum(tp2Val, format.mintick) + ',"qty":' + f_jsonNum(qtyVal, "#.####") + ',"gross_pl":' + f_jsonNum(grossPL, "#.##") + ',"net_pl":' + f_jsonNum(netPL, "#.##") + ',"commission":' + f_jsonNum(commVal, "#.##") + ',"r_multiple":' + f_jsonNum(rVal, "#.##") + ',"account_ccy":"' + strategy.account_currency + '","detail":"' + detail + '","bar_time":' + str.tostring(time) + '}'
+    else
+        string msg = "PIP 5.3 | " + syminfo.ticker + " | " + timeframe.period + " | " + evtType + " | #" + posIdStr
+        if legIdStr != ""
+            msg += " (" + legIdStr + ")"
+        msg += " | " + dirStr + " | " + srcStr
+        if not na(actualEntry)
+            msg += " | ورود واقعی " + f_fmtPrice(actualEntry) + " (برنامه " + f_fmtPrice(plannedEntry) + ")"
+        else if not na(plannedEntry)
+            msg += " | ورود برنامه " + f_fmtPrice(plannedEntry)
+        if not na(actualExit)
+            msg += " | خروج واقعی " + f_fmtPrice(actualExit) + (not na(plannedExit) ? " (برنامه " + f_fmtPrice(plannedExit) + ")" : "")
+        else if not na(plannedExit)
+            msg += " | خروج برنامه " + f_fmtPrice(plannedExit)
+        if not na(qtyVal)
+            msg += " | حجم " + str.tostring(qtyVal, "#.####")
+        if not na(netPL)
+            msg += " | خالص " + f_fmtMoney(netPL) + " (ناخالص " + f_fmtMoney(grossPL) + ", کمیسیون " + f_fmtMoney(commVal) + ") " + strategy.account_currency
+        if not na(rVal)
+            msg += " | " + str.tostring(rVal, "#.##") + "R"
+        if detail != ""
+            msg += " | " + detail
+        msg
+
+f_calcPositionSize(int dir, float entryPrice, float slPrice, float eq, float acctFxRate, float riskPctIn, float qtyStepIn, float minQtyIn, float maxQtyIn, float maxNotionalIn, float levIn, float maxMarginPctIn) =>
+    float pv   = syminfo.pointvalue
+    float tick = syminfo.mintick
+    if na(pv) or pv <= 0
+        RiskSizingResult.new(false, 0.0, 0.0, 0.0, 0.0, "INVALID_POINTVALUE")
+    else if na(tick) or tick <= 0
+        RiskSizingResult.new(false, 0.0, 0.0, 0.0, 0.0, "INVALID_MINTICK")
+    else if na(acctFxRate) or acctFxRate <= 0
+        RiskSizingResult.new(false, 0.0, 0.0, 0.0, 0.0, "INVALID_FX_RATE")
+    else if na(eq) or eq <= 0
+        RiskSizingResult.new(false, 0.0, 0.0, 0.0, 0.0, "NON_POSITIVE_EQUITY")
+    else if na(entryPrice) or entryPrice <= 0 or na(slPrice)
+        RiskSizingResult.new(false, 0.0, 0.0, 0.0, 0.0, "INVALID_PRICE")
+    else if (dir == 1 and slPrice >= entryPrice) or (dir == -1 and slPrice <= entryPrice)
+        RiskSizingResult.new(false, 0.0, 0.0, 0.0, 0.0, "INVALID_SL_DIRECTION")
+    else if na(qtyStepIn) or qtyStepIn <= 0 or na(levIn) or levIn <= 0
+        RiskSizingResult.new(false, 0.0, 0.0, 0.0, 0.0, "INVALID_SIZE_PARAMS")
+    else
+        float riskDist            = math.abs(entryPrice - slPrice)
+        float riskPerUnitAcct     = riskDist * pv * acctFxRate
+        float notionalPerUnitAcct = entryPrice * pv * acctFxRate
+        if na(riskPerUnitAcct) or riskPerUnitAcct <= 0 or na(notionalPerUnitAcct) or notionalPerUnitAcct <= 0
+            RiskSizingResult.new(false, 0.0, 0.0, 0.0, 0.0, "CONVERSION_FAILED")
+        else
+            float riskMoney     = eq * riskPctIn / 100.0
+            float qtyRaw        = riskMoney / riskPerUnitAcct
+            float qtyByNotional = maxNotionalIn / notionalPerUnitAcct
+            float marginPerUnit = notionalPerUnitAcct / levIn
+            float qtyByMargin   = marginPerUnit > 0 ? (eq * maxMarginPctIn / 100.0) / marginPerUnit : 0.0
+            float qtyLimited    = math.min(qtyRaw, maxQtyIn, qtyByNotional, qtyByMargin)
+            float qtyFloored    = math.floor(qtyLimited / qtyStepIn) * qtyStepIn
+            if na(qtyFloored) or qtyFloored < minQtyIn
+                RiskSizingResult.new(false, 0.0, 0.0, 0.0, 0.0, "QTY_BELOW_MIN")
+            else
+                float plannedRisk = qtyFloored * riskPerUnitAcct
+                float notionalTot = qtyFloored * notionalPerUnitAcct
+                float marginTot   = qtyFloored * marginPerUnit
+                RiskSizingResult.new(true, qtyFloored, plannedRisk, notionalTot, marginTot, "")
+
+f_updateStatsOnClose(TradeStats st, PositionRecord pos) =>
+    st.totalTrades     += 1
+    st.rawClosedPL     += pos.rawClosedPL
+    st.grossBeforeComm += pos.grossPL
+    st.totalCommission += pos.totalCommission
+    st.netProfit       += pos.netPL
+    bool isWin  = pos.finalResult == "WIN"
+    bool isLoss = pos.finalResult == "LOSS"
+    if isWin
+        st.wins            += 1
+        st.grossWinNet     += pos.netPL
+        st.curConsecWins   += 1
+        st.curConsecLosses := 0
+        if st.curConsecWins > st.maxConsecWins
+            st.maxConsecWins := st.curConsecWins
+    else if isLoss
+        st.losses          += 1
+        st.grossLossNet    += -pos.netPL
+        st.curConsecLosses += 1
+        st.curConsecWins   := 0
+        if st.curConsecLosses > st.maxConsecLosses
+            st.maxConsecLosses := st.curConsecLosses
+    else
+        st.breakeven       += 1
+        st.curConsecWins   := 0
+        st.curConsecLosses := 0
+    if pos.dir == 1
+        st.longTrades += 1
+        if isWin
+            st.longWins += 1
+    else
+        st.shortTrades += 1
+        if isWin
+            st.shortWins += 1
+    if pos.tp1Executed
+        st.tp1Positions += 1
+    if pos.tp2Executed
+        st.tp2Positions += 1
+    if pos.slExecuted
+        if pos.tp1Executed
+            st.slAfterTP1Positions += 1
+        else
+            st.slFullPositions += 1
+    if pos.otherExecuted
+        st.otherClosePositions += 1
+    if not na(pos.finalRMultiple)
+        st.totalR += pos.finalRMultiple
+        st.rCount += 1
+    if str.startswith(pos.src, "OB")
+        st.obTrades    += 1
+        st.obNetProfit += pos.netPL
+        if isWin
+            st.obWins += 1
+    else if pos.src == "123"
+        st.x123Trades    += 1
+        st.x123NetProfit += pos.netPL
+        if isWin
+            st.x123Wins += 1
+
+f_updateDrawdown(DrawdownState dd, float eq, int curBar) =>
+    if na(dd.peakEq)
+        dd.peakEq := eq
+    if eq >= dd.peakEq
+        if dd.inDrawdown and not na(dd.ddStartBar)
+            int recBars = curBar - dd.ddStartBar
+            dd.lastRecoveryBars := recBars
+            if recBars > dd.maxRecoveryBars
+                dd.maxRecoveryBars := recBars
+            dd.inDrawdown    := false
+            dd.ddStartBar    := na
+            dd.curDDDuration := 0
+        dd.peakEq   := eq
+        dd.curAbsDD := 0.0
+        dd.curPctDD := 0.0
+    else
+        float absDD = dd.peakEq - eq
+        float pctDD = dd.peakEq > 0 ? absDD / dd.peakEq * 100.0 : 0.0
+        dd.curAbsDD := absDD
+        dd.curPctDD := pctDD
+        if absDD > dd.maxAbsDD
+            dd.maxAbsDD := absDD
+        if pctDD > dd.maxPctDD
+            dd.maxPctDD := pctDD
+        if not dd.inDrawdown
+            dd.inDrawdown := true
+            dd.ddStartBar := curBar
+        dd.curDDDuration := curBar - dd.ddStartBar + 1
+        if dd.curDDDuration > dd.maxDDDuration
+            dd.maxDDDuration := dd.curDDDuration
+
+// ───────────────────────── هسته: فراخوانی‌های Global Scope (ایمن و سریع در Pine v6) ─────────────────────────
+float  acctFxRateGlobal = strategy.convert_to_account(1.0)
+int    chartTFSec       = timeframe.in_seconds(timeframe.period)
+bool   isIntradayChart  = timeframe.isintraday
+string safeDayTF        = isIntradayChart ? "D" : timeframe.period
+bool   dayChangedRaw    = timeframe.change(safeDayTF)
+int    dayOpenTimeRaw   = time(safeDayTF)
+bool   isNewTradingDay  = isIntradayChart ? dayChangedRaw : true
+int    curDayStartTime  = isIntradayChart ? dayOpenTimeRaw : time
+
+atr               = ta.atr(14)
+emaFast           = ta.ema(close, emaFastLen)
+emaSlow           = ta.ema(close, emaSlowLen)
+bool atrOk        = not na(atr) and atr > 0
+bool ltfDataReady = not na(close) and not na(emaFast) and not na(emaSlow)
+trendUp           = ltfDataReady and close > emaFast and emaFast > emaSlow
+trendDown         = ltfDataReady and close < emaFast and emaFast < emaSlow
+trendState        = trendUp ? 1 : trendDown ? -1 : 0
+
+// ───────────────────────── روند HTF اصلی (حداکثر ۱ درخواست تاریخی، اشتراک با MTF) ─────────────────────────
+string autoNextTF   = chartTFSec < 300 ? "5" : chartTFSec < 900 ? "15" : chartTFSec < 3600 ? "60" : chartTFSec < 14400 ? "240" : chartTFSec < 86400 ? "D" : "M"
+string activeHtfTF  = htfMode == "خودکار (پله بعدی ۷ تایم‌فریم)" ? autoNextTF : htfTF
+int    activeHtfSec = timeframe.in_seconds(activeHtfTF)
+bool   htfValid     = activeHtfSec >= chartTFSec
+
+[htfClose, htfEmaF, htfEmaS, htfAtr] = if activeHtfSec > chartTFSec
+    request.security(syminfo.tickerid, activeHtfTF, f_mtfTuple(emaFastLen, emaSlowLen), lookahead=barmerge.lookahead_on)
+else if activeHtfSec == chartTFSec
+    [close[1], emaFast[1], emaSlow[1], atr[1]]
+else
+    [float(na), float(na), float(na), float(na)]
+
+bool htfDataReady = not na(htfClose) and not na(htfEmaF) and not na(htfEmaS)
+int  htfTrend     = htfDataReady ? f_evalTrend(htfClose, htfEmaF, htfEmaS) : 0
+int  htfTrendSafe = (htfValid and htfDataReady) ? htfTrend : htfFallback ? trendState : 0
+bool inRange      = time >= startDate and time < endDate
+
+plot(showL1 ? emaFast : na, "EMA سریع", color=color.new(color.blue, 0))
+plot(showL1 ? emaSlow : na, "EMA کند", color=color.new(color.orange, 0))
+
+// ───────────────────────── موتور ۷ تایم‌فریم بهینه (Zero Redundant Calls + Lazy Display) ─────────────────────────
+int sec1m  = timeframe.in_seconds("1")
+int sec5m  = timeframe.in_seconds("5")
+int sec15m = timeframe.in_seconds("15")
+int sec1h  = timeframe.in_seconds("60")
+int sec4h  = timeframe.in_seconds("240")
+int sec1d  = timeframe.in_seconds("D")
+int sec1M  = timeframe.in_seconds("M")
+
+bool mtfNeedHist = useMtfConfluence or alMtfAlignBull or alMtfAlignBear
+bool mtfNeedDisp = showL1 and (uiMenuMode == "مینی‌بار ۱ خطی (موبایل)" or uiMenuMode == "منو: ۷ تایم‌فریم (MTF)" or (uiMenuMode == "دسکتاپ (همه پنل‌ها هم‌زمان)" and showMtfDesk))
+bool mtfRunBar   = mtfNeedHist or (mtfNeedDisp and barstate.islast)
+
+// هر تایم‌فریم صرفاً زمانی request.security اجرا می‌کند که: (۱) بزرگ‌تر از چارت باشد،
+// (۲) قبلاً توسط activeHtfTF خوانده نشده باشد، و (۳) واقعاً در این کندل مورد نیاز باشد (mtfRunBar).
+[c1m, ef1m, es1m, atr1m] = if mtfEn1m and sec1m > chartTFSec
+    if sec1m == activeHtfSec
+        [htfClose, htfEmaF, htfEmaS, htfAtr]
+    else if mtfRunBar
+        request.security(syminfo.tickerid, "1", f_mtfTuple(emaFastLen, emaSlowLen), lookahead=barmerge.lookahead_on)
+    else
+        [float(na), float(na), float(na), float(na)]
+else
+    [float(na), float(na), float(na), float(na)]
+
+[c5m, ef5m, es5m, atr5m] = if mtfEn5m and sec5m > chartTFSec
+    if sec5m == activeHtfSec
+        [htfClose, htfEmaF, htfEmaS, htfAtr]
+    else if mtfRunBar
+        request.security(syminfo.tickerid, "5", f_mtfTuple(emaFastLen, emaSlowLen), lookahead=barmerge.lookahead_on)
+    else
+        [float(na), float(na), float(na), float(na)]
+else
+    [float(na), float(na), float(na), float(na)]
+
+[c15m, ef15m, es15m, atr15m] = if mtfEn15m and sec15m > chartTFSec
+    if sec15m == activeHtfSec
+        [htfClose, htfEmaF, htfEmaS, htfAtr]
+    else if mtfRunBar
+        request.security(syminfo.tickerid, "15", f_mtfTuple(emaFastLen, emaSlowLen), lookahead=barmerge.lookahead_on)
+    else
+        [float(na), float(na), float(na), float(na)]
+else
+    [float(na), float(na), float(na), float(na)]
+
+[c1h, ef1h, es1h, atr1h] = if mtfEn1h and sec1h > chartTFSec
+    if sec1h == activeHtfSec
+        [htfClose, htfEmaF, htfEmaS, htfAtr]
+    else if mtfRunBar
+        request.security(syminfo.tickerid, "60", f_mtfTuple(emaFastLen, emaSlowLen), lookahead=barmerge.lookahead_on)
+    else
+        [float(na), float(na), float(na), float(na)]
+else
+    [float(na), float(na), float(na), float(na)]
+
+[c4h, ef4h, es4h, atr4h] = if mtfEn4h and sec4h > chartTFSec
+    if sec4h == activeHtfSec
+        [htfClose, htfEmaF, htfEmaS, htfAtr]
+    else if mtfRunBar
+        request.security(syminfo.tickerid, "240", f_mtfTuple(emaFastLen, emaSlowLen), lookahead=barmerge.lookahead_on)
+    else
+        [float(na), float(na), float(na), float(na)]
+else
+    [float(na), float(na), float(na), float(na)]
+
+[c1d, ef1d, es1d, atr1d] = if mtfEn1d and sec1d > chartTFSec
+    if sec1d == activeHtfSec
+        [htfClose, htfEmaF, htfEmaS, htfAtr]
+    else if mtfRunBar
+        request.security(syminfo.tickerid, "D", f_mtfTuple(emaFastLen, emaSlowLen), lookahead=barmerge.lookahead_on)
+    else
+        [float(na), float(na), float(na), float(na)]
+else
+    [float(na), float(na), float(na), float(na)]
+
+[c1M, ef1M, es1M, atr1M] = if mtfEn1M and sec1M > chartTFSec
+    if sec1M == activeHtfSec
+        [htfClose, htfEmaF, htfEmaS, htfAtr]
+    else if mtfRunBar
+        request.security(syminfo.tickerid, "M", f_mtfTuple(emaFastLen, emaSlowLen), lookahead=barmerge.lookahead_on)
+    else
+        [float(na), float(na), float(na), float(na)]
+else
+    [float(na), float(na), float(na), float(na)]
+
+// ۷ نمونه ثابت UDT (تخصیص یک‌باره در بار ۰ به‌جای ۱۴۰٬۰۰۰ تخصیص در تاریخچه)
+var MTFSlot s1m  = MTFSlot.new("1m",  "1",   false, false, MTF_ST_OFF, 0, na, na, na, na)
+var MTFSlot s5m  = MTFSlot.new("5m",  "5",   false, false, MTF_ST_OFF, 0, na, na, na, na)
+var MTFSlot s15m = MTFSlot.new("15m", "15",  false, false, MTF_ST_OFF, 0, na, na, na, na)
+var MTFSlot s1h  = MTFSlot.new("1H",  "60",  false, false, MTF_ST_OFF, 0, na, na, na, na)
+var MTFSlot s4h  = MTFSlot.new("4H",  "240", false, false, MTF_ST_OFF, 0, na, na, na, na)
+var MTFSlot s1d  = MTFSlot.new("1D",  "D",   false, false, MTF_ST_OFF, 0, na, na, na, na)
+var MTFSlot s1M  = MTFSlot.new("1M",  "M",   false, false, MTF_ST_OFF, 0, na, na, na, na)
+
+int mtfReadyCount   = 0
+int mtfBullCount    = 0
+int mtfBearCount    = 0
+int mtfNeutralCount = 0
+
+if mtfRunBar
+    f_updateMTFSlot(s1m,  mtfEn1m,  sec1m,  chartTFSec, c1m,  ef1m,  es1m,  atr1m,  close, emaFast, emaSlow, atr)
+    f_updateMTFSlot(s5m,  mtfEn5m,  sec5m,  chartTFSec, c5m,  ef5m,  es5m,  atr5m,  close, emaFast, emaSlow, atr)
+    f_updateMTFSlot(s15m, mtfEn15m, sec15m, chartTFSec, c15m, ef15m, es15m, atr15m, close, emaFast, emaSlow, atr)
+    f_updateMTFSlot(s1h,  mtfEn1h,  sec1h,  chartTFSec, c1h,  ef1h,  es1h,  atr1h,  close, emaFast, emaSlow, atr)
+    f_updateMTFSlot(s4h,  mtfEn4h,  sec4h,  chartTFSec, c4h,  ef4h,  es4h,  atr4h,  close, emaFast, emaSlow, atr)
+    f_updateMTFSlot(s1d,  mtfEn1d,  sec1d,  chartTFSec, c1d,  ef1d,  es1d,  atr1d,  close, emaFast, emaSlow, atr)
+    f_updateMTFSlot(s1M,  mtfEn1M,  sec1M,  chartTFSec, c1M,  ef1M,  es1M,  atr1M,  close, emaFast, emaSlow, atr)
+    mtfReadyCount   := (s1m.status == MTF_ST_READY ? 1 : 0) + (s5m.status == MTF_ST_READY ? 1 : 0) + (s15m.status == MTF_ST_READY ? 1 : 0) + (s1h.status == MTF_ST_READY ? 1 : 0) + (s4h.status == MTF_ST_READY ? 1 : 0) + (s1d.status == MTF_ST_READY ? 1 : 0) + (s1M.status == MTF_ST_READY ? 1 : 0)
+    mtfBullCount    := (s1m.status == MTF_ST_READY and s1m.trend == 1 ? 1 : 0) + (s5m.status == MTF_ST_READY and s5m.trend == 1 ? 1 : 0) + (s15m.status == MTF_ST_READY and s15m.trend == 1 ? 1 : 0) + (s1h.status == MTF_ST_READY and s1h.trend == 1 ? 1 : 0) + (s4h.status == MTF_ST_READY and s4h.trend == 1 ? 1 : 0) + (s1d.status == MTF_ST_READY and s1d.trend == 1 ? 1 : 0) + (s1M.status == MTF_ST_READY and s1M.trend == 1 ? 1 : 0)
+    mtfBearCount    := (s1m.status == MTF_ST_READY and s1m.trend == -1 ? 1 : 0) + (s5m.status == MTF_ST_READY and s5m.trend == -1 ? 1 : 0) + (s15m.status == MTF_ST_READY and s15m.trend == -1 ? 1 : 0) + (s1h.status == MTF_ST_READY and s1h.trend == -1 ? 1 : 0) + (s4h.status == MTF_ST_READY and s4h.trend == -1 ? 1 : 0) + (s1d.status == MTF_ST_READY and s1d.trend == -1 ? 1 : 0) + (s1M.status == MTF_ST_READY and s1M.trend == -1 ? 1 : 0)
+    mtfNeutralCount := mtfReadyCount - mtfBullCount - mtfBearCount
+
+int  mtfEffMinAgree = mtfReadyCount > 0 ? math.min(mtfMinAgree, mtfReadyCount) : 0
+bool mtfBullAligned = mtfReadyCount > 0 and mtfBullCount >= mtfEffMinAgree and mtfBearCount <= mtfMaxOppose
+bool mtfBearAligned = mtfReadyCount > 0 and mtfBearCount >= mtfEffMinAgree and mtfBullCount <= mtfMaxOppose
+bool mtfBullGateOk  = not useMtfConfluence or mtfBullAligned
+bool mtfBearGateOk  = not useMtfConfluence or mtfBearAligned
+
+var bool prevMtfBullAlign = false
+var bool prevMtfBearAlign = false
+bool mtfAlignBullEvt = mtfNeedHist and barstate.isconfirmed and mtfBullAligned and not prevMtfBullAlign
+bool mtfAlignBearEvt = mtfNeedHist and barstate.isconfirmed and mtfBearAligned and not prevMtfBearAlign
+if mtfNeedHist and barstate.isconfirmed
+    prevMtfBullAlign := mtfBullAligned
+    prevMtfBearAlign := mtfBearAligned
+
+// ───────────────────────── سشن‌ها (ایمن در تایم‌فریم‌های 1D و 1M) ─────────────────────────
+inAsiaRaw      = isIntradayChart and not na(time(timeframe.period, "0000-0600", "Asia/Tokyo"))
+inLondonRaw    = isIntradayChart and not na(time(timeframe.period, "0800-1630", "Europe/London"))
+inNyRaw        = isIntradayChart and not na(time(timeframe.period, "0930-1600", "America/New_York"))
+inLdnKzRaw     = isIntradayChart and not na(time(timeframe.period, "0700-0900", "Europe/London"))
+inNyKzRaw      = isIntradayChart and not na(time(timeframe.period, "0700-0900", "America/New_York"))
+inAsia         = showAsia and inAsiaRaw
+inLondon       = showLondon and inLondonRaw
+inNY           = showNY and inNyRaw
+inLdnKZ        = showKillZone and inLdnKzRaw
+inNyKZ         = showKillZone and inNyKzRaw
+sessName       = not isIntradayChart ? "N/A" : inLdnKzRaw ? "لندن KZ" : inNyKzRaw ? "نیویورک KZ" : inLondonRaw ? "لندن" : inNyRaw ? "نیویورک" : inAsiaRaw ? "آسیا" : "—"
+inAnySess      = inAsiaRaw or inLondonRaw or inNyRaw or inLdnKzRaw or inNyKzRaw
+sessScoreBonus = not isIntradayChart ? 2.0 : inLdnKzRaw or inNyKzRaw ? 5.0 : inAnySess ? 2.0 : 0.0
+
+bgcolor(showSessBG and inLdnKZ ? color.new(color.purple, 93) : showSessBG and inNyKZ ? color.new(color.blue, 93) : showSessBG and inLondon ? color.new(color.teal, 94) : showSessBG and inNY ? color.new(color.orange, 94) : showSessBG and inAsia ? color.new(color.gray, 94) : na, title="پس‌زمینه سشن")
+
+var float sessHi = na
+var float sessLo = na
+var string sessKey = ""
+if showSessHL and showL2 and isIntradayChart
+    string sessKeyNow = inLdnKzRaw ? "LKZ" : inNyKzRaw ? "NKZ" : inLondonRaw ? "LDN" : inNyRaw ? "NY" : inAsiaRaw ? "ASIA" : ""
+    if sessKeyNow != "" and sessKeyNow != sessKey
+        sessKey := sessKeyNow
+        sessHi  := high
+        sessLo  := low
+    if sessKeyNow != ""
+        sessHi := math.max(sessHi, high)
+        sessLo := math.min(sessLo, low)
+plot(showSessHL and showL2 and isIntradayChart and not na(sessHi) ? sessHi : na, "سقف سشن", color=color.new(color.gray, 20), style=plot.style_linebr)
+plot(showSessHL and showL2 and isIntradayChart and not na(sessLo) ? sessLo : na, "کف سشن", color=color.new(color.gray, 20), style=plot.style_linebr)
+
+// ───────────────────────── فرکتال و ساختار بازار (حفظ‌شده از ۵٫۲ — اصلاح در Phase 4) ─────────────────────────
+ph = ta.pivothigh(high, fractalLen, fractalLen)
+pl = ta.pivotlow(low, fractalLen, fractalLen)
+
+var label[] evtLabels = array.new_label()
+var float lastPh = na
+var float lastPl = na
+var float prevPh = na
+var float prevPl = na
+
+if not na(ph) and barstate.isconfirmed
+    prevPh := lastPh
+    lastPh := ph
+    if showFractal and showL2
+        label lb = label.new(bar_index - fractalLen, ph, "▼", xloc=xloc.bar_index, style=label.style_label_down, color=color.new(color.red, 100), textcolor=color.new(color.red, 0), size=size.tiny)
+        array.push(evtLabels, lb)
+        if array.size(evtLabels) > maxLabels
+            label.delete(array.shift(evtLabels))
+if not na(pl) and barstate.isconfirmed
+    prevPl := lastPl
+    lastPl := pl
+    if showFractal and showL2
+        label lb = label.new(bar_index - fractalLen, pl, "▲", xloc=xloc.bar_index, style=label.style_label_up, color=color.new(color.green, 100), textcolor=color.new(color.green, 0), size=size.tiny)
+        array.push(evtLabels, lb)
+        if array.size(evtLabels) > maxLabels
+            label.delete(array.shift(evtLabels))
+
+var int structState    = 0
+var bool swingHiBroken = false
+var bool swingLoBroken = false
+var string lastStruct  = "—"
+bool bosUpEvt   = false
+bool bosDnEvt   = false
+bool chochUpEvt = false
+bool chochDnEvt = false
+
+if not na(ph) and barstate.isconfirmed
+    swingHiBroken := false
+if not na(pl) and barstate.isconfirmed
+    swingLoBroken := false
+
+if barstate.isconfirmed and not na(lastPh) and not swingHiBroken and close > lastPh
+    swingHiBroken := true
+    if structState == -1
+        chochUpEvt := true
+        lastStruct := "CHoCH"
+    else
+        bosUpEvt   := true
+        lastStruct := "BOS"
+    structState := 1
+    if showL1
+        label lb = label.new(bar_index, low, chochUpEvt ? "CHoCH" : "BOS", xloc=xloc.bar_index, style=label.style_label_up, color=color.new(color.teal, 0), textcolor=color.white, size=size.tiny)
+        array.push(evtLabels, lb)
+        if array.size(evtLabels) > maxLabels
+            label.delete(array.shift(evtLabels))
+
+if barstate.isconfirmed and not na(lastPl) and not swingLoBroken and close < lastPl
+    swingLoBroken := true
+    if structState == 1
+        chochDnEvt := true
+        lastStruct := "CHoCH"
+    else
+        bosDnEvt   := true
+        lastStruct := "BOS"
+    structState := -1
+    if showL1
+        label lb = label.new(bar_index, high, chochDnEvt ? "CHoCH" : "BOS", xloc=xloc.bar_index, style=label.style_label_down, color=color.new(color.maroon, 0), textcolor=color.white, size=size.tiny)
+        array.push(evtLabels, lb)
+        if array.size(evtLabels) > maxLabels
+            label.delete(array.shift(evtLabels))
+
+var bool swingHiSwept = false
+var bool swingLoSwept = false
+bool sweepUpEvt = false
+bool sweepDnEvt = false
+if not na(ph) and barstate.isconfirmed
+    swingHiSwept := false
+if not na(pl) and barstate.isconfirmed
+    swingLoSwept := false
+
+if barstate.isconfirmed and not na(lastPh) and not swingHiSwept and high > lastPh and close < lastPh
+    swingHiSwept := true
+    sweepUpEvt   := true
+    if showL2
+        label lb = label.new(bar_index, high, "SWP", xloc=xloc.bar_index, style=label.style_label_down, color=color.new(color.purple, 0), textcolor=color.white, size=size.tiny)
+        array.push(evtLabels, lb)
+        if array.size(evtLabels) > maxLabels
+            label.delete(array.shift(evtLabels))
+if barstate.isconfirmed and not na(lastPl) and not swingLoSwept and low < lastPl and close > lastPl
+    swingLoSwept := true
+    sweepDnEvt   := true
+    if showL2
+        label lb = label.new(bar_index, low, "SWP", xloc=xloc.bar_index, style=label.style_label_up, color=color.new(color.purple, 0), textcolor=color.white, size=size.tiny)
+        array.push(evtLabels, lb)
+        if array.size(evtLabels) > maxLabels
+            label.delete(array.shift(evtLabels))
+
+var int lastStructUpBar = na
+var int lastStructDnBar = na
+var int lastSweepUpBar  = na
+var int lastSweepDnBar  = na
+if bosUpEvt or chochUpEvt
+    lastStructUpBar := bar_index
+if bosDnEvt or chochDnEvt
+    lastStructDnBar := bar_index
+if sweepUpEvt
+    lastSweepUpBar := bar_index
+if sweepDnEvt
+    lastSweepDnBar := bar_index
+bool structUpRecent = not na(lastStructUpBar) and bar_index - lastStructUpBar <= structLookback
+bool structDnRecent = not na(lastStructDnBar) and bar_index - lastStructDnBar <= structLookback
+bool sweepUpRecent  = not na(lastSweepUpBar) and bar_index - lastSweepUpBar <= sweepLookback
+bool sweepDnRecent  = not na(lastSweepDnBar) and bar_index - lastSweepDnBar <= sweepLookback
+
+// ───────────────────────── توابع خالص OB/FVG (بهینه‌شده با break) ─────────────────────────
+f_lastOpp(int dir, int n) =>
+    int idx  = na
+    int maxI = math.min(n, bar_index)
+    if maxI >= 1
+        for i = 1 to maxI
+            if (dir == 1 and close[i] < open[i]) or (dir == -1 and close[i] > open[i])
+                idx := i
+                break
+    idx
+
+f_overlap(float cLow, float cHigh, float zBot, float zTop) =>
+    cLow <= zTop and cHigh >= zBot
+
+// ───────────────────────── اردر بلاک (منطق ۵٫۲ یکسان، حلقه‌ها و گرافیک بهینه‌شده) ─────────────────────────
+var FVGZone[] fvgZones = array.new<FVGZone>()
+var int fvgNextId      = 1
+var OBZone[] obZones   = array.new<OBZone>()
+var int obNextId       = 1
+bool obBullTouchEvt    = false
+bool obBearTouchEvt    = false
+int touchBullId        = na
+float touchBullTop     = na
+float touchBullBot     = na
+float touchBullScore   = na
+int touchBearId        = na
+float touchBearTop     = na
+float touchBearBot     = na
+float touchBearScore   = na
+
+bullDisp    = atrOk and bar_index >= 1 and close > open and (close - open) > atr * obDispATR and close > high[1]
+bearDisp    = atrOk and bar_index >= 1 and close < open and (open - close) > atr * obDispATR and close < low[1]
+bullAllowed = not obOnlyHTF or htfTrendSafe == 1
+bearAllowed = not obOnlyHTF or htfTrendSafe == -1
+
+f_obScore(float disp, int htfPts, bool structOk, bool sweepOk, bool fvgOk, float atrVal, float sessBonus) =>
+    float s = 0.0
+    s += htfPts
+    s += atrVal > 0 ? math.min(disp / atrVal, 3.0) / 3.0 * 20.0 : 0.0
+    s += structOk ? 15.0 : 0.0
+    s += sweepOk ? 10.0 : 0.0
+    s += fvgOk ? 15.0 : 0.0
+    s += sessBonus
+    math.min(s, 90.0)
+
+f_freshScore(int ageBars) =>
+    obMaxAge > 0 ? 10.0 * math.max(0.0, 1.0 - ageBars / obMaxAge) : 0.0
+
+if bullDisp and bullAllowed and barstate.isconfirmed
+    int bi = f_lastOpp(1, obLookback)
+    if not na(bi)
+        int targetBar = bar_index - bi
+        bool dup = false
+        int obSz = array.size(obZones)
+        if obSz > 0
+            for i = 0 to obSz - 1
+                if array.get(obZones, i).bar == targetBar
+                    dup := true
+                    break
+        if not dup
+            float top = high[bi]
+            float bot = low[bi]
+            bool fvgConf = false
+            int fvgSz = array.size(fvgZones)
+            if fvgSz > 0
+                for i = 0 to fvgSz - 1
+                    FVGZone fz = array.get(fvgZones, i)
+                    if fz.dir == 1 and f_overlap(bot, top, fz.bottom, fz.top)
+                        fvgConf := true
+                        break
+            float sc      = f_obScore(close - open, htfTrendSafe == 1 ? 25 : htfTrendSafe == 0 ? 10 : 0, structUpRecent, sweepDnRecent, fvgConf, atr, sessScoreBonus)
+            float initEff = sc + f_freshScore(bi)
+            bool  initHi  = initEff >= minOBScore
+            box b = na
+            if showOB and showL1
+                b := box.new(targetBar, top, bar_index + obExtend, bot, bgcolor=initHi ? color.new(color.green, 82) : color.new(color.gray, 90), border_color=color.new(color.green, 0), border_width=1)
+            OBZone nz = OBZone.new(b, top, bot, 1, obNextId, sc, sc, false, false, false, false, targetBar, initHi)
+            obNextId += 1
+            array.push(obZones, nz)
+            while array.size(obZones) > obMaxTotal
+                OBZone old = array.shift(obZones)
+                if not na(old.b)
+                    box.delete(old.b)
+
+if bearDisp and bearAllowed and barstate.isconfirmed
+    int bi = f_lastOpp(-1, obLookback)
+    if not na(bi)
+        int targetBar = bar_index - bi
+        bool dup = false
+        int obSz = array.size(obZones)
+        if obSz > 0
+            for i = 0 to obSz - 1
+                if array.get(obZones, i).bar == targetBar
+                    dup := true
+                    break
+        if not dup
+            float top = high[bi]
+            float bot = low[bi]
+            bool fvgConf = false
+            int fvgSz = array.size(fvgZones)
+            if fvgSz > 0
+                for i = 0 to fvgSz - 1
+                    FVGZone fz = array.get(fvgZones, i)
+                    if fz.dir == -1 and f_overlap(bot, top, fz.bottom, fz.top)
+                        fvgConf := true
+                        break
+            float sc      = f_obScore(open - close, htfTrendSafe == -1 ? 25 : htfTrendSafe == 0 ? 10 : 0, structDnRecent, sweepUpRecent, fvgConf, atr, sessScoreBonus)
+            float initEff = sc + f_freshScore(bi)
+            bool  initHi  = initEff >= minOBScore
+            box b = na
+            if showOB and showL1
+                b := box.new(targetBar, top, bar_index + obExtend, bot, bgcolor=initHi ? color.new(color.red, 82) : color.new(color.gray, 90), border_color=color.new(color.red, 0), border_width=1)
+            OBZone nz = OBZone.new(b, top, bot, -1, obNextId, sc, sc, false, false, false, false, targetBar, initHi)
+            obNextId += 1
+            array.push(obZones, nz)
+            while array.size(obZones) > obMaxTotal
+                OBZone old = array.shift(obZones)
+                if not na(old.b)
+                    box.delete(old.b)
+
+// حلقه واحد OB (ادغام انقضا، امتیاز تازگی، لمس و ابطال + به‌روزرسانی رنگ فقط هنگام تغییر وضعیت)
+float bestObScore = na
+if barstate.isconfirmed and array.size(obZones) > 0
+    for i = array.size(obZones) - 1 to 0
+        OBZone z = array.get(obZones, i)
+        int age  = bar_index - z.bar
+        if age > obMaxAge
+            if not na(z.b)
+                box.delete(z.b)
+            array.remove(obZones, i)
+            continue
+        z.score := z.baseScore + f_freshScore(age)
+        bool invalidNow = z.dir == 1 ? close < z.bottom : close > z.top
+        if invalidNow
+            z.invalid := true
+            if not na(z.b)
+                box.delete(z.b)
+            array.remove(obZones, i)
+            continue
+        bool overlap = f_overlap(low, high, z.bottom, z.top)
+        if overlap
+            if not z.inZone and (not obFirstTouchOnly or not z.touched)
+                z.inZone    := true
+                z.touched   := true
+                z.mitigated := true
+                if showOB and showL1
+                    string lbl = z.dir == 1 ? "OB+" : "OB-"
+                    if showOBScore
+                        lbl += " " + str.tostring(math.round(z.score))
+                    label lb = label.new(bar_index, z.dir == 1 ? low : high, lbl, xloc=xloc.bar_index, style=z.dir == 1 ? label.style_label_up : label.style_label_down, color=z.dir == 1 ? color.new(color.green, 0) : color.new(color.red, 0), textcolor=color.white, size=size.tiny)
+                    array.push(evtLabels, lb)
+                    if array.size(evtLabels) > maxLabels
+                        label.delete(array.shift(evtLabels))
+                if z.dir == 1
+                    if na(touchBullScore) or z.score > touchBullScore
+                        obBullTouchEvt := true
+                        touchBullId    := z.id
+                        touchBullTop   := z.top
+                        touchBullBot   := z.bottom
+                        touchBullScore := z.score
+                else
+                    if na(touchBearScore) or z.score > touchBearScore
+                        obBearTouchEvt := true
+                        touchBearId    := z.id
+                        touchBearTop   := z.top
+                        touchBearBot   := z.bottom
+                        touchBearScore := z.score
+        else
+            z.inZone := false
+        bool isHiNow = z.score >= minOBScore
+        if isHiNow and (na(bestObScore) or z.score > bestObScore)
+            bestObScore := z.score
+        if not na(z.b) and isHiNow != z.isHighScore
+            z.isHighScore := isHiNow
+            box.set_bgcolor(z.b, isHiNow ? (z.dir == 1 ? color.new(color.green, 82) : color.new(color.red, 82)) : color.new(color.gray, 90))
+
+// تمدید لبه راست باکس‌های OB فعال صرفاً روی کندل آخر (حذف ده‌ها هزار box.set_right تاریخی)
+if barstate.islast and showOB and showL1 and array.size(obZones) > 0
+    for i = 0 to array.size(obZones) - 1
+        OBZone z = array.get(obZones, i)
+        if not na(z.b)
+            box.set_right(z.b, bar_index + obExtend)
+
+// ───────────────────────── گپ ارزش منصفانه (منطق ۵٫۲ یکسان، حلقه واحد بهینه) ─────────────────────────
+bool fvgBullEvt = false
+bool fvgBearEvt = false
+bullFVGNew = bar_index >= 2 and low > high[2] and close > open
+bearFVGNew = bar_index >= 2 and high < low[2] and close < open
+
+if bullFVGNew and barstate.isconfirmed
+    float top = math.max(low, high[2])
+    float bot = math.min(low, high[2])
+    box b = na
+    if showFVG and showL2
+        b := box.new(bar_index - 2, top, bar_index + fvgExtend, bot, bgcolor=color.new(color.aqua, 86), border_color=color.new(color.aqua, 0))
+    FVGZone nz = FVGZone.new(b, top, bot, 1, fvgNextId, 0.0, false, false, false, bar_index - 2)
+    fvgNextId += 1
+    array.push(fvgZones, nz)
+    fvgBullEvt := true
+    while array.size(fvgZones) > fvgMaxTotal
+        FVGZone old = array.shift(fvgZones)
+        if not na(old.b)
+            box.delete(old.b)
+
+if bearFVGNew and barstate.isconfirmed
+    float top = math.max(low[2], high)
+    float bot = math.min(low[2], high)
+    box b = na
+    if showFVG and showL2
+        b := box.new(bar_index - 2, top, bar_index + fvgExtend, bot, bgcolor=color.new(color.fuchsia, 86), border_color=color.new(color.fuchsia, 0))
+    FVGZone nz = FVGZone.new(b, top, bot, -1, fvgNextId, 0.0, false, false, false, bar_index - 2)
+    fvgNextId += 1
+    array.push(fvgZones, nz)
+    fvgBearEvt := true
+    while array.size(fvgZones) > fvgMaxTotal
+        FVGZone old = array.shift(fvgZones)
+        if not na(old.b)
+            box.delete(old.b)
+
+// حلقه واحد FVG (ادغام انقضا، پرشدگی و ابطال)
+if barstate.isconfirmed and array.size(fvgZones) > 0
+    for i = array.size(fvgZones) - 1 to 0
+        FVGZone z = array.get(fvgZones, i)
+        if bar_index - z.bar > fvgMaxAge
+            if not na(z.b)
+                box.delete(z.b)
+            array.remove(fvgZones, i)
+            continue
+        float gapSize = z.top - z.bottom
+        if z.dir == 1
+            float entered = math.max(0.0, z.top - low)
+            z.fillPct := gapSize > 0 ? math.min(entered / gapSize, 1.0) : 0.0
+            if low < z.top and close > z.bottom
+                z.mitigated := true
+            if low <= z.bottom or close < z.bottom
+                z.invalid := true
+                if not na(z.b)
+                    box.delete(z.b)
+                array.remove(fvgZones, i)
+                continue
+        else
+            float entered = math.max(0.0, high - z.bottom)
+            z.fillPct := gapSize > 0 ? math.min(entered / gapSize, 1.0) : 0.0
+            if high > z.bottom and close < z.top
+                z.mitigated := true
+            if high >= z.top or close > z.top
+                z.invalid := true
+                if not na(z.b)
+                    box.delete(z.b)
+                array.remove(fvgZones, i)
+                continue
+        if showFVGFil and showL2 and z.fillPct >= 0.5 and not z.fillShown
+            z.fillShown := true
+            label lb = label.new(bar_index, z.dir == 1 ? z.top : z.bottom, (z.dir == 1 ? "FVG+ " : "FVG- ") + str.tostring(math.round(z.fillPct * 100)) + "٪", xloc=xloc.bar_index, style=label.style_label_left, color=color.new(color.gray, 70), textcolor=color.white, size=size.tiny)
+            array.push(evtLabels, lb)
+            if array.size(evtLabels) > maxLabels
+                label.delete(array.shift(evtLabels))
+
+if barstate.islast and showFVG and showL2 and array.size(fvgZones) > 0
+    for i = 0 to array.size(fvgZones) - 1
+        FVGZone z = array.get(fvgZones, i)
+        if not na(z.b)
+            box.set_right(z.b, bar_index + fvgExtend)
+
+// ───────────────────────── الگوی ۱-۲-۳ و پرچم (حفظ‌شده از ۵٫۲ — اصلاح در Phase 6) ─────────────────────────
+var float bP1  = na
+var float bP2  = na
+var float bP3  = na
+var int bStage = 0
+var int bP1Bar = na
+var float sP1  = na
+var float sP2  = na
+var float sP3  = na
+var int sStage = 0
+var int sP1Bar = na
+bool bull123Evt = false
+bool bear123Evt = false
+
+if show123 and barstate.isconfirmed
+    if bStage != 0 and not na(bP1Bar) and bar_index - bP1Bar > max123Age
+        bStage := 5
+    if bStage == 0
+        if not na(pl)
+            bP1    := pl
+            bP1Bar := bar_index
+            bStage := 1
+    else if bStage == 1
+        if not na(ph) and ph > bP1
+            bP2    := ph
+            bStage := 2
+        else if not na(pl) and pl < bP1
+            bP1    := pl
+            bP1Bar := bar_index
+    else if bStage == 2
+        if not na(pl) and pl > bP1 and pl < bP2
+            bP3    := pl
+            bStage := 3
+        else if not na(ph) and ph > bP2
+            bP2 := ph
+        else if not na(pl) and pl <= bP1
+            bStage := 5
+        else if close < bP1
+            bStage := 5
+    else if bStage == 3
+        if close > bP2
+            bull123Evt := true
+            bStage     := 4
+        else if not na(pl) and pl < bP1
+            bStage := 5
+        else if close < bP1
+            bStage := 5
+    else if bStage == 4 or bStage == 5
+        bStage := 0
+        bP1    := na
+        bP2    := na
+        bP3    := na
+        bP1Bar := na
+
+if show123 and barstate.isconfirmed
+    if sStage != 0 and not na(sP1Bar) and bar_index - sP1Bar > max123Age
+        sStage := 5
+    if sStage == 0
+        if not na(ph)
+            sP1    := ph
+            sP1Bar := bar_index
+            sStage := 1
+    else if sStage == 1
+        if not na(pl) and pl < sP1
+            sP2    := pl
+            sStage := 2
+        else if not na(ph) and ph > sP1
+            sP1    := ph
+            sP1Bar := bar_index
+    else if sStage == 2
+        if not na(ph) and ph < sP1 and ph > sP2
+            sP3    := ph
+            sStage := 3
+        else if not na(pl) and pl < sP2
+            sP2 := pl
+        else if not na(ph) and ph >= sP1
+            sStage := 5
+        else if close > sP1
+            sStage := 5
+    else if sStage == 3
+        if close < sP2
+            bear123Evt := true
+            sStage     := 4
+        else if not na(ph) and ph > sP1
+            sStage := 5
+        else if close > sP1
+            sStage := 5
+    else if sStage == 4 or sStage == 5
+        sStage := 0
+        sP1    := na
+        sP2    := na
+        sP3    := na
+        sP1Bar := na
+
+if bull123Evt and showL1
+    label lb = label.new(bar_index, low, "123", xloc=xloc.bar_index, style=label.style_label_up, color=color.new(color.green, 0), textcolor=color.white, size=size.tiny)
+    array.push(evtLabels, lb)
+    if array.size(evtLabels) > maxLabels
+        label.delete(array.shift(evtLabels))
+if bear123Evt and showL1
+    label lb = label.new(bar_index, high, "123", xloc=xloc.bar_index, style=label.style_label_down, color=color.new(color.red, 0), textcolor=color.white, size=size.tiny)
+    array.push(evtLabels, lb)
+    if array.size(evtLabels) > maxLabels
+        label.delete(array.shift(evtLabels))
+
+bool bullFlagEvt = false
+bool bearFlagEvt = false
+float poleUp     = close[6] - close[11]
+float poleDown   = close[11] - close[6]
+float consHi     = ta.highest(high[1], 5)
+float consLo     = ta.lowest(low[1], 5)
+float consRange  = consHi - consLo
+if showFlag and atrOk and bar_index >= 11 and barstate.isconfirmed
+    if poleUp > atr * flagPoleATR and consRange < poleUp * flagMaxRet and close > consHi and close[1] <= consHi and low[1] >= consLo
+        bullFlagEvt := true
+        if showL1
+            label lb = label.new(bar_index, low, "FLAG?", xloc=xloc.bar_index, style=label.style_label_up, color=color.new(color.teal, 0), textcolor=color.white, size=size.tiny)
+            array.push(evtLabels, lb)
+            if array.size(evtLabels) > maxLabels
+                label.delete(array.shift(evtLabels))
+    if poleDown > atr * flagPoleATR and consRange < poleDown * flagMaxRet and close < consLo and close[1] >= consLo and high[1] <= consHi
+        bearFlagEvt := true
+        if showL1
+            label lb = label.new(bar_index, high, "FLAG?", xloc=xloc.bar_index, style=label.style_label_down, color=color.new(color.maroon, 0), textcolor=color.white, size=size.tiny)
+            array.push(evtLabels, lb)
+            if array.size(evtLabels) > maxLabels
+                label.delete(array.shift(evtLabels))
+
+// ───────────────────────── Premium / Discount ─────────────────────────
+float swingHi = na(lastPh) ? na : lastPh
+float swingLo = na(lastPl) ? na : lastPl
+float eqLevel = not na(swingHi) and not na(swingLo) ? (swingHi + swingLo) / 2.0 : na
+plot(showL2 and not na(eqLevel) ? eqLevel : na, "خط تعادل ۵۰٪", color=color.new(color.gray, 30), style=plot.style_linebr)
+var label premLabel = na
+var label discLabel = na
+if showL2 and barstate.islast and not na(swingHi) and not na(swingLo)
+    if na(premLabel)
+        premLabel := label.new(bar_index, swingHi, "گران", style=label.style_label_down, color=color.new(color.red, 85), textcolor=color.white, size=size.tiny)
+        discLabel := label.new(bar_index, swingLo, "ارزان", style=label.style_label_up, color=color.new(color.green, 85), textcolor=color.white, size=size.tiny)
+    else
+        label.set_xy(premLabel, bar_index, swingHi)
+        label.set_xy(discLabel, bar_index, swingLo)
+
+// ═══════════════════════════════════════════════════════════════════════════
+// PHASES 1–3 (CP1-r5): LEDGER, STATS, DRAWDOWN, RISK ENGINE 2.0 & EXECUTION
+// ═══════════════════════════════════════════════════════════════════════════
+
+var line  slLine     = na
+var line  tp1Line    = na
+var line  tp2Line    = na
+var label riskLabel  = na
+
+var bool   pendActive = false
+var int    pendDir    = 0
+var float  pendEntry  = na
+var float  pendSL     = na
+var float  pendTP1    = na
+var float  pendTP2    = na
+var int    pendId     = na
+var string pendSrc    = ""
+
+var int              execState            = STATE_IDLE
+var int              nextPosId            = 1
+var PositionRecord   activePos            = na
+var PositionRecord[] closedPositions      = array.new<PositionRecord>()
+var int              lastProcessedClosedN = 0
+var bool             maxHoldCloseSent     = false
+var int              orphanClosedRecords  = 0
+var int              evictedClosedRecords = 0
+var int              unfilledOrderCount   = 0
+var int              riskBlockedCount     = 0
+var string           lastRiskBlockReason  = ""
+
+var TradeStats    statsState = TradeStats.new()
+var DrawdownState ddState    = DrawdownState.new()
+
+var float dayStartEq  = na
+var int   tradesToday = 0
+var int   lastSLBar   = na
+if na(dayStartEq) or isNewTradingDay
+    dayStartEq  := strategy.equity
+    tradesToday := 0
+
+bool entryFilledThisBar    = false
+bool tp1FilledThisBar      = false
+bool tp2FilledThisBar      = false
+bool slFilledThisBar       = false
+bool posClosedThisBar      = false
+bool orderSubmittedThisBar = false
+
+float tp1GrossThisBar = 0.0
+float tp1NetThisBar   = 0.0
+float tp1CommThisBar  = 0.0
+float tp1QtyThisBar   = 0.0
+float tp1PxQtyThisBar = 0.0
+
+float tp2GrossThisBar = 0.0
+float tp2NetThisBar   = 0.0
+float tp2CommThisBar  = 0.0
+float tp2QtyThisBar   = 0.0
+float tp2PxQtyThisBar = 0.0
+
+float slGrossThisBar   = 0.0
+float slNetThisBar     = 0.0
+float slCommThisBar    = 0.0
+float slQtyThisBar     = 0.0
+float slPxQtyThisBar   = 0.0
+int   slRecsThisBar    = 0
+
+PositionRecord filledSnap    = na
+PositionRecord tp1Snap       = na
+PositionRecord tp2Snap       = na
+PositionRecord slSnap        = na
+PositionRecord closedSnap    = na
+PositionRecord submittedSnap = na
+
+// ── گام A: تسویه و بازبینی Broker Emulator ──
+if barstate.isconfirmed
+    int closedN  = strategy.closedtrades
+    int firstIdx = strategy.closedtrades.first_index
+    if closedN > lastProcessedClosedN
+        int startIdx = math.max(lastProcessedClosedN, firstIdx)
+        if startIdx > lastProcessedClosedN
+            evictedClosedRecords += (startIdx - lastProcessedClosedN)
+        if startIdx <= closedN - 1
+            for idx = startIdx to closedN - 1
+                string cEntryId  = strategy.closedtrades.entry_id(idx)
+                string cExitId   = strategy.closedtrades.exit_id(idx)
+                string cExitCom  = strategy.closedtrades.exit_comment(idx)
+                float  cProfit   = strategy.closedtrades.profit(idx)
+                float  cComm     = strategy.closedtrades.commission(idx)
+                float  cQty      = math.abs(strategy.closedtrades.size(idx))
+                float  cEntryPx  = strategy.closedtrades.entry_price(idx)
+                float  cExitPx   = strategy.closedtrades.exit_price(idx)
+                int    cEntryBar = strategy.closedtrades.entry_bar_index(idx)
+                int    cEntryTm  = strategy.closedtrades.entry_time(idx)
+                int    cExitBar  = strategy.closedtrades.exit_bar_index(idx)
+                int    cExitTm   = strategy.closedtrades.exit_time(idx)
+
+                float legGrossPL = closedProfitIncludesComm ? (cProfit + cComm) : cProfit
+                float legNetPL   = closedProfitIncludesComm ? cProfit : (cProfit - cComm)
+
+                if not na(activePos) and cEntryId == activePos.entryId
+                    if na(activePos.actualEntry)
+                        activePos.actualEntry := cEntryPx
+                        activePos.entryTime   := cEntryTm
+                        activePos.entryBar    := cEntryBar
+                    activePos.closedQty       += cQty
+                    activePos.rawClosedPL     += cProfit
+                    activePos.grossPL         += legGrossPL
+                    activePos.totalCommission += cComm
+                    activePos.netPL           += legNetPL
+                    activePos.exitBar         := cExitBar
+                    activePos.exitTime        := cExitTm
+                    if cQty > 0 and not na(cExitPx)
+                        activePos.totalExitPriceQtySum += cExitPx * cQty
+                        activePos.weightedAvgExitPrice := activePos.closedQty > 0 ? activePos.totalExitPriceQtySum / activePos.closedQty : na
+
+                    string tag = not na(cExitCom) and cExitCom != "" ? cExitCom : (not na(cExitId) ? cExitId : "OTHER")
+                    if tag == "TP1"
+                        activePos.tp1Executed := true
+                        activePos.tp1GrossPL  += legGrossPL
+                        activePos.tp1NetPL    += legNetPL
+                        activePos.tp1Qty      += cQty
+                        if cQty > 0 and not na(cExitPx)
+                            activePos.tp1PriceQtySum += cExitPx * cQty
+                            activePos.actualTP1Price := activePos.tp1Qty > 0 ? activePos.tp1PriceQtySum / activePos.tp1Qty : na
+                            tp1PxQtyThisBar          += cExitPx * cQty
+                        tp1FilledThisBar := true
+                        tp1GrossThisBar  += legGrossPL
+                        tp1NetThisBar    += legNetPL
+                        tp1CommThisBar   += cComm
+                        tp1QtyThisBar    += cQty
+                        tp1Snap          := activePos
+                    else if tag == "TP2"
+                        activePos.tp2Executed := true
+                        activePos.tp2GrossPL  += legGrossPL
+                        activePos.tp2NetPL    += legNetPL
+                        activePos.tp2Qty      += cQty
+                        if cQty > 0 and not na(cExitPx)
+                            activePos.tp2PriceQtySum += cExitPx * cQty
+                            activePos.actualTP2Price := activePos.tp2Qty > 0 ? activePos.tp2PriceQtySum / activePos.tp2Qty : na
+                            tp2PxQtyThisBar          += cExitPx * cQty
+                        tp2FilledThisBar := true
+                        tp2GrossThisBar  += legGrossPL
+                        tp2NetThisBar    += legNetPL
+                        tp2CommThisBar   += cComm
+                        tp2QtyThisBar    += cQty
+                        tp2Snap          := activePos
+                    else if tag == "SL"
+                        activePos.slExecuted    := true
+                        activePos.slRecordCount += 1
+                        activePos.slGrossPL     += legGrossPL
+                        activePos.slNetPL       += legNetPL
+                        activePos.slQty         += cQty
+                        if cQty > 0 and not na(cExitPx)
+                            activePos.slPriceQtySum += cExitPx * cQty
+                            activePos.actualSLPrice := activePos.slQty > 0 ? activePos.slPriceQtySum / activePos.slQty : na
+                            slPxQtyThisBar          += cExitPx * cQty
+                        slFilledThisBar := true
+                        slGrossThisBar  += legGrossPL
+                        slNetThisBar    += legNetPL
+                        slCommThisBar   += cComm
+                        slQtyThisBar    += cQty
+                        slRecsThisBar   += 1
+                        slSnap          := activePos
+                    else
+                        activePos.otherExecuted    := true
+                        activePos.otherGrossPL     += legGrossPL
+                        activePos.otherNetPL       += legNetPL
+                        activePos.otherQty         += cQty
+                        activePos.otherExitComment := tag
+                        if cQty > 0 and not na(cExitPx)
+                            activePos.otherPriceQtySum += cExitPx * cQty
+                            activePos.actualOtherPrice := activePos.otherQty > 0 ? activePos.otherPriceQtySum / activePos.otherQty : na
+                else
+                    orphanClosedRecords += 1
+        lastProcessedClosedN := closedN
+
+    // ۲. قفل‌کردن قیمت واقعی ورود، زمان واقعی Fill، ریسک اولیه و شمارش سهمیه روزانه
+    float openQtyNow = math.abs(strategy.position_size)
+    if not na(activePos) and (openQtyNow > 0 or activePos.closedQty > 0)
+        if na(activePos.actualEntry) and strategy.opentrades > 0
+            activePos.actualEntry := strategy.opentrades.entry_price(0)
+            activePos.entryTime   := strategy.opentrades.entry_time(0)
+            activePos.entryBar    := strategy.opentrades.entry_bar_index(0)
+        if not activePos.riskLocked
+            activePos.actualQty := activePos.closedQty + openQtyNow
+            float pvNow = syminfo.pointvalue
+            float actualDist = (activePos.dir == 1 and activePos.actualEntry > activePos.stopLoss) ? (activePos.actualEntry - activePos.stopLoss) : (activePos.dir == -1 and activePos.actualEntry < activePos.stopLoss) ? (activePos.stopLoss - activePos.actualEntry) : math.abs(activePos.plannedEntry - activePos.stopLoss)
+            float lockedRisk = (not na(pvNow) and pvNow > 0 and not na(acctFxRateGlobal) and acctFxRateGlobal > 0) ? (actualDist * activePos.actualQty * pvNow * acctFxRateGlobal) : na
+            activePos.initialRiskMoney := (not na(lockedRisk) and lockedRisk > 0) ? lockedRisk : activePos.plannedRiskMoney
+            activePos.riskLocked       := true
+        if not activePos.countedToday
+            bool filledToday = na(activePos.entryTime) or na(curDayStartTime) or activePos.entryTime >= curDayStartTime
+            if filledToday
+                tradesToday += 1
+            activePos.countedToday := true
+
+    // ۳. گذارهای ماشین حالت اجرا
+    if execState == STATE_ENTRY_PENDING and not na(activePos)
+        if openQtyNow == 0 and activePos.closedQty > 0
+            entryFilledThisBar := true
+            filledSnap         := activePos
+            execState          := STATE_POSITION_CLOSED
+        else if openQtyNow > 0
+            entryFilledThisBar := true
+            filledSnap         := activePos
+            execState          := activePos.tp1Executed ? STATE_EXIT_PENDING : STATE_POSITION_OPEN
+            if not na(riskLabel)
+                string stTag = activePos.tp1Executed ? " | TP1 ✓" : " | باز"
+                label.set_text(riskLabel, "ورود " + f_fmtPrice(activePos.actualEntry) + " | SL " + f_fmtPrice(activePos.stopLoss) + " | " + activePos.src + stTag)
+        else
+            strategy.cancel(activePos.entryId)
+            strategy.cancel("TP1#" + str.tostring(activePos.posId))
+            strategy.cancel("TP2#" + str.tostring(activePos.posId))
+            unfilledOrderCount += 1
+            activePos          := na
+            maxHoldCloseSent   := false
+            execState          := STATE_IDLE
+            if not na(slLine)
+                line.delete(slLine)
+                line.delete(tp1Line)
+                line.delete(tp2Line)
+                label.delete(riskLabel)
+                slLine    := na
+                tp1Line   := na
+                tp2Line   := na
+                riskLabel := na
+    else if (execState == STATE_POSITION_OPEN or execState == STATE_EXIT_PENDING) and not na(activePos)
+        if openQtyNow == 0
+            execState := STATE_POSITION_CLOSED
+        else
+            if execState == STATE_POSITION_OPEN and activePos.tp1Executed
+                execState := STATE_EXIT_PENDING
+                if not na(riskLabel)
+                    label.set_text(riskLabel, "ورود " + f_fmtPrice(activePos.actualEntry) + " | SL " + f_fmtPrice(activePos.stopLoss) + " | " + activePos.src + " | TP1 ✓")
+            if useBacktest and maxHoldBars > 0 and not maxHoldCloseSent and not na(activePos.entryBar) and bar_index - activePos.entryBar >= maxHoldBars
+                string mhAlertMsg = f_buildExecMsg("POSITION_CLOSED_MAXHOLD", "native_order_fill", activePos.entryId, "MAXHOLD#" + str.tostring(activePos.posId), activePos.dir == 1 ? "LONG" : "SHORT", activePos.src, activePos.plannedEntry, activePos.actualEntry, close, na, activePos.stopLoss, activePos.tp1Price, activePos.tp2Price, openQtyNow, na, na, na, na, "MAXHOLD_TRIGGERED")
+                strategy.close(activePos.entryId, comment="MAXHOLD", alert_message=mhAlertMsg)
+                maxHoldCloseSent := true
+                execState        := STATE_EXIT_PENDING
+
+    // ۴. نهایی‌سازی پوزیشن در STATE_POSITION_CLOSED
+    if execState == STATE_POSITION_CLOSED and not na(activePos)
+        strategy.cancel("TP1#" + str.tostring(activePos.posId))
+        strategy.cancel("TP2#" + str.tostring(activePos.posId))
+        activePos.finalRMultiple := activePos.initialRiskMoney > 0 ? activePos.netPL / activePos.initialRiskMoney : na
+        activePos.finalResult    := activePos.netPL > BE_EPS ? "WIN" : activePos.netPL < -BE_EPS ? "LOSS" : "BE"
+        if activePos.tp1Executed and activePos.tp2Executed
+            activePos.exitReason := "TP1+TP2"
+        else if activePos.tp1Executed and activePos.slExecuted
+            activePos.exitReason := "TP1+SL"
+        else if activePos.tp1Executed and activePos.otherExecuted
+            activePos.exitReason := "TP1+" + activePos.otherExitComment
+        else if activePos.slExecuted
+            activePos.exitReason := "SL"
+        else if activePos.tp2Executed
+            activePos.exitReason := "TP2"
+        else if activePos.otherExecuted
+            activePos.exitReason := activePos.otherExitComment
+        else
+            activePos.exitReason := "OTHER"
+        activePos.isClosed := true
+
+        f_updateStatsOnClose(statsState, activePos)
+        if activePos.slExecuted and not activePos.tp2Executed
+            lastSLBar := bar_index
+
+        array.push(closedPositions, activePos)
+        if array.size(closedPositions) > MAX_STORED_POSITIONS
+            array.shift(closedPositions)
+
+        closedSnap       := activePos
+        posClosedThisBar := true
+        activePos        := na
+        maxHoldCloseSent := false
+        execState        := STATE_IDLE
+
+        if not na(slLine)
+            line.delete(slLine)
+            line.delete(tp1Line)
+            line.delete(tp2Line)
+            label.delete(riskLabel)
+            slLine    := na
+            tp1Line   := na
+            tp2Line   := na
+            riskLabel := na
+        if pendActive and showRisk and showL3
+            slLine    := line.new(bar_index, pendSL, bar_index + 20, pendSL, color=color.red, style=line.style_dashed)
+            tp1Line   := line.new(bar_index, pendTP1, bar_index + 20, pendTP1, color=color.green, style=line.style_dashed)
+            tp2Line   := line.new(bar_index, pendTP2, bar_index + 20, pendTP2, color=color.green, style=line.style_dotted)
+            riskLabel := label.new(bar_index + 20, pendTP1, "ورود " + f_fmtPrice(pendEntry) + " | SL " + f_fmtPrice(pendSL) + " | " + pendSrc, style=label.style_label_left, color=color.new(color.gray, 70), textcolor=color.white, size=size.tiny)
+
+// ── گام B: تولید ستاپ و سیگنال (منطق ۵٫۲ + فیلتر اختیاری MTF با پیش‌فرض خاموش) ──
+bool   newSetup       = false
+int    newSetupDir    = 0
+float  newSetupEntry  = na
+float  newSetupSL     = na
+int    newSetupId     = na
+string newSetupSrc    = ""
+bool   setupStoredNow = false
+
+if barstate.isconfirmed
+    if obBullTouchEvt and touchBullScore >= minOBScore and htfTrendSafe == 1 and mtfBullGateOk and (not pendActive or pendId != touchBullId)
+        newSetup      := true
+        newSetupDir   := 1
+        newSetupEntry := close
+        newSetupSL    := touchBullBot - atr * atrBuffer
+        newSetupId    := touchBullId
+        newSetupSrc   := "OB+"
+    else if obBearTouchEvt and touchBearScore >= minOBScore and htfTrendSafe == -1 and mtfBearGateOk and (not pendActive or pendId != touchBearId)
+        newSetup      := true
+        newSetupDir   := -1
+        newSetupEntry := close
+        newSetupSL    := touchBearTop + atr * atrBuffer
+        newSetupId    := touchBearId
+        newSetupSrc   := "OB-"
+    else if bull123Evt and htfTrendSafe == 1 and mtfBullGateOk and not na(bP3)
+        newSetup      := true
+        newSetupDir   := 1
+        newSetupEntry := close
+        newSetupSL    := bP3 - atr * atrBuffer
+        newSetupId    := -1
+        newSetupSrc   := "123"
+    else if bear123Evt and htfTrendSafe == -1 and mtfBearGateOk and not na(sP3)
+        newSetup      := true
+        newSetupDir   := -1
+        newSetupEntry := close
+        newSetupSL    := sP3 + atr * atrBuffer
+        newSetupId    := -2
+        newSetupSrc   := "123"
+
+if newSetup and not na(newSetupSL) and not na(newSetupEntry)
+    bool dirValid = (newSetupDir == 1 and newSetupSL < newSetupEntry) or (newSetupDir == -1 and newSetupSL > newSetupEntry)
+    float riskAmt = math.abs(newSetupEntry - newSetupSL)
+    if dirValid and riskAmt > 0
+        float tp1 = newSetupDir == 1 ? newSetupEntry + riskAmt * tp1RR : newSetupEntry - riskAmt * tp1RR
+        float tp2 = newSetupDir == 1 ? newSetupEntry + riskAmt * tp2RR : newSetupEntry - riskAmt * tp2RR
+        pendActive     := true
+        pendDir        := newSetupDir
+        pendEntry      := newSetupEntry
+        pendSL         := newSetupSL
+        pendTP1        := tp1
+        pendTP2        := tp2
+        pendId         := newSetupId
+        pendSrc        := newSetupSrc
+        setupStoredNow := true
+        if execState == STATE_IDLE
+            if not na(slLine)
+                line.delete(slLine)
+                line.delete(tp1Line)
+                line.delete(tp2Line)
+                label.delete(riskLabel)
+                slLine    := na
+                tp1Line   := na
+                tp2Line   := na
+                riskLabel := na
+            if showRisk and showL3
+                slLine    := line.new(bar_index, pendSL, bar_index + 20, pendSL, color=color.red, style=line.style_dashed)
+                tp1Line   := line.new(bar_index, pendTP1, bar_index + 20, pendTP1, color=color.green, style=line.style_dashed)
+                tp2Line   := line.new(bar_index, pendTP2, bar_index + 20, pendTP2, color=color.green, style=line.style_dotted)
+                riskLabel := label.new(bar_index + 20, pendTP1, "ورود " + f_fmtPrice(pendEntry) + " | SL " + f_fmtPrice(pendSL) + " | " + pendSrc, style=label.style_label_left, color=color.new(color.gray, 70), textcolor=color.white, size=size.tiny)
+
+bool pendInvalid = execState == STATE_IDLE and pendActive and barstate.isconfirmed and ((pendDir == 1 and close < pendSL) or (pendDir == -1 and close > pendSL))
+if pendInvalid
+    if not na(slLine)
+        line.delete(slLine)
+        line.delete(tp1Line)
+        line.delete(tp2Line)
+        label.delete(riskLabel)
+        slLine    := na
+        tp1Line   := na
+        tp2Line   := na
+        riskLabel := na
+    pendActive := false
+    pendId     := na
+    pendSrc    := ""
+
+// تمدید خطوط ریسک صرفاً روی کندل آخر (حذف ده‌ها هزار فراخوانی تکراری تاریخی)
+if barstate.islast and not na(slLine)
+    line.set_x2(slLine, bar_index + 20)
+    line.set_x2(tp1Line, bar_index + 20)
+    line.set_x2(tp2Line, bar_index + 20)
+    label.set_x(riskLabel, bar_index + 20)
+
+// ── گام C: دروازه کنترل ریسک، Risk Engine 2.0 و ارسال سفارش ──
+float dayLoss    = na(dayStartEq) ? 0.0 : dayStartEq - strategy.equity
+bool  coolOk     = cooldownAfterSL <= 0 or na(lastSLBar) or bar_index - lastSLBar > cooldownAfterSL
+bool  sessGateOk = not tradeOnlyInSession or not isIntradayChart or inLondonRaw or inNyRaw
+bool  canTrade   = (maxDailyLoss <= 0 or dayLoss < maxDailyLoss) and (maxConsecLosses <= 0 or statsState.curConsecLosses < maxConsecLosses) and (maxTradesPerDay <= 0 or tradesToday < maxTradesPerDay) and coolOk and (minATR <= 0 or (atrOk and atr >= minATR)) and sessGateOk
+
+if useBacktest and inRange and execState == STATE_IDLE and strategy.position_size == 0 and barstate.isconfirmed and setupStoredNow and canTrade
+    RiskSizingResult sz = f_calcPositionSize(pendDir, pendEntry, pendSL, strategy.equity, acctFxRateGlobal, riskPct, qtyStep, minQty, maxQty, maxNotional, leverage, maxMarginUsePct)
+    if not sz.ok
+        riskBlockedCount    += 1
+        lastRiskBlockReason := sz.blockReason
+    else
+        int    pId     = nextPosId
+        nextPosId     += 1
+        string eId     = (pendDir == 1 ? "L#" : "S#") + str.tostring(pId)
+        string tp1Id   = "TP1#" + str.tostring(pId)
+        string tp2Id   = "TP2#" + str.tostring(pId)
+        string dirTxt  = pendDir == 1 ? "LONG" : "SHORT"
+        float  leg1Qty = sz.qty * 0.5
+        float  leg2Qty = sz.qty - leg1Qty
+
+        activePos := PositionRecord.new(
+             posId=pId, entryId=eId, src=pendSrc, dir=pendDir,
+             plannedEntry=pendEntry, submitBar=bar_index,
+             stopLoss=pendSL, tp1Price=pendTP1, tp2Price=pendTP2,
+             plannedQty=sz.qty, tp1PlannedQty=leg1Qty, tp2PlannedQty=leg2Qty,
+             plannedRiskMoney=sz.plannedRiskMoney, initialRiskMoney=sz.plannedRiskMoney
+         )
+        execState             := STATE_ENTRY_PENDING
+        maxHoldCloseSent      := false
+        orderSubmittedThisBar := true
+        submittedSnap         := activePos
+
+        if not na(slLine)
+            line.delete(slLine)
+            line.delete(tp1Line)
+            line.delete(tp2Line)
+            label.delete(riskLabel)
+            slLine    := na
+            tp1Line   := na
+            tp2Line   := na
+            riskLabel := na
+        if showRisk and showL3
+            slLine    := line.new(bar_index, pendSL, bar_index + 20, pendSL, color=color.red, style=line.style_dashed)
+            tp1Line   := line.new(bar_index, pendTP1, bar_index + 20, pendTP1, color=color.green, style=line.style_dashed)
+            tp2Line   := line.new(bar_index, pendTP2, bar_index + 20, pendTP2, color=color.green, style=line.style_dotted)
+            riskLabel := label.new(bar_index + 20, pendTP1, "سفارش " + eId + " | " + f_fmtPrice(pendEntry) + " | SL " + f_fmtPrice(pendSL) + " | " + pendSrc, style=label.style_label_left, color=color.new(color.gray, 70), textcolor=color.white, size=size.tiny)
+
+        string msgEntryFill = f_buildExecMsg("ENTRY_FILLED", "native_order_fill", eId, eId, dirTxt, pendSrc, pendEntry, na, na, na, pendSL, pendTP1, pendTP2, sz.qty, na, na, na, na, "NATIVE_ENTRY_FILL")
+        string msgTP1Fill   = f_buildExecMsg("TP1_FILLED", "native_order_fill", eId, tp1Id, dirTxt, pendSrc, pendEntry, na, pendTP1, na, pendSL, pendTP1, pendTP2, leg1Qty, na, na, na, na, "NATIVE_TP1_LEG1_50PCT")
+        string msgTP2Fill   = f_buildExecMsg("TP2_FILLED", "native_order_fill", eId, tp2Id, dirTxt, pendSrc, pendEntry, na, pendTP2, na, pendSL, pendTP1, pendTP2, leg2Qty, na, na, na, na, "NATIVE_TP2_LEG2_REMAINING")
+        string msgSL1Fill   = f_buildExecMsg("STOP_LOSS_FILLED", "native_order_fill", eId, tp1Id, dirTxt, pendSrc, pendEntry, na, pendSL, na, pendSL, pendTP1, pendTP2, leg1Qty, na, na, na, na, "NATIVE_SL_LEG1_50PCT")
+        string msgSL2Fill   = f_buildExecMsg("STOP_LOSS_FILLED", "native_order_fill", eId, tp2Id, dirTxt, pendSrc, pendEntry, na, pendSL, na, pendSL, pendTP1, pendTP2, leg2Qty, na, na, na, na, "NATIVE_SL_LEG2_REMAINING")
+
+        if pendDir == 1
+            strategy.entry(eId, strategy.long, qty=sz.qty, comment="Long " + pendSrc, alert_message=msgEntryFill)
+            strategy.exit(tp1Id, eId, qty_percent=50, limit=pendTP1, stop=pendSL, comment_profit="TP1", comment_loss="SL", alert_profit=msgTP1Fill, alert_loss=msgSL1Fill)
+            strategy.exit(tp2Id, eId, qty_percent=100, limit=pendTP2, stop=pendSL, comment_profit="TP2", comment_loss="SL", alert_profit=msgTP2Fill, alert_loss=msgSL2Fill)
+        else
+            strategy.entry(eId, strategy.short, qty=sz.qty, comment="Short " + pendSrc, alert_message=msgEntryFill)
+            strategy.exit(tp1Id, eId, qty_percent=50, limit=pendTP1, stop=pendSL, comment_profit="TP1", comment_loss="SL", alert_profit=msgTP1Fill, alert_loss=msgSL1Fill)
+            strategy.exit(tp2Id, eId, qty_percent=100, limit=pendTP2, stop=pendSL, comment_profit="TP2", comment_loss="SL", alert_profit=msgTP2Fill, alert_loss=msgSL2Fill)
+
+// ── گام D: به‌روزرسانی موتور Drawdown و خروجی Data Window ──
+if barstate.isconfirmed
+    f_updateDrawdown(ddState, strategy.equity, bar_index)
+
+plot(strategy.equity, "Equity Curve (Data Window)", color=color.new(color.aqua, 0), display=display.data_window)
+plot(ddState.curPctDD, "Drawdown % (Data Window)", color=color.new(color.red, 0), display=display.data_window)
+
+// ═══════════════════════════════════════════════════════════════════════════
+// سیستم منوی یکپارچه موبایل + دسکتاپ (رندر صرفاً در barstate.islast)
+// ═══════════════════════════════════════════════════════════════════════════
+var table menuTbl = table.new(position.bottom_left, 4, 16, border_width=1, border_color=color.new(color.gray, 60))
+var table dashTbl = table.new(position.top_right, 2, 8, border_width=1, border_color=color.new(color.gray, 60))
+var table mtfTbl  = table.new(position.top_left, 4, 9, border_width=1, border_color=color.new(color.gray, 60))
+
+var string lastSignal = "—"
+if obBullTouchEvt
+    lastSignal := "OB+"
+if obBearTouchEvt
+    lastSignal := "OB-"
+if bull123Evt
+    lastSignal := "1-2-3 ▲"
+if bear123Evt
+    lastSignal := "1-2-3 ▼"
+if bullFlagEvt
+    lastSignal := "Flag ▲"
+if bearFlagEvt
+    lastSignal := "Flag ▼"
+if bosUpEvt
+    lastSignal := "BOS ▲"
+if bosDnEvt
+    lastSignal := "BOS ▼"
+if chochUpEvt
+    lastSignal := "CHoCH ▲"
+if chochDnEvt
+    lastSignal := "CHoCH ▼"
+if sweepUpEvt or sweepDnEvt
+    lastSignal := "Sweep"
+
+f_renderDashboard(table tbl, string sz, int tr, bool compact, string htfLbl, string htfTxtIn, int htfDir, string ltfTxtIn, int ltfDir, float atrV, string structTxtIn, string sessIn, string scoreIn, string lastSigIn) =>
+    color hdrBg = color.new(#1e53e5, tr)
+    color lblBg = color.new(#1b202d, tr)
+    color valBg = color.new(#131722, tr)
+    color htfBg = htfDir == 1 ? color.new(color.green, math.min(85, tr + 10)) : htfDir == -1 ? color.new(color.red, math.min(85, tr + 10)) : lblBg
+    color ltfBg = ltfDir == 1 ? color.new(color.green, math.min(85, tr + 10)) : ltfDir == -1 ? color.new(color.red, math.min(85, tr + 10)) : lblBg
+    f_cell(tbl, 0, 0, "PIP 5.3 | " + syminfo.ticker, hdrBg, sz)
+    f_cell(tbl, 1, 0, timeframe.period + " (⚙ منو)", hdrBg, sz)
+    f_cell(tbl, 0, 1, "HTF (" + htfLbl + ")", lblBg, sz)
+    f_cell(tbl, 1, 1, htfTxtIn, htfBg, sz)
+    f_cell(tbl, 0, 2, "روند چارت", lblBg, sz)
+    f_cell(tbl, 1, 2, ltfTxtIn, ltfBg, sz)
+    f_cell(tbl, 0, 3, "ATR(14)", lblBg, sz)
+    f_cell(tbl, 1, 3, f_fmtPrice(atrV), valBg, sz)
+    if compact
+        f_cell(tbl, 0, 4, "آخرین رویداد", lblBg, sz)
+        f_cell(tbl, 1, 4, lastSigIn, valBg, sz)
+    else
+        f_cell(tbl, 0, 4, "ساختار", lblBg, sz)
+        f_cell(tbl, 1, 4, structTxtIn, valBg, sz)
+        f_cell(tbl, 0, 5, "سشن", lblBg, sz)
+        f_cell(tbl, 1, 5, sessIn, valBg, sz)
+        f_cell(tbl, 0, 6, "بهترین OB", lblBg, sz)
+        f_cell(tbl, 1, 6, scoreIn, valBg, sz)
+        f_cell(tbl, 0, 7, "آخرین رویداد", lblBg, sz)
+        f_cell(tbl, 1, 7, lastSigIn, valBg, sz)
+
+f_renderMTFMatrix(table tbl, string sz, int tr, bool compact, MTFSlot m1, MTFSlot m5, MTFSlot m15, MTFSlot h1, MTFSlot h4, MTFSlot d1, MTFSlot mo1, int bullN, int bearN, int neutN, int readyN, bool bullAl, bool bearAl, bool useConf, string htfLbl) =>
+    color hdrBg  = color.new(#1e53e5, tr)
+    color footBg = color.new(color.navy, tr)
+    color confBg = bullAl ? color.new(color.green, math.min(85, tr + 10)) : bearAl ? color.new(color.red, math.min(85, tr + 10)) : color.new(color.gray, math.min(85, tr + 10))
+    f_cell(tbl, 0, 0, "تایم‌فریم", hdrBg, sz)
+    f_cell(tbl, 1, 0, "روند", hdrBg, sz)
+    if not compact
+        f_cell(tbl, 2, 0, "فاصله EMA", hdrBg, sz)
+        f_cell(tbl, 3, 0, "ATR", hdrBg, sz)
+    f_renderMTFRow(tbl, 1, m1,  compact, sz, tr)
+    f_renderMTFRow(tbl, 2, m5,  compact, sz, tr)
+    f_renderMTFRow(tbl, 3, m15, compact, sz, tr)
+    f_renderMTFRow(tbl, 4, h1,  compact, sz, tr)
+    f_renderMTFRow(tbl, 5, h4,  compact, sz, tr)
+    f_renderMTFRow(tbl, 6, d1,  compact, sz, tr)
+    f_renderMTFRow(tbl, 7, mo1, compact, sz, tr)
+    f_cell(tbl, 0, 8, "MTF (" + htfLbl + ")", footBg, sz)
+    f_cell(tbl, 1, 8, "▲" + str.tostring(bullN) + " ▼" + str.tostring(bearN) + " (" + str.tostring(readyN) + ")", confBg, sz)
+    if not compact
+        f_cell(tbl, 2, 8, useConf ? "فیلتر: فعال" : "نمایشی", footBg, sz)
+        f_cell(tbl, 3, 8, "●" + str.tostring(neutN), footBg, sz)
+
+if barstate.islast
+    table.clear(menuTbl, 0, 0, 3, 15)
+    table.clear(dashTbl, 0, 0, 1, 7)
+    table.clear(mtfTbl,  0, 0, 3, 8)
+
+    string sz    = f_resolveTextSize(uiTextSize)
+    int    tr    = uiBgTransp
+    color  hdrBg = color.new(#1e53e5, tr)
+    color  lblBg = color.new(#1b202d, tr)
+    color  valBg = color.new(#131722, tr)
+
+    string htfTxt    = not htfValid ? (htfFallback ? "نامعتبر (چارت)" : "بلوکه") : not htfDataReady ? (htfFallback ? "کم‌داده (چارت)" : "بلوکه") : htfTrendSafe == 1 ? "صعودی ▲" : htfTrendSafe == -1 ? "نزولی ▼" : "خنثی ●"
+    string ltfTxt    = not ltfDataReady ? "کم‌داده" : trendState == 1 ? "صعودی ▲" : trendState == -1 ? "نزولی ▼" : "خنثی ●"
+    string structTxt = lastStruct == "—" ? (structState == 1 ? "صعودی" : structState == -1 ? "نزولی" : "خنثی") : lastStruct
+    string scoreTxt  = na(bestObScore) ? "—" : str.tostring(math.round(bestObScore)) + "/100"
+
+    int   nTot       = statsState.totalTrades
+    float winRate    = nTot > 0 ? statsState.wins / nTot * 100.0 : 0.0
+    float longWR     = statsState.longTrades > 0 ? statsState.longWins / statsState.longTrades * 100.0 : 0.0
+    float shortWR    = statsState.shortTrades > 0 ? statsState.shortWins / statsState.shortTrades * 100.0 : 0.0
+    float pf         = statsState.grossLossNet > 0 ? statsState.grossWinNet / statsState.grossLossNet : na
+    float avgWin     = statsState.wins > 0 ? statsState.grossWinNet / statsState.wins : 0.0
+    float avgLoss    = statsState.losses > 0 ? statsState.grossLossNet / statsState.losses : 0.0
+    float expectM    = nTot > 0 ? statsState.netProfit / nTot : 0.0
+    float avgR       = statsState.rCount > 0 ? statsState.totalR / statsState.rCount : 0.0
+    float obWR       = statsState.obTrades > 0 ? statsState.obWins / statsState.obTrades * 100.0 : 0.0
+    float xWR        = statsState.x123Trades > 0 ? statsState.x123Wins / statsState.x123Trades * 100.0 : 0.0
+
+    float openRealizedNetPL = not na(activePos) ? activePos.netPL : 0.0
+    float totLedgerNet      = statsState.netProfit + openRealizedNetPL
+    float deltaNet          = math.abs(totLedgerNet - strategy.netprofit)
+    bool  reconciledOk      = deltaNet <= 0.05 and orphanClosedRecords == 0 and evictedClosedRecords == 0
+    string reconShort       = reconciledOk ? "✓ Δ=" + f_fmtMoney(deltaNet) : "⚠ Δ=" + f_fmtMoney(deltaNet)
+    color  netBg            = statsState.netProfit >= 0 ? color.new(color.green, math.min(85, tr + 15)) : color.new(color.red, math.min(85, tr + 15))
+    color  reconBg          = reconciledOk ? color.new(color.teal, math.min(85, tr + 15)) : color.new(color.orange, math.min(85, tr + 10))
+    string ccy              = strategy.account_currency
+
+    if showL1 and uiMenuMode != "بسته (چارت کامل)"
+        if uiMenuMode == "مینی‌بار ۱ خطی (موبایل)"
+            table.set_position(menuTbl, f_resolvePos(uiMenuPos))
+            color htfPillBg = htfTrendSafe == 1 ? color.new(color.green, math.min(85, tr + 10)) : htfTrendSafe == -1 ? color.new(color.red, math.min(85, tr + 10)) : lblBg
+            color mtfPillBg = mtfBullAligned ? color.new(color.green, math.min(85, tr + 10)) : mtfBearAligned ? color.new(color.red, math.min(85, tr + 10)) : lblBg
+            f_cell(menuTbl, 0, 0, "⚙ PIP 5.3 | " + activeHtfTF + " " + (htfTrendSafe == 1 ? "▲" : htfTrendSafe == -1 ? "▼" : "●"), htfPillBg, sz)
+            f_cell(menuTbl, 1, 0, "MTF ▲" + str.tostring(mtfBullCount) + "/▼" + str.tostring(mtfBearCount), mtfPillBg, sz)
+            f_cell(menuTbl, 2, 0, f_fmtMoney(statsState.netProfit) + " " + ccy + " (" + str.tostring(winRate, "#.#") + "٪)", netBg, sz)
+            f_cell(menuTbl, 3, 0, str.tostring(nTot) + "T | " + (reconciledOk ? "✓" : "⚠"), reconBg, sz)
+
+        else if uiMenuMode == "منو: داشبورد"
+            table.set_position(menuTbl, f_resolvePos(uiMenuPos))
+            f_renderDashboard(menuTbl, sz, tr, dashCompact, activeHtfTF, htfTxt, htfTrendSafe, ltfTxt, trendState, atr, structTxt, sessName, scoreTxt, lastSignal)
+
+        else if uiMenuMode == "منو: ۷ تایم‌فریم (MTF)"
+            table.set_position(menuTbl, f_resolvePos(uiMenuPos))
+            f_renderMTFMatrix(menuTbl, sz, tr, mtfCompact, s1m, s5m, s15m, s1h, s4h, s1d, s1M, mtfBullCount, mtfBearCount, mtfNeutralCount, mtfReadyCount, mtfBullAligned, mtfBearAligned, useMtfConfluence, activeHtfTF)
+
+        else if uiMenuMode == "منو: آمار خلاصه"
+            table.set_position(menuTbl, f_resolvePos(uiMenuPos))
+            f_cell(menuTbl, 0, 0, "آمار خلاصه (Net)", hdrBg, sz)
+            f_cell(menuTbl, 1, 0, "⚙ منو | " + f_stateName(execState), hdrBg, sz)
+            f_cell(menuTbl, 0, 1, "پوزیشن (W/L/BE)", lblBg, sz)
+            f_cell(menuTbl, 1, 1, str.tostring(nTot) + " (" + str.tostring(statsState.wins) + "/" + str.tostring(statsState.losses) + "/" + str.tostring(statsState.breakeven) + ")", valBg, sz)
+            f_cell(menuTbl, 0, 2, "Win Rate / PF", lblBg, sz)
+            f_cell(menuTbl, 1, 2, str.tostring(winRate, "#.#") + "٪ | PF " + (na(pf) ? "—" : str.tostring(pf, "#.##")), valBg, sz)
+            f_cell(menuTbl, 0, 3, "سود خالص (" + ccy + ")", lblBg, sz)
+            f_cell(menuTbl, 1, 3, f_fmtMoney(statsState.netProfit) + " (کمیسیون " + f_fmtMoney(statsState.totalCommission) + ")", netBg, sz)
+            f_cell(menuTbl, 0, 4, "Expectancy / Avg R", lblBg, sz)
+            f_cell(menuTbl, 1, 4, f_fmtMoney(expectM) + " | " + str.tostring(avgR, "#.##") + "R", valBg, sz)
+            f_cell(menuTbl, 0, 5, "حداکثر افت (مطلق / ٪)", lblBg, sz)
+            f_cell(menuTbl, 1, 5, f_fmtMoney(ddState.maxAbsDD) + " | " + str.tostring(ddState.maxPctDD, "#.##") + "٪", valBg, sz)
+            f_cell(menuTbl, 0, 6, "TP1 / TP2 / SL(مستقیم+بعدTP1)", lblBg, sz)
+            f_cell(menuTbl, 1, 6, str.tostring(statsState.tp1Positions) + " / " + str.tostring(statsState.tp2Positions) + " / " + str.tostring(statsState.slFullPositions) + "+" + str.tostring(statsState.slAfterTP1Positions), valBg, sz)
+            f_cell(menuTbl, 0, 7, "OB / 123 (Net)", lblBg, sz)
+            f_cell(menuTbl, 1, 7, f_fmtMoney(statsState.obNetProfit) + " (" + str.tostring(statsState.obTrades) + ") | " + f_fmtMoney(statsState.x123NetProfit) + " (" + str.tostring(statsState.x123Trades) + ")", valBg, sz)
+            f_cell(menuTbl, 0, 8, "تطابق Ledger", lblBg, sz)
+            f_cell(menuTbl, 1, 8, reconShort + " | Err:" + str.tostring(orphanClosedRecords + evictedClosedRecords), reconBg, sz)
+
+        else if uiMenuMode == "منو: آمار کامل" or (uiMenuMode == "دسکتاپ (همه پنل‌ها هم‌زمان)" and showStatsDesk)
+            string statsPosStr = uiMenuMode == "منو: آمار کامل" ? uiMenuPos : (showDashDesk and dashPosDesk == "Bottom Right" ? "Bottom Left" : "Bottom Right")
+            table.set_position(menuTbl, f_resolvePos(statsPosStr))
+
+            f_cell(menuTbl, 0, 0, "PIP 5.3 آمار کامل", hdrBg, sz)
+            f_cell(menuTbl, 1, 0, "مبنا: Net (" + ccy + ")", hdrBg, sz)
+            f_cell(menuTbl, 2, 0, "وضعیت اجرا", hdrBg, sz)
+            f_cell(menuTbl, 3, 0, f_stateName(execState), hdrBg, sz)
+
+            f_cell(menuTbl, 0, 1, "پوزیشن کل", lblBg, sz)
+            f_cell(menuTbl, 1, 1, str.tostring(nTot), valBg, sz)
+            f_cell(menuTbl, 2, 1, "W / L / BE", lblBg, sz)
+            f_cell(menuTbl, 3, 1, str.tostring(statsState.wins) + "/" + str.tostring(statsState.losses) + "/" + str.tostring(statsState.breakeven), valBg, sz)
+
+            f_cell(menuTbl, 0, 2, "Win Rate کل", lblBg, sz)
+            f_cell(menuTbl, 1, 2, str.tostring(winRate, "#.##") + "٪", valBg, sz)
+            f_cell(menuTbl, 2, 2, "Profit Factor", lblBg, sz)
+            f_cell(menuTbl, 3, 2, na(pf) ? "—" : str.tostring(pf, "#.##"), valBg, sz)
+
+            f_cell(menuTbl, 0, 3, "خرید (WR)", lblBg, sz)
+            f_cell(menuTbl, 1, 3, str.tostring(statsState.longTrades) + " (" + str.tostring(longWR, "#.#") + "٪)", valBg, sz)
+            f_cell(menuTbl, 2, 3, "فروش (WR)", lblBg, sz)
+            f_cell(menuTbl, 3, 3, str.tostring(statsState.shortTrades) + " (" + str.tostring(shortWR, "#.#") + "٪)", valBg, sz)
+
+            f_cell(menuTbl, 0, 4, "سود خالص", lblBg, sz)
+            f_cell(menuTbl, 1, 4, f_fmtMoney(statsState.netProfit), netBg, sz)
+            f_cell(menuTbl, 2, 4, "ناخالص / کم", lblBg, sz)
+            f_cell(menuTbl, 3, 4, f_fmtMoney(statsState.grossBeforeComm) + " / " + f_fmtMoney(statsState.totalCommission), valBg, sz)
+
+            f_cell(menuTbl, 0, 5, "جمع برد / باخت", lblBg, sz)
+            f_cell(menuTbl, 1, 5, "+" + f_fmtMoney(statsState.grossWinNet) + " / -" + f_fmtMoney(statsState.grossLossNet), valBg, sz)
+            f_cell(menuTbl, 2, 5, "میانگین W/L", lblBg, sz)
+            f_cell(menuTbl, 3, 5, "+" + f_fmtMoney(avgWin) + " / -" + f_fmtMoney(avgLoss), valBg, sz)
+
+            f_cell(menuTbl, 0, 6, "Expectancy", lblBg, sz)
+            f_cell(menuTbl, 1, 6, f_fmtMoney(expectM) + " " + ccy, valBg, sz)
+            f_cell(menuTbl, 2, 6, "میانگین R", lblBg, sz)
+            f_cell(menuTbl, 3, 6, str.tostring(avgR, "#.##") + "R", valBg, sz)
+
+            f_cell(menuTbl, 0, 7, "تحقق جزئی باز", lblBg, sz)
+            f_cell(menuTbl, 1, 7, f_fmtMoney(openRealizedNetPL), valBg, sz)
+            f_cell(menuTbl, 2, 7, "شناور باز", lblBg, sz)
+            f_cell(menuTbl, 3, 7, f_fmtMoney(strategy.openprofit), valBg, sz)
+
+            f_cell(menuTbl, 0, 8, "حداکثر افت مطلق", lblBg, sz)
+            f_cell(menuTbl, 1, 8, f_fmtMoney(ddState.maxAbsDD), valBg, sz)
+            f_cell(menuTbl, 2, 8, "حداکثر افت ٪", lblBg, sz)
+            f_cell(menuTbl, 3, 8, str.tostring(ddState.maxPctDD, "#.##") + "٪", valBg, sz)
+
+            f_cell(menuTbl, 0, 9, "افت فعلی", lblBg, sz)
+            f_cell(menuTbl, 1, 9, f_fmtMoney(ddState.curAbsDD) + " (" + str.tostring(ddState.curPctDD, "#.#") + "٪)", valBg, sz)
+            f_cell(menuTbl, 2, 9, "مدت افت/ریک", lblBg, sz)
+            f_cell(menuTbl, 3, 9, str.tostring(ddState.maxDDDuration) + " / " + str.tostring(ddState.maxRecoveryBars), valBg, sz)
+
+            f_cell(menuTbl, 0, 10, "برد متوالی", lblBg, sz)
+            f_cell(menuTbl, 1, 10, str.tostring(statsState.curConsecWins) + " / " + str.tostring(statsState.maxConsecWins), valBg, sz)
+            f_cell(menuTbl, 2, 10, "باخت متوالی", lblBg, sz)
+            f_cell(menuTbl, 3, 10, str.tostring(statsState.curConsecLosses) + " / " + str.tostring(statsState.maxConsecLosses), valBg, sz)
+
+            f_cell(menuTbl, 0, 11, "TP1 / TP2", lblBg, sz)
+            f_cell(menuTbl, 1, 11, str.tostring(statsState.tp1Positions) + " / " + str.tostring(statsState.tp2Positions), valBg, sz)
+            f_cell(menuTbl, 2, 11, "SL / SL+TP1 / Oth", lblBg, sz)
+            f_cell(menuTbl, 3, 11, str.tostring(statsState.slFullPositions) + " / " + str.tostring(statsState.slAfterTP1Positions) + " / " + str.tostring(statsState.otherClosePositions), valBg, sz)
+
+            f_cell(menuTbl, 0, 12, "عملکرد OB", lblBg, sz)
+            f_cell(menuTbl, 1, 12, str.tostring(statsState.obTrades) + " | " + str.tostring(obWR, "#.#") + "٪ | " + f_fmtMoney(statsState.obNetProfit), valBg, sz)
+            f_cell(menuTbl, 2, 12, "عملکرد ۱-۲-۳", lblBg, sz)
+            f_cell(menuTbl, 3, 12, str.tostring(statsState.x123Trades) + " | " + str.tostring(xWR, "#.#") + "٪ | " + f_fmtMoney(statsState.x123NetProfit), valBg, sz)
+
+            f_cell(menuTbl, 0, 13, "تطابق Ledger", lblBg, sz)
+            f_cell(menuTbl, 1, 13, reconShort, reconBg, sz)
+            f_cell(menuTbl, 2, 13, "Blk/Unf/Orp/Ev", lblBg, sz)
+            f_cell(menuTbl, 3, 13, str.tostring(riskBlockedCount) + "/" + str.tostring(unfilledOrderCount) + "/" + str.tostring(orphanClosedRecords) + "/" + str.tostring(evictedClosedRecords), valBg, sz)
+
+        if uiMenuMode == "دسکتاپ (همه پنل‌ها هم‌زمان)"
+            string statsDeskPos = (showDashDesk and dashPosDesk == "Bottom Right") ? "Bottom Left" : "Bottom Right"
+            string mtfDeskPos   = ((showDashDesk and mtfPosDesk == dashPosDesk) or (showStatsDesk and mtfPosDesk == statsDeskPos)) ? "Middle Left" : mtfPosDesk
+            if showDashDesk
+                table.set_position(dashTbl, f_resolvePos(dashPosDesk))
+                f_renderDashboard(dashTbl, sz, tr, dashCompact, activeHtfTF, htfTxt, htfTrendSafe, ltfTxt, trendState, atr, structTxt, sessName, scoreTxt, lastSignal)
+            if showMtfDesk
+                table.set_position(mtfTbl, f_resolvePos(mtfDeskPos))
+                f_renderMTFMatrix(mtfTbl, sz, tr, mtfCompact, s1m, s5m, s15m, s1h, s4h, s1d, s1M, mtfBullCount, mtfBearCount, mtfNeutralCount, mtfReadyCount, mtfBullAligned, mtfBearAligned, useMtfConfluence, activeHtfTF)
+
+// ───────────────────────── موتور هشدارها (ارزیابی رشته‌ها صرفاً در بازار زنده) ─────────────────────────
+if barstate.isrealtime
+    if alOBBull and obBullTouchEvt
+        alert(f_buildSignalMsg("OB_BULL_TOUCH", "analytical", "LONG", "OB+", close, na, na, na, "score=" + str.tostring(math.round(touchBullScore))), alert.freq_once_per_bar_close)
+    if alOBBear and obBearTouchEvt
+        alert(f_buildSignalMsg("OB_BEAR_TOUCH", "analytical", "SHORT", "OB-", close, na, na, na, "score=" + str.tostring(math.round(touchBearScore))), alert.freq_once_per_bar_close)
+    if alBOSBull and bosUpEvt
+        alert(f_buildSignalMsg("BOS_BULL", "analytical", "LONG", "STRUCT", close, na, na, na, ""), alert.freq_once_per_bar_close)
+    if alBOSBear and bosDnEvt
+        alert(f_buildSignalMsg("BOS_BEAR", "analytical", "SHORT", "STRUCT", close, na, na, na, ""), alert.freq_once_per_bar_close)
+    if alCHBull and chochUpEvt
+        alert(f_buildSignalMsg("CHOCH_BULL", "analytical", "LONG", "STRUCT", close, na, na, na, ""), alert.freq_once_per_bar_close)
+    if alCHBear and chochDnEvt
+        alert(f_buildSignalMsg("CHOCH_BEAR", "analytical", "SHORT", "STRUCT", close, na, na, na, ""), alert.freq_once_per_bar_close)
+    if alSwpBull and sweepUpEvt
+        alert(f_buildSignalMsg("SWEEP_HIGH", "analytical", "SHORT", "SWP", close, na, na, na, ""), alert.freq_once_per_bar_close)
+    if alSwpBear and sweepDnEvt
+        alert(f_buildSignalMsg("SWEEP_LOW", "analytical", "LONG", "SWP", close, na, na, na, ""), alert.freq_once_per_bar_close)
+    if alFVGBull and fvgBullEvt
+        alert(f_buildSignalMsg("FVG_BULL", "analytical", "LONG", "FVG+", close, na, na, na, ""), alert.freq_once_per_bar_close)
+    if alFVGBear and fvgBearEvt
+        alert(f_buildSignalMsg("FVG_BEAR", "analytical", "SHORT", "FVG-", close, na, na, na, ""), alert.freq_once_per_bar_close)
+    if al123Bull and bull123Evt
+        alert(f_buildSignalMsg("PATTERN_123_BULL", "analytical", "LONG", "123", close, na, na, na, ""), alert.freq_once_per_bar_close)
+    if al123Bear and bear123Evt
+        alert(f_buildSignalMsg("PATTERN_123_BEAR", "analytical", "SHORT", "123", close, na, na, na, ""), alert.freq_once_per_bar_close)
+    if alFlgBull and bullFlagEvt
+        alert(f_buildSignalMsg("FLAG_BULL_EXP", "analytical", "LONG", "FLAG", close, na, na, na, "experimental"), alert.freq_once_per_bar_close)
+    if alFlgBear and bearFlagEvt
+        alert(f_buildSignalMsg("FLAG_BEAR_EXP", "analytical", "SHORT", "FLAG", close, na, na, na, "experimental"), alert.freq_once_per_bar_close)
+    if alMtfAlignBull and mtfAlignBullEvt
+        alert(f_buildSignalMsg("MTF_ALIGN_BULL", "analytical", "LONG", "MTF", close, na, na, na, "bull=" + str.tostring(mtfBullCount) + "/" + str.tostring(mtfReadyCount)), alert.freq_once_per_bar_close)
+    if alMtfAlignBear and mtfAlignBearEvt
+        alert(f_buildSignalMsg("MTF_ALIGN_BEAR", "analytical", "SHORT", "MTF", close, na, na, na, "bear=" + str.tostring(mtfBearCount) + "/" + str.tostring(mtfReadyCount)), alert.freq_once_per_bar_close)
+
+    if alTradeSig and setupStoredNow and pendDir == 1
+        alert(f_buildSignalMsg("BUY_SIGNAL", "signal", "LONG", pendSrc, pendEntry, pendSL, pendTP1, pendTP2, "SIGNAL_GENERATED"), alert.freq_once_per_bar_close)
+    if alTradeSig and setupStoredNow and pendDir == -1
+        alert(f_buildSignalMsg("SELL_SIGNAL", "signal", "SHORT", pendSrc, pendEntry, pendSL, pendTP1, pendTP2, "SIGNAL_GENERATED"), alert.freq_once_per_bar_close)
+
+    if alOrderSub and orderSubmittedThisBar and not na(submittedSnap)
+        alert(f_buildExecMsg("ENTRY_ORDER_SUBMITTED", "order_submit", submittedSnap.entryId, submittedSnap.entryId, submittedSnap.dir == 1 ? "LONG" : "SHORT", submittedSnap.src, submittedSnap.plannedEntry, na, na, na, submittedSnap.stopLoss, submittedSnap.tp1Price, submittedSnap.tp2Price, submittedSnap.plannedQty, na, na, na, na, "AWAITING_EMULATOR_FILL"), alert.freq_once_per_bar_close)
+
+    bool sendReconFills = alOrderFill and (alExecMode == "Reconciliation alert() Only" or alExecMode == "Both (Backend Dedup Required)")
+    bool sendPosSummary = alOrderFill
+
+    if sendReconFills and entryFilledThisBar and not na(filledSnap)
+        alert(f_buildExecMsg("ENTRY_FILLED", "bar_close_reconcile", filledSnap.entryId, filledSnap.entryId, filledSnap.dir == 1 ? "LONG" : "SHORT", filledSnap.src, filledSnap.plannedEntry, filledSnap.actualEntry, na, na, filledSnap.stopLoss, filledSnap.tp1Price, filledSnap.tp2Price, filledSnap.actualQty, na, na, na, na, "EMULATOR_CONFIRMED"), alert.freq_once_per_bar_close)
+
+    if sendReconFills and tp1FilledThisBar and not na(tp1Snap)
+        float tp1ActualBarPx = tp1QtyThisBar > 0 ? tp1PxQtyThisBar / tp1QtyThisBar : tp1Snap.actualTP1Price
+        alert(f_buildExecMsg("TP1_FILLED", "bar_close_reconcile", tp1Snap.entryId, "TP1#" + str.tostring(tp1Snap.posId), tp1Snap.dir == 1 ? "LONG" : "SHORT", tp1Snap.src, tp1Snap.plannedEntry, tp1Snap.actualEntry, tp1Snap.tp1Price, tp1ActualBarPx, tp1Snap.stopLoss, tp1Snap.tp1Price, tp1Snap.tp2Price, tp1QtyThisBar, tp1GrossThisBar, tp1NetThisBar, tp1CommThisBar, na, "PARTIAL_50PCT"), alert.freq_once_per_bar_close)
+
+    if sendReconFills and tp2FilledThisBar and not na(tp2Snap)
+        float tp2ActualBarPx = tp2QtyThisBar > 0 ? tp2PxQtyThisBar / tp2QtyThisBar : tp2Snap.actualTP2Price
+        alert(f_buildExecMsg("TP2_FILLED", "bar_close_reconcile", tp2Snap.entryId, "TP2#" + str.tostring(tp2Snap.posId), tp2Snap.dir == 1 ? "LONG" : "SHORT", tp2Snap.src, tp2Snap.plannedEntry, tp2Snap.actualEntry, tp2Snap.tp2Price, tp2ActualBarPx, tp2Snap.stopLoss, tp2Snap.tp1Price, tp2Snap.tp2Price, tp2QtyThisBar, tp2GrossThisBar, tp2NetThisBar, tp2CommThisBar, na, "FINAL_LEG"), alert.freq_once_per_bar_close)
+
+    if sendReconFills and slFilledThisBar and not na(slSnap)
+        float slActualBarPx = slQtyThisBar > 0 ? slPxQtyThisBar / slQtyThisBar : slSnap.actualSLPrice
+        alert(f_buildExecMsg("STOP_LOSS_FILLED", "bar_close_reconcile", slSnap.entryId, "SL#" + str.tostring(slSnap.posId), slSnap.dir == 1 ? "LONG" : "SHORT", slSnap.src, slSnap.plannedEntry, slSnap.actualEntry, slSnap.stopLoss, slActualBarPx, slSnap.stopLoss, slSnap.tp1Price, slSnap.tp2Price, slQtyThisBar, slGrossThisBar, slNetThisBar, slCommThisBar, na, "SL_RECORDS=" + str.tostring(slRecsThisBar)), alert.freq_once_per_bar_close)
+
+    if sendPosSummary and posClosedThisBar and not na(closedSnap)
+        alert(f_buildExecMsg("POSITION_CLOSED", "bar_close_reconcile", closedSnap.entryId, closedSnap.entryId, closedSnap.dir == 1 ? "LONG" : "SHORT", closedSnap.src, closedSnap.plannedEntry, closedSnap.actualEntry, na, closedSnap.weightedAvgExitPrice, closedSnap.stopLoss, closedSnap.tp1Price, closedSnap.tp2Price, closedSnap.actualQty, closedSnap.grossPL, closedSnap.netPL, closedSnap.totalCommission, closedSnap.finalRMultiple, closedSnap.finalResult + "|" + closedSnap.exitReason), alert.freq_once_per_bar_close)

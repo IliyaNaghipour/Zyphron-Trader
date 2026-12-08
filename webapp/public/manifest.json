@@ -1,0 +1,8 @@
+{
+  "name": "PIP Core 5.3",
+  "short_name": "PIP 5.3",
+  "start_url": "/",
+  "display": "standalone",
+  "background_color": "#0d1117",
+  "theme_color": "#0d1117"
+}

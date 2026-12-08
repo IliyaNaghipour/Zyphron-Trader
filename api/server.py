@@ -1,5 +1,4 @@
 """Unified FastAPI + aiogram v3 Webhook + WebSocket + systemd sd_notify server."""
-from __future__ import annotations
 
 import asyncio
 import contextlib

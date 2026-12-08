@@ -8,6 +8,7 @@ Type=notify
 User=root
 WorkingDirectory=/root/pip-core-53
 EnvironmentFile=/root/pip-core-53/.env
+Environment=TZ=UTC
 ExecStart=/root/pip-core-53/.venv/bin/uvicorn api.server:app --host 127.0.0.1 --port 8000 --workers 1
 Restart=on-failure
 RestartSec=10

@@ -1,7 +1,7 @@
 # راهنمای استقرار روی سرور (Phase 0 تا 1)
 
 ۱. در DNS یک رکورد A بسازید: `zafroon.zyphron.ir` ← `5.78.61.83` (در Cloudflare روی **DNS Only / ابر خاکستری** بگذارید تا گواهی Let's Encrypt و WebSocket/Webhook مستقیم با Caddy کار کنند).
-۲. کلید SSH خود را روی سرور بگذارید (`/root/.ssh/authorized_keys`) — اسکریپت بدون آن اجرا نمی‌شود.
+۲. اتصال با رمز `root` مستقیم کار می‌کند (نیازی به ساخت کلید SSH نیست؛ `setup_server.sh` به `sshd_config` دست نمی‌زند).
 ۳. پوشه را به سرور بفرستید (از ویندوز):
    ```
    scp -r "pip-core-53" root@5.78.61.83:/root/

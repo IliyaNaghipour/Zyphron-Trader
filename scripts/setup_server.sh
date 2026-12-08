@@ -1,10 +1,9 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-# 0. Safety: never proceed if we could lock ourselves out of SSH
+# 0. Note: sshd_config is untouched, so password-based root SSH remains intact
 if [ ! -s /root/.ssh/authorized_keys ]; then
-  echo "ERROR: /root/.ssh/authorized_keys is missing or empty. Add your public key first." >&2
-  exit 1
+  echo "WARN: /root/.ssh/authorized_keys is empty; continuing with password auth (sshd_config is not modified)." >&2
 fi
 
 # 1. Timezone UTC (critical for sessions, candles and economic calendar)

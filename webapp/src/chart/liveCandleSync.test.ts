@@ -1,0 +1,58 @@
+import { describe, expect, it } from "vitest";
+import { alignBucketSec, applyLiveTickToBar, mergeLiveBarUpdate, normalizeChartTf } from "./liveCandleSync";
+
+describe("liveCandleSync", () => {
+  it("normalizes timeframes and aligns all 9 timeframes consistently", () => {
+    expect(normalizeChartTf("1h")).toBe("1H");
+    expect(normalizeChartTf("4h")).toBe("4H");
+    expect(normalizeChartTf("1d")).toBe("1D");
+    expect(normalizeChartTf("1w")).toBe("1W");
+    expect(normalizeChartTf("1M")).toBe("1M");
+
+    const t = Date.UTC(2026, 11, 17, 10, 37, 45) / 1000;
+    expect(alignBucketSec(t, "1m")).toBe(Date.UTC(2026, 11, 17, 10, 37, 0) / 1000);
+    expect(alignBucketSec(t, "5m")).toBe(Date.UTC(2026, 11, 17, 10, 35, 0) / 1000);
+    expect(alignBucketSec(t, "15m")).toBe(Date.UTC(2026, 11, 17, 10, 30, 0) / 1000);
+    expect(alignBucketSec(t, "30m")).toBe(Date.UTC(2026, 11, 17, 10, 30, 0) / 1000);
+    expect(alignBucketSec(t, "1H")).toBe(Date.UTC(2026, 11, 17, 10, 0, 0) / 1000);
+    expect(alignBucketSec(t, "4H")).toBe(Date.UTC(2026, 11, 17, 8, 0, 0) / 1000);
+    expect(alignBucketSec(t, "1D")).toBe(Date.UTC(2026, 11, 17, 0, 0, 0) / 1000);
+    expect(alignBucketSec(t, "1W")).toBe(Date.UTC(2026, 11, 14, 0, 0, 0) / 1000);
+    expect(alignBucketSec(t, "1M")).toBe(Date.UTC(2026, 11, 1, 0, 0, 0) / 1000);
+  });
+
+  it("prevents non-closed BID trendbar updates from reverting MID close (no green/red loop)", () => {
+    const t0 = Date.UTC(2026, 11, 17, 10, 30, 0) / 1000;
+    const midBar = { time: t0, open: 2650.2, high: 2650.4, low: 2650.0, close: 2650.35 };
+    const bidBar = { time: t0, open: 2650.2, high: 2650.45, low: 2649.9, close: 2650.1 };
+
+    const mergedOpen = mergeLiveBarUpdate(midBar, bidBar, false);
+    expect(mergedOpen).not.toBeNull();
+    // Close must remain MID (green), not flip back to BID (red)!
+    expect(mergedOpen!.close).toBe(2650.35);
+    expect(mergedOpen!.high).toBe(2650.45);
+    expect(mergedOpen!.low).toBe(2649.9);
+
+    // Authoritative closed bar DOES replace cleanly
+    const mergedClosed = mergeLiveBarUpdate(midBar, bidBar, true);
+    expect(mergedClosed!.close).toBe(2650.1);
+  });
+
+  it("updates all higher timeframes via liveTick and handles small clock skew", () => {
+    const h4Start = Date.UTC(2026, 11, 17, 8, 0, 0) / 1000;
+    const prev4h = { time: h4Start, open: 2640, high: 2652, low: 2638, close: 2648 };
+    const tTick = Date.UTC(2026, 11, 17, 10, 12, 5) / 1000;
+    const upd4h = applyLiveTickToBar(prev4h, 2655.5, tTick, "4H");
+    expect(upd4h).not.toBeNull();
+    expect(upd4h!.close).toBe(2655.5);
+    expect(upd4h!.high).toBe(2655.5);
+
+    // 2s skew before 15m bucket start still updates current bucket
+    const m15Start = Date.UTC(2026, 11, 17, 10, 15, 0) / 1000;
+    const prev15 = { time: m15Start, open: 2650, high: 2651, low: 2649, close: 2650.5 };
+    const skewUpd = applyLiveTickToBar(prev15, 2651.2, m15Start - 2, "15m");
+    expect(skewUpd).not.toBeNull();
+    expect(skewUpd!.time).toBe(m15Start);
+    expect(skewUpd!.close).toBe(2651.2);
+  });
+});

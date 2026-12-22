@@ -13,6 +13,28 @@ zafroon.zyphron.ir {
     handle /ctrader/callback* {
         reverse_proxy 127.0.0.1:8000
     }
+    handle /download* {
+        root * /var/www/pip-downloads
+        try_files {path} /download/index.html
+        file_server
+    }
+    @apk_files path /downloads/*.apk
+    handle @apk_files {
+        root * /var/www/pip-downloads
+        header Content-Disposition attachment
+        header Content-Type application/vnd.android.package-archive
+        file_server
+    }
+    handle /downloads/* {
+        root * /var/www/pip-downloads
+        header Cache-Control "no-store"
+        file_server
+    }
+    handle /app-auth* {
+        root * /var/www/pip-downloads
+        try_files /app-auth/index.html
+        file_server
+    }
     handle {
         root * /var/www/pip-webapp
         try_files {path} /index.html

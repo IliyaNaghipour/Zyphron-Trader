@@ -1,0 +1,848 @@
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import type { SeriesMarker, Time } from "lightweight-charts";
+import {
+  apiClient,
+  authenticateTma,
+  clearAuthToken,
+  clearStoredRefreshToken,
+  getStoredRefreshToken,
+  refreshAuthToken,
+  type CandleIndicators,
+  type PredictiveHeatmapResponse,
+  type UiPreferences,
+  type UnifiedEvaluation,
+  type WatchlistGroup,
+} from "./api/client";
+import { LiveWsClient } from "./api/wsClient";
+import { BiometricLockOverlay } from "./components/BiometricLockOverlay";
+import type { EnabledIndicators } from "./chart/ChartPane";
+import { type PositionSltpAmend } from "./chart/PositionOverlay";
+import { DrawingManager } from "./chart/drawing/DrawingManager";
+import type { DrawingObject } from "./chart/drawing/types";
+import type { OhlcBar } from "./chart/heikinAshi";
+import type { ZoneItem } from "./chart/zonePrimitive";
+import { getInitialLang, getSavedLangOrNull, persistLang, type AppLanguage } from "./i18n";
+import { BottomTabBar, type NavTab } from "./navigation/BottomTabBar";
+import {
+  closeExternalBrowser,
+  isBiometricAvailable,
+  isNativeAndroid,
+  isTelegramMiniApp,
+  minimizeApp,
+  onAppStateChange,
+  onAppUrlOpen,
+  onBackButton,
+  secureGet,
+  secureSet,
+  triggerHaptic,
+  verifyBiometric,
+} from "./platform/capacitorBridge";
+import { ChartScreen } from "./screens/ChartScreen";
+import { BrokersScreen } from "./screens/BrokersScreen";
+import { HubScreen } from "./screens/HubScreen";
+import { LoginScreen } from "./screens/LoginScreen";
+import { PositionsScreen } from "./screens/PositionsScreen";
+import { StrategiesScreen } from "./screens/StrategiesScreen";
+import { WatchlistScreen } from "./screens/WatchlistScreen";
+
+const BIOMETRIC_PREF_KEY = "pip_biometric_lock_enabled";
+const BIOMETRIC_LOCK_AFTER_MS = 5 * 60 * 1000;
+
+const DEFAULT_PREFS: UiPreferences = {
+  user_id: "admin",
+  favorite_intervals: ["1m", "5m", "15m", "1H", "4H", "1D"],
+  favorite_objects: ["trendline", "hline", "rectangle", "fib_retrace", "fib_ext", "text", "rr_long"],
+  chart_type: "candles",
+  layout_config: { panes: 1, mode: "single", sync: { symbol: false, interval: false, crosshair: true } },
+  one_click_enabled: false,
+  magnet_enabled: true,
+};
+
+export function App() {
+  const [authState, setAuthState] = useState<"loading" | "authenticated" | "unauthenticated" | "error">("loading");
+  const [authError, setAuthError] = useState<string | null>(null);
+  const [authSessionKey, setAuthSessionKey] = useState(0);
+  const [deepLinkAuth, setDeepLinkAuth] = useState<{ challenge: string; code: string } | null>(null);
+  const [biometricEnabled, setBiometricEnabled] = useState(false);
+  const [appLocked, setAppLocked] = useState(false);
+  const backgroundedAtRef = useRef<number | null>(null);
+  const tabRef = useRef<NavTab>("chart");
+  const [tab, setTab] = useState<NavTab>(() => {
+    const qTab = new URLSearchParams(window.location.search).get("tab");
+    if (qTab === "brokers" || qTab === "watchlist" || qTab === "positions" || qTab === "strategies" || qTab === "hub") {
+      return qTab;
+    }
+    return "chart";
+  });
+  const [symbol, setSymbol] = useState("XAUUSD");
+  const [timeframe, setTimeframe] = useState("15m");
+  const [regime, setRegime] = useState("RANGING");
+  const [bars, setBars] = useState<OhlcBar[]>([]);
+  const [zones, setZones] = useState<ZoneItem[]>([]);
+  const [markers, setMarkers] = useState<SeriesMarker<Time>[]>([]);
+  const [lastPrice, setLastPrice] = useState(0);
+  const [indicators, setIndicators] = useState<CandleIndicators | null>(null);
+  const [enabledIndicators, setEnabledIndicators] = useState<EnabledIndicators>({ ema50: true, ema200: true, bb: false });
+  const [liveTicksBySymbol, setLiveTicksBySymbol] = useState<Record<string, { symbol: string; bid: number; ask: number; tsMs: number }>>({});
+  const [liveBar, setLiveBar] = useState<{ symbol: string; tf: string; closed?: boolean; bar: OhlcBar } | null>(null);
+  const activeLiveTick = liveTicksBySymbol[symbol.toUpperCase()] ?? null;
+  const [watchlist, setWatchlist] = useState<WatchlistGroup[]>([]);
+  const [prefs, setPrefs] = useState<UiPreferences>({ ...DEFAULT_PREFS, language: getInitialLang() });
+  const lang: AppLanguage = prefs.language === "en" ? "en" : "fa";
+  const [brokerConnected, setBrokerConnected] = useState(false);
+  const [wsConnected, setWsConnected] = useState(false);
+  const [availableTfs, setAvailableTfs] = useState<string[]>(["15m", "1H", "4H", "1D", "1M"]);
+  const [candlesLoading, setCandlesLoading] = useState(true);
+  const [loadingMoreHistory, setLoadingMoreHistory] = useState(false);
+  const [hasMoreHistory, setHasMoreHistory] = useState(false);
+  const loadingMoreRef = useRef(false);
+  const lastLoadMoreAtRef = useRef(0);
+  const [strategyCount, setStrategyCount] = useState<number>(0);
+  const [envName, setEnvName] = useState("DEMO");
+  const [equity, setEquity] = useState<number | null>(null);
+  const [marketStatus, setMarketStatus] = useState<{ is_open: boolean; status: string; label: string } | null>(null);
+  const [openPositions, setOpenPositions] = useState<Record<string, unknown>[]>([]);
+  const [pendingOrders, setPendingOrders] = useState<Record<string, unknown>[]>([]);
+  const [focusTimeSec, setFocusTimeSec] = useState<number | null>(null);
+  const [structure, setStructure] = useState<{ pdh?: number | null; pdl?: number | null; session_ranges?: ZoneItem[] } | null>(null);
+  const [unifiedEval, setUnifiedEval] = useState<UnifiedEvaluation | null>(null);
+  const [showHeatmap, setShowHeatmap] = useState<boolean>(false);
+  const [heatmapData, setHeatmapData] = useState<PredictiveHeatmapResponse | null>(null);
+  const [macroInfo, setMacroInfo] = useState<{ mins_to_tier1: number | null; news_blocked: boolean } | null>(null);
+  const [toast, setToast] = useState<string | null>(null);
+  const symbolRef = useRef(symbol);
+  symbolRef.current = symbol;
+  const timeframeRef = useRef(timeframe);
+  timeframeRef.current = timeframe;
+  tabRef.current = tab;
+
+  const drawingManager = useMemo(() => new DrawingManager(), []);
+
+  const notify = useCallback((msg: string) => {
+    setToast(msg);
+    window.setTimeout(() => setToast((cur) => (cur === msg ? null : cur)), 3200);
+  }, []);
+
+  const refreshWatchlist = useCallback(() => {
+    void apiClient.getWatchlist().then((w) => setWatchlist(w.groups)).catch(() => {});
+  }, []);
+
+  const refreshPositionsNow = useCallback((immediatePositions?: Record<string, unknown>[], immediateEquity?: number | null) => {
+    if (Array.isArray(immediatePositions)) {
+      setOpenPositions(immediatePositions);
+    }
+    if (typeof immediateEquity === "number") {
+      setEquity(immediateEquity);
+    }
+    const pull = () => {
+      void apiClient
+        .getPositions()
+        .then((r) => {
+          setOpenPositions(r.positions);
+          if (typeof r.equity === "number" || r.equity === null) setEquity(r.equity);
+          if (typeof r.broker_connected === "boolean") setBrokerConnected(r.broker_connected);
+        })
+        .catch(() => {});
+      void apiClient.getPendingOrders().then((r) => setPendingOrders(r.orders)).catch(() => {});
+    };
+    pull();
+    window.setTimeout(pull, 1200);
+  }, []);
+
+  const handleAmendPositionSltp = useCallback(
+    (posId: number, opts: PositionSltpAmend) => {
+      setOpenPositions((prev) =>
+        prev.map((p) =>
+          Number(p.broker_position_id) === posId
+            ? {
+                ...p,
+                stop_loss: opts.clearSl ? null : (opts.sl ?? p.stop_loss),
+                take_profit: opts.clearTp ? null : (opts.tp ?? p.take_profit),
+              }
+            : p,
+        ),
+      );
+      void apiClient
+        .amendPositionSltp(posId, {
+          stop_loss: opts.clearSl ? null : (opts.sl ?? null),
+          take_profit: opts.clearTp ? null : (opts.tp ?? null),
+          clear_sl: Boolean(opts.clearSl),
+          clear_tp: Boolean(opts.clearTp),
+        })
+        .then((res) => {
+          if (Array.isArray(res.positions)) {
+            setOpenPositions(res.positions);
+          }
+          notify(
+            lang === "fa"
+              ? opts.clearSl
+                ? "حد ضرر (SL) روی cTrader حذف شد"
+                : opts.clearTp
+                  ? "حد سود (TP) روی cTrader حذف شد"
+                  : "SL / TP روی cTrader به‌روزرسانی شد"
+              : opts.clearSl
+                ? "SL removed on cTrader"
+                : opts.clearTp
+                  ? "TP removed on cTrader"
+                  : "SL / TP updated on cTrader",
+          );
+          refreshPositionsNow();
+        })
+        .catch((err) => {
+          notify(`${lang === "fa" ? "خطای ویرایش: " : "Amend failed: "}${err instanceof Error ? err.message : String(err)}`);
+          refreshPositionsNow();
+        });
+    },
+    [notify, refreshPositionsNow, lang],
+  );
+
+  const handleClosePosition = useCallback(
+    (posId: number) => {
+      void apiClient
+        .closePositionFull(posId)
+        .then(() => {
+          notify(lang === "fa" ? "پوزیشن ۱۰۰٪ بسته شد" : "Position closed 100%");
+          refreshPositionsNow();
+        })
+        .catch((err) => notify(`${lang === "fa" ? "خطای بستن: " : "Close failed: "}${err instanceof Error ? err.message : String(err)}`));
+    },
+    [notify, refreshPositionsNow, lang],
+  );
+
+  const handleCancelPendingOrder = useCallback(
+    (orderId: number) => {
+      void apiClient
+        .cancelPendingOrder(orderId)
+        .then(() => {
+          notify(lang === "fa" ? `سفارش معوق #${orderId} لغو شد` : `Pending order #${orderId} cancelled`);
+          refreshPositionsNow();
+        })
+        .catch((err) => notify(`${lang === "fa" ? "خطای لغو: " : "Cancel failed: "}${err instanceof Error ? err.message : String(err)}`));
+    },
+    [notify, refreshPositionsNow],
+  );
+
+  const handleLogout = useCallback(async () => {
+    const stored = await getStoredRefreshToken();
+    if (stored) {
+      await apiClient.logoutSession(stored).catch(() => {});
+    }
+    await clearStoredRefreshToken();
+    clearAuthToken();
+    setAppLocked(false);
+    setOpenPositions([]);
+    setPendingOrders([]);
+    setEquity(null);
+    setBrokerConnected(false);
+    setAuthError(null);
+    setAuthState("unauthenticated");
+  }, []);
+
+  const handleToggleBiometric = useCallback(
+    async (next: boolean) => {
+      if (!isNativeAndroid()) return;
+      if (next) {
+        const available = await isBiometricAvailable();
+        if (!available) {
+          notify(lang === "fa" ? "اثر انگشت یا رمز گوشی روی این دستگاه فعال نیست." : "No biometric/device lock enrolled on this device.");
+          return;
+        }
+        const ok = await verifyBiometric(
+          lang === "fa" ? "فعال‌سازی قفل امنیتی" : "Enable Security Lock",
+          lang === "fa" ? "برای تایید، هویت خود را بررسی کنید" : "Verify your identity to enable app lock",
+        );
+        if (!ok) {
+          notify(lang === "fa" ? "تایید هویت انجام نشد." : "Verification canceled or failed.");
+          return;
+        }
+      }
+      setBiometricEnabled(next);
+      await secureSet(BIOMETRIC_PREF_KEY, next ? "1" : "0");
+      notify(
+        lang === "fa"
+          ? next
+            ? "قفل اثر انگشت/رمز گوشی فعال شد (پس از ۵ دقیقه در پس‌زمینه)"
+            : "قفل اثر انگشت غیرفعال شد"
+          : next
+            ? "Biometric lock enabled (5m background timeout)"
+            : "Biometric lock disabled",
+      );
+    },
+    [lang, notify],
+  );
+
+  const handleUnlockBiometric = useCallback(async () => {
+    const ok = await verifyBiometric(
+      lang === "fa" ? "باز کردن Zyphron Trader" : "Unlock Zyphron Trader",
+      lang === "fa" ? "هویت خود را تایید کنید" : "Confirm your identity",
+    );
+    if (ok) {
+      setAppLocked(false);
+      triggerHaptic("light");
+    }
+    return ok;
+  }, [lang]);
+
+  useEffect(() => {
+    if (!isNativeAndroid()) return;
+    let alive = true;
+    void secureGet(BIOMETRIC_PREF_KEY).then((val) => {
+      if (alive && val === "1") {
+        setBiometricEnabled(true);
+        setAppLocked(true);
+      }
+    });
+    return () => {
+      alive = false;
+    };
+  }, []);
+
+  useEffect(() => {
+    if (!isNativeAndroid()) return;
+    const unsubState = onAppStateChange((isActive) => {
+      if (!isActive) {
+        backgroundedAtRef.current = Date.now();
+        return;
+      }
+      const bgAt = backgroundedAtRef.current;
+      backgroundedAtRef.current = null;
+      if (biometricEnabled && bgAt !== null && Date.now() - bgAt >= BIOMETRIC_LOCK_AFTER_MS) {
+        setAppLocked(true);
+      }
+    });
+    const unsubUrl = onAppUrlOpen((rawUrl) => {
+      try {
+        const u = new URL(rawUrl);
+        if (u.protocol !== "zyphron:") return;
+        const route = `${u.hostname}${u.pathname}`.replace(/\/+$/, "");
+        if (route === "auth") {
+          const ch = u.searchParams.get("challenge") || "";
+          const cd = (u.searchParams.get("code") || "").replace(/\D/g, "").slice(0, 6);
+          if (ch && cd.length === 6) {
+            setDeepLinkAuth({ challenge: ch, code: cd });
+          }
+        } else if (route === "ctrader/callback") {
+          void closeExternalBrowser();
+          setTab("brokers");
+          refreshPositionsNow();
+          notify(lang === "fa" ? "اتصال cTrader تایید شد — حساب خود را انتخاب کنید." : "cTrader authorized — select your account.");
+        }
+      } catch {
+        // ignore malformed deep link
+      }
+    });
+    const unsubBack = onBackButton(() => {
+      const backdrop = document.querySelector(".sheet-backdrop") as HTMLElement | null;
+      if (backdrop) {
+        backdrop.click();
+        return;
+      }
+      if (tabRef.current !== "chart") {
+        setTab("chart");
+        return;
+      }
+      minimizeApp();
+    });
+    return () => {
+      unsubState();
+      unsubUrl();
+      unsubBack();
+    };
+  }, [biometricEnabled, lang, notify, refreshPositionsNow]);
+
+  useEffect(() => {
+    let ws: LiveWsClient | null = null;
+    let statusTimer: number | null = null;
+    let refreshTimer: number | null = null;
+    let cancelled = false;
+
+    const resyncCandles = () => {
+      if (cancelled) return;
+      const sym = symbolRef.current;
+      const tf = timeframeRef.current;
+      void apiClient
+        .getCandles(tf, 500, sym)
+        .then((res) => {
+          if (cancelled || sym !== symbolRef.current || tf !== timeframeRef.current) return;
+          if (res.bars.length > 0) {
+            setBars((prev) => {
+              const incomingLast = res.bars[res.bars.length - 1];
+              if (prev.length > 0 && prev[prev.length - 1].time > incomingLast.time) {
+                const keptNewer = prev.filter((b) => b.time > incomingLast.time);
+                return [...res.bars, ...keptNewer];
+              }
+              return res.bars;
+            });
+            setLastPrice(res.last_price ?? res.bars[res.bars.length - 1].close);
+          }
+          setIndicators(res.indicators ?? null);
+          setRegime(res.regime);
+          setHasMoreHistory(Boolean(res.has_more));
+        })
+        .catch(() => {});
+    };
+
+    const onVisibility = () => {
+      if (document.visibilityState === "visible" && !cancelled) {
+        ws?.ensureConnected();
+        resyncCandles();
+      }
+    };
+
+    void authenticateTma()
+      .then((tok) => {
+        if (cancelled) return;
+        if (!tok) {
+          setAuthState("unauthenticated");
+          return;
+        }
+        setAuthState("authenticated");
+
+        void apiClient.getPreferences().then((p) => {
+          const saved = getSavedLangOrNull();
+          const effectiveLang: AppLanguage = saved ?? (p.language === "en" ? "en" : "fa");
+          setPrefs({ ...p, language: effectiveLang });
+          drawingManager.setMagnet(p.magnet_enabled);
+        }).catch(() => {});
+        refreshWatchlist();
+        void apiClient.getStrategies().then((s) => setStrategyCount(s.strategies.length)).catch(() => {});
+        const pullStatus = () => {
+          void apiClient.getStatus().then((st) => {
+            const hasBroker = Boolean(st.broker_connected || st.active_broker);
+            setBrokerConnected(Boolean(st.broker_connected));
+            setEnvName(String(st.env ?? "DEMO"));
+            if (!hasBroker) {
+              setEquity(null);
+            } else if (typeof st.equity === "number") {
+              setEquity(st.equity);
+            } else {
+              setEquity(null);
+            }
+            if (st.market_status && typeof st.market_status === "object") {
+              setMarketStatus(st.market_status);
+            }
+          }).catch(() => {});
+          void apiClient.getPositions().then((r) => setOpenPositions(r.positions)).catch(() => {});
+          void apiClient.getPendingOrders().then((r) => setPendingOrders(r.orders)).catch(() => {});
+          void apiClient.getMacro().then((m) => setMacroInfo({ mins_to_tier1: m.snapshot.mins_to_tier1, news_blocked: Boolean(m.snapshot.news_blocked) })).catch(() => {});
+          void apiClient.getUnifiedStatus(symbolRef.current).then((u) => { if (u.evaluation) setUnifiedEval(u.evaluation); }).catch(() => {});
+        };
+        pullStatus();
+        statusTimer = window.setInterval(pullStatus, 30_000);
+        refreshTimer = window.setInterval(() => {
+          void refreshAuthToken();
+        }, 21_600_000);
+        document.addEventListener("visibilitychange", onVisibility);
+
+        ws = new LiveWsClient();
+        ws.onStatusChange(setWsConnected);
+        ws.onReconnect(resyncCandles);
+        ws.subscribe((ev) => {
+          if (ev.type === "drawing_upsert" && ev.payload?.drawing) {
+            drawingManager.applyRemoteUpsert(ev.payload.drawing as DrawingObject);
+          } else if (ev.type === "drawing_delete" && ev.payload?.id) {
+            drawingManager.applyRemoteDelete(String(ev.payload.id));
+          } else if (ev.type === "drawing_alert" && ev.payload) {
+            notify(`Alert ${String(ev.payload.symbol)}: ${String(ev.payload.label)} @ ${String(ev.payload.price)}`);
+          } else if (ev.type === "proposal_new" && ev.payload) {
+            const pr = ev.payload as { symbol?: string; direction?: number; entry_price?: number };
+            notify(`New ${pr.symbol ?? "XAUUSD"} Proposal: ${pr.direction === 1 ? "BUY" : "SELL"} @ ${pr.entry_price ?? ""}`);
+          } else if (ev.type === "positions_update" && ev.payload) {
+            const pu = ev.payload as {
+              positions?: Record<string, unknown>[];
+              pending_orders?: Record<string, unknown>[];
+              equity?: number | null;
+              broker_connected?: boolean;
+            };
+            if (Array.isArray(pu.positions)) setOpenPositions(pu.positions);
+            if (Array.isArray(pu.pending_orders)) setPendingOrders(pu.pending_orders);
+            if (typeof pu.equity === "number" || pu.equity === null) setEquity(pu.equity);
+            if (typeof pu.broker_connected === "boolean") setBrokerConnected(pu.broker_connected);
+          } else if (ev.type === "order_error" && ev.payload) {
+            const oe = ev.payload as { code?: string; description?: string };
+            notify(`Broker Error: ${oe.description ?? oe.code ?? "Order rejected"}`);
+          } else if (ev.type === "macro_update" && ev.payload) {
+            const mp = ev.payload as { mins_to_tier1?: number | null; news_blocked?: boolean };
+            setMacroInfo({ mins_to_tier1: mp.mins_to_tier1 ?? null, news_blocked: Boolean(mp.news_blocked) });
+          } else if (ev.type === "unified_status" && ev.payload) {
+            setUnifiedEval(ev.payload as unknown as UnifiedEvaluation);
+          } else if (ev.type === "watchlist_tick" && ev.payload) {
+            const p = ev.payload as { symbol?: string; bid?: number; ask?: number; spread?: number };
+            if (p.symbol && typeof p.bid === "number" && typeof p.ask === "number") {
+              const symU = p.symbol.toUpperCase();
+              setWatchlist((prev) =>
+                prev.map((grp) => ({
+                  ...grp,
+                  items: grp.items.map((it) =>
+                    it.symbol === symU
+                      ? {
+                          ...it,
+                          bid: p.bid!,
+                          ask: p.ask!,
+                          spread: typeof p.spread === "number" ? p.spread : Math.max(0, p.ask! - p.bid!),
+                          has_live_quote: true,
+                        }
+                      : it,
+                  ),
+                })),
+              );
+            }
+          } else if (ev.type === "tick" && typeof ev.bid === "number" && typeof ev.ask === "number") {
+            const sym = String(ev.symbol ?? "XAUUSD").toUpperCase();
+            const midPx = (ev.bid + ev.ask) / 2;
+            if (sym === symbolRef.current.toUpperCase()) setLastPrice(midPx);
+            const tickObj = { symbol: sym, bid: ev.bid, ask: ev.ask, tsMs: Number(ev.ts_ms ?? Date.now()) };
+            setLiveTicksBySymbol((prev) => ({ ...prev, [sym]: tickObj }));
+          } else if (ev.type === "bar" && ev.bar && typeof ev.bar === "object") {
+            const b = ev.bar as OhlcBar;
+            const sym = String(ev.symbol ?? "XAUUSD").toUpperCase();
+            const tfStr = String(ev.tf ?? "15m");
+            const isClosed = Boolean(ev.closed);
+            setLiveBar({ symbol: sym, tf: tfStr, closed: isClosed, bar: b });
+            if (sym === symbolRef.current.toUpperCase() && tfStr.toLowerCase() === timeframeRef.current.toLowerCase() && isClosed) {
+              setLastPrice(b.close);
+            }
+          }
+        });
+        ws.connect();
+      })
+      .catch((err) => {
+        if (cancelled) return;
+        setAuthError(err instanceof Error ? err.message : String(err));
+        setAuthState("error");
+      });
+
+    return () => {
+      cancelled = true;
+      document.removeEventListener("visibilitychange", onVisibility);
+      if (statusTimer !== null) window.clearInterval(statusTimer);
+      if (refreshTimer !== null) window.clearInterval(refreshTimer);
+      ws?.disconnect();
+    };
+  }, [authSessionKey, drawingManager, notify, refreshWatchlist]);
+
+  useEffect(() => {
+    if (authState !== "authenticated") return;
+    let stale = false;
+    setCandlesLoading(true);
+    setBars([]);
+    void apiClient
+      .getCandles(timeframe, 500, symbol)
+      .then((res) => {
+        if (stale) return;
+        setBars(res.bars);
+        setIndicators(res.indicators ?? null);
+        setRegime(res.regime);
+        setHasMoreHistory(Boolean(res.has_more));
+        if (res.available_tfs && res.available_tfs.length > 0) {
+          setAvailableTfs(res.available_tfs);
+        }
+        setLastPrice(res.last_price ?? (res.bars.length ? res.bars[res.bars.length - 1].close : 0));
+        setZones(
+          res.zones.map((z) => ({
+            ...z,
+            startTime: z.startTime as Time,
+            endTime: z.endTime as Time,
+          })),
+        );
+        if (res.structure) {
+          setStructure({
+            pdh: res.structure.pdh,
+            pdl: res.structure.pdl,
+            session_ranges: res.structure.session_ranges.map((sr) => ({
+              ...sr,
+              startTime: sr.startTime as Time,
+              endTime: sr.endTime as Time,
+              fillColor: "rgba(59,130,246,0.08)",
+              borderColor: "#3b82f6",
+            })),
+          });
+        } else {
+          setStructure(null);
+        }
+        setMarkers(
+          res.markers.map((m) => ({
+            time: m.time as Time,
+            position: (m.position === "aboveBar" ? "aboveBar" : "belowBar") as "aboveBar" | "belowBar",
+            color: m.color,
+            shape: (m.shape === "arrowDown" ? "arrowDown" : "arrowUp") as "arrowUp" | "arrowDown",
+            text: m.text,
+          })),
+        );
+      })
+      .catch((err) => {
+        if (!stale) notify(`Candles error: ${err instanceof Error ? err.message : String(err)}`);
+      })
+      .finally(() => {
+        if (!stale) setCandlesLoading(false);
+      });
+
+    void apiClient
+      .getDrawings(symbol)
+      .then((res) => {
+        if (!stale) drawingManager.loadDrawings(symbol, res.drawings);
+      })
+      .catch(() => {});
+
+    return () => {
+      stale = true;
+    };
+  }, [authState, symbol, timeframe, drawingManager, notify]);
+
+  useEffect(() => {
+    if (authState !== "authenticated" || !showHeatmap) {
+      if (!showHeatmap) setHeatmapData(null);
+      return;
+    }
+    let stale = false;
+    const pullHeatmap = () => {
+      void apiClient
+        .getPredictiveHeatmap(symbol, timeframe)
+        .then((res) => {
+          if (!stale) setHeatmapData(res);
+        })
+        .catch(() => {});
+    };
+    pullHeatmap();
+    const timer = window.setInterval(pullHeatmap, 20_000);
+    return () => {
+      stale = true;
+      window.clearInterval(timer);
+    };
+  }, [authState, showHeatmap, symbol, timeframe, liveBar?.bar.time, bars.length]);
+
+  const handleLoadMoreHistory = useCallback(() => {
+    const now = Date.now();
+    if (!hasMoreHistory || loadingMoreRef.current || bars.length === 0 || now - lastLoadMoreAtRef.current < 800) return;
+    loadingMoreRef.current = true;
+    lastLoadMoreAtRef.current = now;
+    setLoadingMoreHistory(true);
+    const oldest = bars[0].time;
+    const reqSym = symbol;
+    const reqTf = timeframe;
+    void apiClient
+      .getCandles(reqTf, 500, reqSym, oldest)
+      .then((res) => {
+        if (symbolRef.current !== reqSym || timeframeRef.current !== reqTf) return;
+        setHasMoreHistory(Boolean(res.has_more));
+        if (res.bars.length === 0) return;
+        setBars((prev) => {
+          const first = prev.length > 0 ? prev[0].time : Infinity;
+          const older = res.bars.filter((b) => b.time < first);
+          return older.length > 0 ? [...older, ...prev] : prev;
+        });
+        if (res.indicators) {
+          setIndicators((prev) => {
+            if (!prev) return res.indicators ?? null;
+            const mergeSeries = (a: { time: number; value: number }[] = [], b: { time: number; value: number }[] = []) => {
+              const first = b.length > 0 ? b[0].time : Infinity;
+              return [...a.filter((p) => p.time < first), ...b];
+            };
+            return {
+              ema50: mergeSeries(res.indicators!.ema50, prev.ema50),
+              ema200: mergeSeries(res.indicators!.ema200, prev.ema200),
+              bb_upper: mergeSeries(res.indicators!.bb_upper, prev.bb_upper),
+              bb_lower: mergeSeries(res.indicators!.bb_lower, prev.bb_lower),
+              rsi14: mergeSeries(res.indicators!.rsi14, prev.rsi14),
+            };
+          });
+        }
+      })
+      .catch(() => {})
+      .finally(() => {
+        loadingMoreRef.current = false;
+        setLoadingMoreHistory(false);
+      });
+  }, [hasMoreHistory, bars, timeframe, symbol]);
+
+  const handleSavePrefs = (next: UiPreferences) => {
+    setPrefs(next);
+    void apiClient.savePreferences(next).catch(() => {});
+  };
+
+  const handleChangeLang = useCallback((nextLang: AppLanguage) => {
+    persistLang(nextLang);
+    setPrefs((prev) => {
+      const updated = { ...prev, language: nextLang };
+      void apiClient.savePreferences(updated).catch(() => {});
+      return updated;
+    });
+  }, []);
+
+  if (authState === "loading") {
+    return (
+      <div className="app-shell" style={{ alignItems: "center", justifyContent: "center", color: "var(--text-2)" }}>
+        Connecting to PIP Core 5.3…
+      </div>
+    );
+  }
+
+  if (authState === "unauthenticated" || authState === "error") {
+    return (
+      <LoginScreen
+        lang={lang}
+        initialError={authError}
+        deepLinkAuth={deepLinkAuth}
+        onClearDeepLink={() => setDeepLinkAuth(null)}
+        onAuthenticated={() => {
+          setAuthError(null);
+          setAuthState("authenticated");
+          setAuthSessionKey((k) => k + 1);
+        }}
+      />
+    );
+  }
+
+  return (
+    <div className="app-shell" dir={lang === "fa" ? "rtl" : "ltr"}>
+      {appLocked && biometricEnabled && (
+        <BiometricLockOverlay
+          lang={lang}
+          onUnlock={handleUnlockBiometric}
+          onLogout={() => void handleLogout()}
+        />
+      )}
+      {toast && <div className="toast-banner">{toast}</div>}
+
+      {tab === "watchlist" && (
+        <WatchlistScreen
+          lang={lang}
+          groups={watchlist}
+          activeSymbol={symbol}
+          onRefresh={refreshWatchlist}
+          onNotify={notify}
+          onSelectSymbol={(sym) => {
+            setSymbol(sym);
+            setTab("chart");
+          }}
+        />
+      )}
+      <div style={{ display: tab === "chart" ? "flex" : "none", flex: 1, minHeight: 0, flexDirection: "column" }}>
+        <ChartScreen
+          lang={lang}
+          symbol={symbol}
+          timeframe={timeframe}
+          regime={regime}
+          bars={bars}
+          availableTfs={availableTfs}
+          candlesLoading={candlesLoading}
+          loadingMoreHistory={loadingMoreHistory}
+          isVisible={tab === "chart"}
+          zones={zones}
+          markers={markers}
+          indicators={indicators}
+          enabledIndicators={enabledIndicators}
+          liveTick={activeLiveTick}
+          liveTicksBySymbol={liveTicksBySymbol}
+          liveBar={liveBar}
+          watchlist={watchlist}
+          onToggleIndicator={(k) => setEnabledIndicators((prev) => ({ ...prev, [k]: !prev[k] }))}
+          lastPrice={lastPrice}
+          prefs={prefs}
+          brokerConnected={brokerConnected}
+          wsConnected={wsConnected}
+          strategyCount={strategyCount}
+          envName={envName}
+          equity={equity}
+          marketStatus={marketStatus}
+          openPositions={openPositions}
+          pendingOrders={pendingOrders}
+          focusTimeSec={focusTimeSec}
+          structure={structure}
+          unifiedEval={unifiedEval}
+          showHeatmap={showHeatmap}
+          onToggleHeatmap={() => setShowHeatmap((v) => !v)}
+          heatmapData={heatmapData}
+          onAmendPositionSltp={handleAmendPositionSltp}
+          onClosePosition={handleClosePosition}
+          onCancelPendingOrder={handleCancelPendingOrder}
+          onOrderSubmitted={refreshPositionsNow}
+          macroInfo={macroInfo}
+          drawingManager={drawingManager}
+          onChangeSymbol={setSymbol}
+          onChangeTimeframe={setTimeframe}
+          onSavePrefs={handleSavePrefs}
+          onDeleteAllDrawings={() => {
+            const count = drawingManager.clearAllForSymbol(symbol);
+            void apiClient
+              .deleteDrawingsBySymbol(symbol)
+              .then(() => {
+                notify(lang === "fa" ? `${count} ترسیم ${symbol} حذف شد` : `Cleared ${count} drawings on ${symbol}`);
+              })
+              .catch((err) => notify(String(err)));
+          }}
+          onGoWatchlist={() => setTab("watchlist")}
+          onGoStrategies={() => setTab("strategies")}
+          onLoadMoreHistory={handleLoadMoreHistory}
+          onNotify={notify}
+        />
+      </div>
+      {tab === "positions" && (
+        <PositionsScreen
+          lang={lang}
+          openPositions={openPositions}
+          pendingOrders={pendingOrders}
+          equity={equity}
+          brokerConnected={brokerConnected}
+          liveTick={activeLiveTick}
+          liveTicksBySymbol={liveTicksBySymbol}
+          onRefreshPositions={refreshPositionsNow}
+          onAmendPositionSltp={handleAmendPositionSltp}
+          onNotify={notify}
+          onInspectTrade={(tsSec) => {
+            setSymbol("XAUUSD");
+            setFocusTimeSec(tsSec);
+            setTab("chart");
+          }}
+        />
+      )}
+      {tab === "strategies" && <StrategiesScreen lang={lang} onNotify={notify} />}
+      {tab === "brokers" && (
+        <BrokersScreen
+          lang={lang}
+          onNotify={notify}
+          onBrokerChanged={() => {
+            refreshWatchlist();
+            refreshPositionsNow();
+            void apiClient.getStatus().then((st) => {
+              const hasBroker = Boolean(st.broker_connected || st.active_broker);
+              setBrokerConnected(Boolean(st.broker_connected));
+              setEnvName(String(st.env ?? "DEMO"));
+              if (!hasBroker) {
+                setEquity(null);
+              } else if (typeof st.equity === "number") {
+                setEquity(st.equity);
+              } else {
+                setEquity(null);
+              }
+            }).catch(() => {});
+          }}
+        />
+      )}
+      {tab === "hub" && (
+        <HubScreen
+          lang={lang}
+          onChangeLang={handleChangeLang}
+          wsConnected={wsConnected}
+          onNotify={notify}
+          onGoBrokers={() => setTab("brokers")}
+          showSecurityCard={!isTelegramMiniApp()}
+          showBiometricOption={isNativeAndroid()}
+          biometricEnabled={biometricEnabled}
+          onToggleBiometric={(next) => void handleToggleBiometric(next)}
+          onLogout={() => void handleLogout()}
+        />
+      )}
+
+      <BottomTabBar
+        active={tab}
+        lang={lang}
+        compact={tab === "chart"}
+        onChange={(nextTab) => {
+          triggerHaptic("light");
+          setTab(nextTab);
+        }}
+      />
+    </div>
+  );
+}

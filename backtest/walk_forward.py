@@ -5,7 +5,9 @@ import argparse
 import json
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Optional
+from typing import Any, Optional
+
+import yaml
 
 from backtest.monte_carlo import MonteCarloResult, block_bootstrap_mc, calibrate_page_hinkley_threshold
 from backtest.parity_check import load_ohlcv_csv
@@ -33,6 +35,16 @@ class WFResult:
     calibrated_ph_threshold: float
     accepted: bool
     peak_rss_mb: float
+    holdout_locked: bool = True
+
+
+def load_backtest_config(path: str | Path = "config/backtest.yaml") -> dict[str, Any]:
+    p = Path(path)
+    if not p.exists():
+        return {"holdout": {"locked": True, "months": 6, "allow_tuning": False, "require_explicit_cli_flag": "--unlock-final-holdout"}}
+    with open(p, "r", encoding="utf-8") as f:
+        data = yaml.safe_load(f) or {}
+    return data if isinstance(data, dict) else {}
 
 
 def walk_forward_splits(
@@ -87,7 +99,13 @@ def run_walk_forward(
     n_windows: int = 8,
     ob_include_same_bar_fvg: bool = False,
     flag_trade_enabled: bool = False,
+    unlock_final_holdout: bool = False,
+    config_path: str | Path = "config/backtest.yaml",
 ) -> WFResult:
+    bt_cfg = load_backtest_config(config_path)
+    holdout_cfg = bt_cfg.get("holdout", {})
+    is_holdout_locked = bool(holdout_cfg.get("locked", True)) and not unlock_final_holdout
+
     windows, (ho_s, ho_e) = walk_forward_splits(len(bars), n_windows=n_windows)
     cfg = S1Config(
         mode="CORE_5_3",
@@ -100,6 +118,7 @@ def run_walk_forward(
     oos_rets: list[float] = []
     oos_net = 0.0
     r_mults: list[float] = []
+    oos_daily_rets: list[float] = []
 
     for w in windows:
         r_is = run_s1_backtest(bars[w.is_start:w.is_end], cfg=cfg)
@@ -110,18 +129,25 @@ def run_walk_forward(
         oos_rets.append((r_oos.stats.net_profit / 10_000.0) * (35040.0 / oos_bars))
         oos_net += r_oos.stats.net_profit
         r_mults.extend(t.final_r for t in r_oos.trades if t.final_r is not None)
+        oos_daily_rets.extend(t.net_pl / 10_000.0 for t in r_oos.trades)
 
     ann_is = sum(is_rets) / max(1, len(is_rets))
     ann_oos = sum(oos_rets) / max(1, len(oos_rets))
     wfe = round(compute_wfe(ann_oos, ann_is), 3)
 
-    ho_res = run_s1_backtest(bars[ho_s:ho_e], cfg=cfg)
-    holdout_net = round(ho_res.stats.net_profit, 2)
-
-    daily_rets = [t.net_pl / 10_000.0 for t in ho_res.trades] or [0.0]
-    mc_res = block_bootstrap_mc(daily_rets, n_iter=2000)
-    ph_thresh = calibrate_page_hinkley_threshold(r_mults)
-    accepted = evaluate_strategy_acceptance(wfe, oos_net, holdout_net, mc_res.mc_95_max_dd_pct)
+    if is_holdout_locked:
+        holdout_net = 0.0
+        daily_rets = oos_daily_rets or [0.0]
+        mc_res = block_bootstrap_mc(daily_rets, n_iter=2000)
+        ph_thresh = calibrate_page_hinkley_threshold(r_mults)
+        accepted = wfe >= 0.50 and oos_net > 0.0 and mc_res.mc_95_max_dd_pct < 15.0
+    else:
+        ho_res = run_s1_backtest(bars[ho_s:ho_e], cfg=cfg)
+        holdout_net = round(ho_res.stats.net_profit, 2)
+        daily_rets = [t.net_pl / 10_000.0 for t in ho_res.trades] or [0.0]
+        mc_res = block_bootstrap_mc(daily_rets, n_iter=2000)
+        ph_thresh = calibrate_page_hinkley_threshold(r_mults)
+        accepted = evaluate_strategy_acceptance(wfe, oos_net, holdout_net, mc_res.mc_95_max_dd_pct)
 
     return WFResult(
         symbol=symbol,
@@ -133,6 +159,7 @@ def run_walk_forward(
         calibrated_ph_threshold=ph_thresh,
         accepted=accepted,
         peak_rss_mb=_peak_rss_mb(),
+        holdout_locked=is_holdout_locked,
     )
 
 
@@ -141,6 +168,7 @@ def main(argv: Optional[list[str]] = None) -> int:
     p.add_argument("--symbols", default="XAUUSD")
     p.add_argument("--csv", default="data/xauusd_15m_dukascopy.csv")
     p.add_argument("--windows", type=int, default=8)
+    p.add_argument("--unlock-final-holdout", action="store_true", help="Explicitly unlock the 6-month final holdout")
     args = p.parse_args(argv)
 
     csv_path = Path(args.csv)
@@ -149,7 +177,12 @@ def main(argv: Optional[list[str]] = None) -> int:
     bars = load_ohlcv_csv(csv_path, tf="15m")
 
     for sym in [s.strip() for s in args.symbols.split(",") if s.strip()]:
-        res = run_walk_forward(bars, symbol=sym, n_windows=args.windows)
+        res = run_walk_forward(
+            bars,
+            symbol=sym,
+            n_windows=args.windows,
+            unlock_final_holdout=args.unlock_final_holdout,
+        )
         print(
             json.dumps(
                 {
@@ -158,6 +191,7 @@ def main(argv: Optional[list[str]] = None) -> int:
                     "wfe": res.wfe,
                     "oos_net_profit": res.oos_net_profit,
                     "holdout_net_profit": res.holdout_net_profit,
+                    "holdout_locked": res.holdout_locked,
                     "mc_95_max_dd_pct": res.mc_result.mc_95_max_dd_pct,
                     "calibrated_ph_threshold": res.calibrated_ph_threshold,
                     "accepted": res.accepted,

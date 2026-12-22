@@ -57,6 +57,40 @@ class FredAlfredClient:
             )
         return out
 
+    def fetch_observations(self, series_id: str, limit: int = 30) -> list[MacroObservation]:
+        """Fetch latest non-missing observations sorted chronologically (oldest -> newest)."""
+        params: dict[str, str | int] = {
+            "series_id": series_id,
+            "api_key": self.api_key,
+            "file_type": "json",
+            "sort_order": "desc",
+            "limit": limit,
+        }
+        resp = self._client.get(self.URL, params=params)
+        resp.raise_for_status()
+        data = resp.json()
+        out: list[MacroObservation] = []
+        for row in data.get("observations", []):
+            raw_val = str(row.get("value", "")).strip()
+            if raw_val in ("", "."):
+                continue
+            try:
+                val = float(raw_val)
+            except ValueError:
+                continue
+            obs_date = str(row["date"])
+            out.append(
+                MacroObservation(
+                    series_id=series_id,
+                    observation_date=obs_date,
+                    vintage_date=obs_date,
+                    available_at_utc=_daily_release_utc(obs_date),
+                    value=val,
+                )
+            )
+        out.sort(key=lambda o: o.observation_date)
+        return out
+
 
 def query_observations_pit(
     observations: list[MacroObservation],

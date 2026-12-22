@@ -145,6 +145,144 @@ def ker(closes: list[float], length: int = 10) -> list[Optional[float]]:
     return out
 
 
+def tv_stdev(src: list[float], length: int) -> list[Optional[float]]:
+    out: list[Optional[float]] = [None] * len(src)
+    if length <= 0 or len(src) < length:
+        return out
+    for i in range(length - 1, len(src)):
+        w = src[i - length + 1 : i + 1]
+        m = sum(w) / length
+        var = sum((x - m) ** 2 for x in w) / length
+        out[i] = math.sqrt(var)
+    return out
+
+
+def tv_rsi(closes: list[float], length: int = 14) -> list[Optional[float]]:
+    n = len(closes)
+    out: list[Optional[float]] = [None] * n
+    if n <= length or length <= 0:
+        return out
+    gains = [0.0] * n
+    losses = [0.0] * n
+    for i in range(1, n):
+        d = closes[i] - closes[i - 1]
+        gains[i] = d if d > 0 else 0.0
+        losses[i] = -d if d < 0 else 0.0
+    avg_g = tv_rma(gains[1:], length)
+    avg_l = tv_rma(losses[1:], length)
+    for k in range(len(avg_g)):
+        ag, al = avg_g[k], avg_l[k]
+        if ag is None or al is None:
+            continue
+        if al <= 1e-12:
+            out[k + 1] = 100.0
+        else:
+            rs = ag / al
+            out[k + 1] = 100.0 - (100.0 / (1.0 + rs))
+    return out
+
+
+def tv_macd(
+    closes: list[float], fast: int = 12, slow: int = 26, signal: int = 9
+) -> tuple[list[Optional[float]], list[Optional[float]], list[Optional[float]]]:
+    n = len(closes)
+    ef = tv_ema(closes, fast)
+    es = tv_ema(closes, slow)
+    macd_line: list[Optional[float]] = [None] * n
+    valid_vals: list[float] = []
+    valid_idx: list[int] = []
+    for i in range(n):
+        if ef[i] is not None and es[i] is not None:
+            v = ef[i] - es[i]  # type: ignore[operator]
+            macd_line[i] = v
+            valid_vals.append(v)
+            valid_idx.append(i)
+    sig_vals = tv_ema(valid_vals, signal)
+    sig_line: list[Optional[float]] = [None] * n
+    hist_line: list[Optional[float]] = [None] * n
+    for k, i in enumerate(valid_idx):
+        sv = sig_vals[k]
+        if sv is not None and macd_line[i] is not None:
+            sig_line[i] = sv
+            hist_line[i] = macd_line[i] - sv  # type: ignore[operator]
+    return macd_line, sig_line, hist_line
+
+
+def tv_bollinger(
+    closes: list[float], length: int = 20, mult: float = 2.0
+) -> tuple[list[Optional[float]], list[Optional[float]], list[Optional[float]]]:
+    mid = tv_sma(closes, length)
+    sd = tv_stdev(closes, length)
+    n = len(closes)
+    up: list[Optional[float]] = [None] * n
+    lo: list[Optional[float]] = [None] * n
+    for i in range(n):
+        if mid[i] is not None and sd[i] is not None:
+            up[i] = mid[i] + mult * sd[i]  # type: ignore[operator]
+            lo[i] = mid[i] - mult * sd[i]  # type: ignore[operator]
+    return up, mid, lo
+
+
+def tv_keltner(
+    highs: list[float], lows: list[float], closes: list[float], length: int = 20, mult: float = 1.5
+) -> tuple[list[Optional[float]], list[Optional[float]]]:
+    mid = tv_ema(closes, length)
+    atr = tv_atr(highs, lows, closes, length)
+    n = len(closes)
+    up: list[Optional[float]] = [None] * n
+    lo: list[Optional[float]] = [None] * n
+    for i in range(n):
+        if mid[i] is not None and atr[i] is not None:
+            up[i] = mid[i] + mult * atr[i]  # type: ignore[operator]
+            lo[i] = mid[i] - mult * atr[i]  # type: ignore[operator]
+    return up, lo
+
+
+def tv_supertrend(
+    highs: list[float], lows: list[float], closes: list[float], length: int = 10, mult: float = 3.0
+) -> tuple[list[Optional[float]], list[int]]:
+    n = len(closes)
+    atr = tv_atr(highs, lows, closes, length)
+    st_val: list[Optional[float]] = [None] * n
+    st_dir: list[int] = [0] * n
+    upper_band = 0.0
+    lower_band = 0.0
+    prev_dir = 1
+    for i in range(n):
+        a = atr[i]
+        if a is None:
+            continue
+        hl2 = (highs[i] + lows[i]) / 2.0
+        basic_up = hl2 + mult * a
+        basic_lo = hl2 - mult * a
+        if i == 0 or st_val[i - 1] is None:
+            upper_band = basic_up
+            lower_band = basic_lo
+            prev_dir = 1 if closes[i] >= hl2 else -1
+        else:
+            upper_band = basic_up if (basic_up < upper_band or closes[i - 1] > upper_band) else upper_band
+            lower_band = basic_lo if (basic_lo > lower_band or closes[i - 1] < lower_band) else lower_band
+            if prev_dir == 1 and closes[i] < lower_band:
+                prev_dir = -1
+            elif prev_dir == -1 and closes[i] > upper_band:
+                prev_dir = 1
+        st_dir[i] = prev_dir
+        st_val[i] = lower_band if prev_dir == 1 else upper_band
+    return st_val, st_dir
+
+
+def tv_donchian(
+    highs: list[float], lows: list[float], length: int = 20
+) -> tuple[list[Optional[float]], list[Optional[float]]]:
+    n = len(highs)
+    hi: list[Optional[float]] = [None] * n
+    lo: list[Optional[float]] = [None] * n
+    for i in range(length - 1, n):
+        hi[i] = max(highs[i - length + 1 : i + 1])
+        lo[i] = min(lows[i - length + 1 : i + 1])
+    return hi, lo
+
+
 # ───────────────────────── Resampler (7 timeframes, closed-bar-only) ─────────────────────────
 _MIN = 60_000
 TF_MS = {"5m": 5 * _MIN, "15m": 15 * _MIN, "1H": 60 * _MIN, "4H": 240 * _MIN, "1D": 1440 * _MIN}

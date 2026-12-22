@@ -3,7 +3,7 @@ from __future__ import annotations
 
 import math
 from dataclasses import dataclass
-from typing import Optional
+from typing import Optional, Sequence
 
 from core.models import Signal
 
@@ -22,6 +22,8 @@ class OpenExposure:
     direction: int
     risk_pct: float
     open_r: float = 0.0
+    is_risk_free: bool = False
+    order_id: int | None = None
 
 
 @dataclass(slots=True)
@@ -30,6 +32,69 @@ class RiskApproval:
     adjusted_risk_pct: float
     reason: str = ""
     move_existing_to_be: bool = False
+    cancel_pending_ids: tuple[int, ...] = ()
+
+
+def compute_real_be_buffer(
+    symbol: str,
+    live_spread: float = 0.0,
+    commission_usd_per_lot_rt: float = 7.0,
+    lot_size: float = 0.01,
+    slippage_buffer: float | None = None,
+) -> float:
+    """Compute realistic break-even price buffer covering spread + round-trip commission + slippage."""
+    s = symbol.upper()
+    if s.startswith("XAU"):
+        default_spread = 0.25
+        default_slip = 0.10
+        usd_per_price_per_lot = 100.0
+        min_floor = 0.30
+    elif s.startswith("XAG"):
+        default_spread = 0.025
+        default_slip = 0.010
+        usd_per_price_per_lot = 5000.0
+        min_floor = 0.025
+    elif "JPY" in s:
+        default_spread = 0.02
+        default_slip = 0.008
+        usd_per_price_per_lot = 667.0
+        min_floor = 0.02
+    else:
+        default_spread = 0.00018
+        default_slip = 0.00006
+        usd_per_price_per_lot = 100_000.0
+        min_floor = 0.00020
+
+    eff_spread = max(0.0, float(live_spread)) if live_spread > 0 else default_spread
+    # Commission per unit of price movement (independent of lot size when expressed in price)
+    comm_price = max(0.0, float(commission_usd_per_lot_rt)) / max(1e-6, usd_per_price_per_lot)
+    slip_price = default_slip if slippage_buffer is None else max(0.0, float(slippage_buffer))
+    _ = lot_size  # kept for call-site clarity/compatibility
+    return round(max(min_floor, eff_spread + comm_price + slip_price), 5)
+
+
+def is_position_risk_free(direction: int, entry_price: float, stop_loss: float, be_buffer: float = 0.0) -> bool:
+    """True only when SL is already moved to at least entry + be_buffer in the trade direction."""
+    if entry_price <= 0 or stop_loss <= 0 or direction not in (1, -1):
+        return False
+    buf = max(0.0, float(be_buffer))
+    if direction == 1:
+        return stop_loss >= entry_price + buf - 1e-6
+    return stop_loss <= entry_price - buf + 1e-6
+
+
+def find_opposite_pending_ids(
+    symbol: str,
+    direction: int,
+    pending_orders: Sequence[OpenExposure],
+) -> list[int]:
+    """Return broker order_ids for pending orders on the same symbol in the opposite direction."""
+    sym_u = symbol.upper()
+    ids: list[int] = []
+    for po in pending_orders:
+        if po.symbol.upper() == sym_u and po.direction != direction and po.order_id is not None:
+            ids.append(int(po.order_id))
+    return ids
 
 
 def atr_volatility_scale(atr_14: float, atr_avg_60: float) -> float:
@@ -100,36 +165,74 @@ class PortfolioRiskManager:
         open_positions: list[OpenExposure],
         corr_with_open: Optional[float] = None,
         heat_cap_override: Optional[float] = None,
+        pending_orders: Sequence[OpenExposure] = (),
+        require_risk_free_for_pyramid: bool = False,
+        allow_cancel_opposite_pending: bool = False,
     ) -> RiskApproval:
-        # 1. Conflict check against open position on same symbol
+        sig_sym = signal.symbol.upper()
+        # 1. Hard Anti-Hedge lock against ANY open position on same symbol (even Risk-Free!)
         move_be = False
+        has_same_dir_not_rf = False
         for op in open_positions:
-            if op.symbol == signal.symbol and op.direction != signal.direction:
+            if op.symbol.upper() != sig_sym:
+                continue
+            if op.direction != signal.direction:
                 return RiskApproval(
                     approved=False,
                     adjusted_risk_pct=0.0,
                     reason="NO_HEDGE_OPPOSITE_OPEN",
                     move_existing_to_be=(op.open_r >= 0.8),
                 )
+            if not op.is_risk_free:
+                has_same_dir_not_rf = True
+
+        # 2. Opposite pending order check (block or signal auto-cancel)
+        opp_pending_ids = find_opposite_pending_ids(sig_sym, signal.direction, pending_orders)
+        has_opp_pending_untracked = any(
+            po.symbol.upper() == sig_sym and po.direction != signal.direction
+            for po in pending_orders
+        )
+        if has_opp_pending_untracked and not allow_cancel_opposite_pending:
+            return RiskApproval(
+                approved=False,
+                adjusted_risk_pct=0.0,
+                reason="NO_HEDGE_OPPOSITE_PENDING",
+                cancel_pending_ids=tuple(opp_pending_ids),
+            )
+
+        # 3. Pyramiding guard: block 2nd same-direction trade until existing trade(s) are Risk-Free
+        if require_risk_free_for_pyramid and has_same_dir_not_rf:
+            return RiskApproval(
+                approved=False,
+                adjusted_risk_pct=0.0,
+                reason="PYRAMID_WAIT_RISK_FREE",
+                cancel_pending_ids=tuple(opp_pending_ids) if allow_cancel_opposite_pending else (),
+            )
 
         risk = proposed_risk_pct
-        # 2. Correlation scaling when |rho| > 0.70
+        # 4. Correlation scaling when |rho| > 0.70
         if corr_with_open is not None and abs(corr_with_open) > 0.70 and open_positions:
             risk *= 1.0 - 0.5 * abs(corr_with_open)
 
-        # 3. Hard caps: portfolio heat, symbol heat, net USD directional exposure
+        # 5. Hard caps: portfolio heat, symbol heat, net USD directional exposure
         p_cap = min(self.max_portfolio_heat_pct, heat_cap_override) if heat_cap_override is not None else self.max_portfolio_heat_pct
         cur_p_heat = sum(p.risk_pct for p in open_positions)
         if cur_p_heat + risk > p_cap + 1e-9:
             return RiskApproval(False, 0.0, "MAX_PORTFOLIO_HEAT_EXCEEDED")
 
-        cur_s_heat = sum(p.risk_pct for p in open_positions if p.symbol == signal.symbol)
+        cur_s_heat = sum(p.risk_pct for p in open_positions if p.symbol.upper() == sig_sym)
         if cur_s_heat + risk > self.max_symbol_heat_pct + 1e-9:
             return RiskApproval(False, 0.0, "MAX_SYMBOL_HEAT_EXCEEDED")
 
         cur_usd_net = sum(usd_directional_sign(p.symbol, p.direction) * p.risk_pct for p in open_positions)
-        new_usd_net = cur_usd_net + usd_directional_sign(signal.symbol, signal.direction) * risk
+        new_usd_net = cur_usd_net + usd_directional_sign(sig_sym, signal.direction) * risk
         if abs(new_usd_net) > self.max_usd_exposure_pct + 1e-9:
             return RiskApproval(False, 0.0, "MAX_USD_EXPOSURE_EXCEEDED")
 
-        return RiskApproval(True, round(risk, 4), "", move_be)
+        return RiskApproval(
+            True,
+            round(risk, 4),
+            "",
+            move_be,
+            tuple(opp_pending_ids) if allow_cancel_opposite_pending else (),
+        )

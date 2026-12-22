@@ -1,0 +1,13 @@
+version: "2.0"
+
+holdout:
+  locked: true
+  months: 6
+  allow_tuning: false
+  require_explicit_cli_flag: "--unlock-final-holdout"
+
+walk_forward:
+  n_windows: 8
+  is_ratio: 0.75
+  holdout_frac: 0.15
+  mc_iterations: 2000

@@ -1,0 +1,156 @@
+<!doctype html>
+<html lang="fa" dir="rtl">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
+    <meta name="theme-color" content="#070a0f" />
+    <title>دانلود اپلیکیشن اندروید Zyphron Trader</title>
+    <link rel="preconnect" href="https://fonts.googleapis.com" />
+    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+    <link href="https://fonts.googleapis.com/css2?family=Vazirmatn:wght@400;600;700;800&display=swap" rel="stylesheet" />
+    <style>
+      :root {
+        --bg-0: #070a0f;
+        --bg-1: #0f131b;
+        --bg-2: #161b26;
+        --border: #262e3d;
+        --text-1: #f0f4f8;
+        --text-2: #a0abbe;
+        --accent: #2962ff;
+        --bull: #10b981;
+      }
+      * { box-sizing: border-box; }
+      body {
+        margin: 0;
+        min-height: 100dvh;
+        background: radial-gradient(circle at top, rgba(41,98,255,0.16), transparent 55%), var(--bg-0);
+        color: var(--text-1);
+        font-family: "Vazirmatn", system-ui, -apple-system, sans-serif;
+        display: flex;
+        align-items: center;
+        justify-content: center;
+        padding: 20px;
+      }
+      .card {
+        width: 100%;
+        max-width: 440px;
+        background: var(--bg-1);
+        border: 1px solid var(--border);
+        border-radius: 18px;
+        padding: 26px;
+        box-shadow: 0 20px 60px rgba(0, 0, 0, 0.45);
+      }
+      .logo {
+        width: 58px;
+        height: 58px;
+        border-radius: 16px;
+        background: linear-gradient(135deg, #2962ff, #10b981);
+        display: flex;
+        align-items: center;
+        justify-content: center;
+        font-size: 26px;
+        font-weight: 800;
+        color: #fff;
+        margin-bottom: 14px;
+      }
+      h1 { margin: 0 0 6px; font-size: 20px; font-weight: 800; }
+      p { margin: 0 0 16px; color: var(--text-2); font-size: 13px; line-height: 1.65; }
+      .meta {
+        background: var(--bg-2);
+        border: 1px solid var(--border);
+        border-radius: 12px;
+        padding: 12px 14px;
+        margin-bottom: 16px;
+        font-size: 12px;
+        display: flex;
+        flex-direction: column;
+        gap: 6px;
+      }
+      .meta-row { display: flex; justify-content: space-between; gap: 12px; }
+      .mono { direction: ltr; unicode-bidi: isolate; font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 11px; word-break: break-all; }
+      .btn {
+        display: flex;
+        align-items: center;
+        justify-content: center;
+        width: 100%;
+        min-height: 48px;
+        border-radius: 12px;
+        background: var(--accent);
+        color: #fff;
+        text-decoration: none;
+        font-weight: 700;
+        font-size: 14px;
+        margin-bottom: 10px;
+      }
+      .btn-sec {
+        background: var(--bg-2);
+        border: 1px solid var(--border);
+        color: var(--text-1);
+        font-size: 13px;
+      }
+      .tips {
+        margin: 14px 0 0;
+        padding-right: 18px;
+        color: var(--text-2);
+        font-size: 12px;
+        line-height: 1.75;
+      }
+      .badge {
+        display: inline-block;
+        padding: 2px 8px;
+        border-radius: 999px;
+        background: rgba(16,185,129,0.16);
+        color: #34d399;
+        font-size: 11px;
+        font-weight: 700;
+        margin-bottom: 10px;
+      }
+    </style>
+  </head>
+  <body>
+    <main class="card">
+      <div class="logo">Z</div>
+      <span class="badge">آپدیت آنی بدون نصب مجدد APK</span>
+      <h1>Zyphron Trader</h1>
+      <p>اپلیکیشن اندروید ترمینال معاملاتی PIP Core 5.3 — همگام کامل با بات و مینی‌اپ تلگرام <strong>@ZyphronTraderBot</strong>.</p>
+
+      <div class="meta">
+        <div class="meta-row"><span>نسخه:</span><span class="mono" id="apk-version">در حال بررسی...</span></div>
+        <div class="meta-row"><span>حجم:</span><span class="mono" id="apk-size">—</span></div>
+        <div class="meta-row"><span>پکیج:</span><span class="mono">ir.zyphron.trader</span></div>
+        <div>
+          <div style="color:var(--text-2);margin-bottom:2px;">هش SHA-256:</div>
+          <div class="mono" id="apk-sha">هنوز نسخه APK منتشر نشده است</div>
+        </div>
+      </div>
+
+      <a class="btn" id="dl-btn" href="/downloads/zyphron-trader-latest.apk">دانلود فایل APK</a>
+      <a class="btn btn-sec" href="/">ورود از نسخه وب</a>
+
+      <ul class="tips">
+        <li>پس از دانلود، اجازه نصب از منابع ناشناخته (Install unknown apps) را برای مرورگر فعال کنید.</li>
+        <li>برای ورود، از گزینه «ورود با تلگرام» استفاده کنید تا حساب و بروکرهای شما دقیقاً با مینی‌اپ تلگرام همگام بمانند.</li>
+        <li>تمام تغییرات ظاهر، چارت و استراتژی‌ها خودکار روی سرور اعمال می‌شوند و نیازی به دانلود مداوم APK نیست.</li>
+      </ul>
+    </main>
+
+    <script>
+      fetch("/downloads/latest.json", { cache: "no-store" })
+        .then(function (r) { if (!r.ok) throw new Error("not ready"); return r.json(); })
+        .then(function (d) {
+          document.getElementById("apk-version").textContent = d.version_name ? "v" + d.version_name + " (" + (d.version_code || 1) + ")" : "—";
+          if (typeof d.size_bytes === "number") {
+            document.getElementById("apk-size").textContent = (d.size_bytes / (1024 * 1024)).toFixed(2) + " MB";
+          }
+          if (d.sha256) document.getElementById("apk-sha").textContent = d.sha256;
+          if (d.filename) document.getElementById("dl-btn").href = "/downloads/" + encodeURIComponent(d.filename);
+        })
+        .catch(function () {
+          document.getElementById("apk-version").textContent = "به‌زودی";
+          document.getElementById("dl-btn").textContent = "APK هنوز آپلود نشده است";
+          document.getElementById("dl-btn").style.opacity = "0.55";
+          document.getElementById("dl-btn").style.pointerEvents = "none";
+        });
+    </script>
+  </body>
+</html>

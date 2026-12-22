@@ -1,0 +1,13 @@
+[Unit]
+Description=PIP Core 5.3 Nightly SQLite Maintenance & Backup
+After=pip-core.service
+
+[Service]
+Type=oneshot
+User=root
+WorkingDirectory=/root/pip-core-53
+EnvironmentFile=/root/pip-core-53/.env
+Environment=TZ=UTC
+ExecStart=/root/pip-core-53/.venv/bin/python /root/pip-core-53/scripts/nightly_maintenance.py
+StandardOutput=journal
+StandardError=journal

@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 from datetime import datetime, timezone
+import gc
 from io import BytesIO
 from typing import Optional
 
@@ -60,3 +61,5 @@ def render_chart_snapshot_png(
         return buf.getvalue()
     finally:
         plt.close("all")
+        buf.close()
+        gc.collect()

@@ -30,15 +30,48 @@ class Settings(BaseSettings):
     TELEGRAM_WEBHOOK_SECRET: str = ""
     WEBAPP_URL: str = ""
 
+    ALLOW_PUBLIC_USERS: bool = True
+    MAX_ACTIVE_BROKER_SESSIONS: int = 25
+    BROKER_MASTER_KEY: str = ""
+    CRYPTO_SYMBOLS: tuple[str, ...] = ("PAXGUSDT", "BTCUSDT", "ETHUSDT", "SOLUSDT")
+
     FRED_API_KEY: str = ""
     FINANCECALENDAR_API_KEY: str = ""
     SIFTING_API_KEY: str = ""
 
     HARD_MAX_DAILY_LOSS_PCT: float = 2.5
     HARD_MAX_DRAWDOWN_PCT: float = 8.0
+    PROP_MIN_DAILY_LOSS_USD: float = 15.0
+    PROP_MIN_MAX_DD_USD: float = 25.0
+    PROP_SMALL_ACCOUNT_THRESHOLD_USD: float = 600.0
+    PROP_MAX_SINGLE_TRADE_RISK_PCT: float = 15.0
     HARD_MAX_PORTFOLIO_HEAT_PCT: float = 3.0
     HARD_MAX_SYMBOL_HEAT_PCT: float = 1.5
     HARD_MAX_USD_EXPOSURE_PCT: float = 2.0
+
+    MICRO_LIVE_MAX_LOTS: float = 0.01
+    MICRO_LIVE_TRADES_GATE: int = 30
+
+    AUTO_TRADE_ENABLED: bool = True
+    AUTO_TRADE_LOT_SIZE: float = 0.01
+    AUTO_TRADE_MAX_POSITIONS: int = 3
+    AUTO_TRADE_SYMBOLS: tuple[str, ...] = ("XAUUSD",)
+    AUTO_TRADE_TIMEFRAMES: tuple[str, ...] = ("5m", "15m")
+
+    SCALP_TRADE_ENABLED: bool = True
+    SCALP_MAX_CONCURRENT_POSITIONS: int = 2
+    SCALP_USE_LIMIT_PULLBACK: bool = True
+    SCALP_LIMIT_TTL_SEC: int = 600
+    HOUSE_MONEY_ENABLED: bool = True
+    HOUSE_MONEY_STEP_USD: float = 40.0
+    HOUSE_MONEY_MAX_LOT: float = 0.05
+    HOUSE_MONEY_VAULT_PCT: float = 0.50
+    HOUSE_MONEY_BRAKE_DD_PCT: float = 0.25
+
+    ENABLE_HEATMAP_AUTOTRADE: bool = False
+    ENABLE_HEATMAP_DYNAMIC_TP1: bool = False
+    PREDICTIVE_MODEL_DIR: str = "storage/models"
+    PREDICTIVE_SHADOW_LOG: bool = True
 
     @field_validator(
         "HARD_MAX_DAILY_LOSS_PCT",

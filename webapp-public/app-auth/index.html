@@ -1,0 +1,107 @@
+<!doctype html>
+<html lang="fa" dir="rtl">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <meta name="theme-color" content="#070a0f" />
+    <title>بازگشت به Zyphron Trader</title>
+    <style>
+      body {
+        margin: 0;
+        min-height: 100dvh;
+        background: #070a0f;
+        color: #f0f4f8;
+        font-family: system-ui, -apple-system, Tahoma, sans-serif;
+        display: flex;
+        align-items: center;
+        justify-content: center;
+        padding: 20px;
+      }
+      .card {
+        width: 100%;
+        max-width: 380px;
+        background: #0f131b;
+        border: 1px solid #262e3d;
+        border-radius: 16px;
+        padding: 24px;
+        text-align: center;
+      }
+      h1 { margin: 0 0 8px; font-size: 18px; }
+      p { margin: 0 0 14px; font-size: 13px; color: #a0abbe; line-height: 1.6; }
+      .code-box {
+        font-size: 28px;
+        font-weight: 800;
+        letter-spacing: 0.3em;
+        direction: ltr;
+        background: #161b26;
+        border: 1px solid #39445a;
+        border-radius: 12px;
+        padding: 12px;
+        margin-bottom: 14px;
+        user-select: all;
+      }
+      .btn {
+        display: block;
+        width: 100%;
+        box-sizing: border-box;
+        background: #2962ff;
+        color: #fff;
+        text-decoration: none;
+        border: none;
+        border-radius: 10px;
+        padding: 12px 16px;
+        font-size: 14px;
+        font-weight: 700;
+        cursor: pointer;
+        margin-bottom: 10px;
+      }
+      .btn-sec {
+        background: #161b26;
+        border: 1px solid #39445a;
+        color: #f0f4f8;
+      }
+    </style>
+  </head>
+  <body>
+    <div class="card">
+      <h1>ورود به Zyphron Trader</h1>
+      <p id="msg">در حال انتقال خودکار به اپلیکیشن…</p>
+      <div class="code-box" id="code-box">------</div>
+      <a class="btn" id="open-app" href="#">باز کردن Zyphron Trader</a>
+      <button type="button" class="btn btn-sec" id="copy-btn">کپی کد ۶ رقمی</button>
+    </div>
+    <script>
+      (function () {
+        var qs = new URLSearchParams(window.location.search);
+        var challenge = (qs.get("challenge") || "").trim().toLowerCase();
+        var code = (qs.get("code") || "").replace(/\D/g, "").slice(0, 6);
+        var valid = /^[0-9a-f]{16,64}$/.test(challenge) && code.length === 6;
+        var codeBox = document.getElementById("code-box");
+        var openBtn = document.getElementById("open-app");
+        var copyBtn = document.getElementById("copy-btn");
+        var msg = document.getElementById("msg");
+
+        if (!valid) {
+          msg.textContent = "لینک ورود نامعتبر است. لطفاً دوباره از اپلیکیشن تلاش کنید.";
+          openBtn.style.display = "none";
+          copyBtn.style.display = "none";
+          return;
+        }
+
+        var deepLink = "zyphron://auth?challenge=" + encodeURIComponent(challenge) + "&code=" + encodeURIComponent(code);
+        codeBox.textContent = code;
+        openBtn.href = deepLink;
+        copyBtn.addEventListener("click", function () {
+          if (navigator.clipboard && navigator.clipboard.writeText) {
+            navigator.clipboard.writeText(code).then(function () {
+              copyBtn.textContent = "کپی شد ✓";
+            }).catch(function () {});
+          }
+        });
+        window.setTimeout(function () {
+          window.location.href = deepLink;
+        }, 120);
+      })();
+    </script>
+  </body>
+</html>

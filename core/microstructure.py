@@ -8,6 +8,20 @@ from zoneinfo import ZoneInfo
 from core.sessions import in_rollover_blackout, weekend_guard_stage
 
 NY_TZ = ZoneInfo("America/New_York")
+LDN_TZ = ZoneInfo("Europe/London")
+
+
+def check_opening_range_blackout(ts_utc: datetime) -> GuardDecision:
+    """Block hyper-volatile 10-minute session open spread/whipsaw windows (DST-aware)."""
+    ldn_t = ts_utc.astimezone(LDN_TZ).time()
+    if time(8, 0) <= ldn_t < time(8, 10):
+        return GuardDecision(False, "OPEN_BLACKOUT_LONDON_0800", "BLOCK")
+    ny_t = ts_utc.astimezone(NY_TZ).time()
+    if time(8, 20) <= ny_t < time(8, 30):
+        return GuardDecision(False, "OPEN_BLACKOUT_COMEX_0820", "BLOCK")
+    if time(9, 30) <= ny_t < time(9, 42):
+        return GuardDecision(False, "OPEN_BLACKOUT_NYSE_0930", "BLOCK")
+    return GuardDecision(True)
 
 
 @dataclass(slots=True)

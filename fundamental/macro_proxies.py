@@ -10,9 +10,9 @@ def compute_synthetic_dxy(
     eurusd: float,
     usdjpy: float,
     gbpusd: float,
-    usdcad: float,
-    usdsek: float,
-    usdchf: float,
+    usdcad: float = 1.38,
+    usdsek: float = 10.5,
+    usdchf: float = 0.88,
 ) -> float:
     """ICE US Dollar Index formula from Runbook 2.1."""
     return (

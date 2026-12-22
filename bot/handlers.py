@@ -1,27 +1,45 @@
 """aiogram v3 Dispatcher locked to TELEGRAM_ADMIN_ID with real /chart, /mtf, /stats & 2-step safety."""
 from __future__ import annotations
 
+from datetime import datetime, timezone
+import logging
+import re
 import secrets
 import time
 from dataclasses import dataclass
 from typing import Any, Awaitable, Callable, ClassVar
+from urllib.parse import quote
 
 import anyio
 from aiogram import BaseMiddleware, Dispatcher, F, Router
 from aiogram.filters import Command
 from aiogram.types import (
+    BotCommand,
     BufferedInputFile,
     CallbackQuery,
     InlineKeyboardButton,
     InlineKeyboardMarkup,
+    KeyboardButton,
+    MenuButtonWebApp,
     Message,
+    ReplyKeyboardMarkup,
     TelegramObject,
     WebAppInfo,
 )
 
+from api.auth_tma import generate_otp_code, hash_auth_secret
 from bot.chart_snapshot import render_chart_snapshot_png
-from storage import repositories as repo
+from brokers.base import OrderRequest
+from core.execution_fsm import make_client_order_id
+from core.microstructure import check_rollover_blackout
+from core.sessions import classify as classify_session
+from fundamental.macro_scorer import evaluate_news_guard
+from fundamental.models import EconomicEvent
+from storage import auth_sessions_repo, brokers_repo, quant_repo, repositories as repo
 from storage.db import Database
+
+logger = logging.getLogger(__name__)
+_LOGIN_CHALLENGE_RE = re.compile(r"^[0-9a-f]{16,64}$")
 
 
 class AdminOnlyMiddleware(BaseMiddleware):
@@ -42,10 +60,42 @@ class AdminOnlyMiddleware(BaseMiddleware):
         return await handler(event, data)
 
 
+class ApprovedUserMiddleware(BaseMiddleware):
+    """Allows admin and approved Mini App users (or any Telegram user when allow_public_users=True)."""
+
+    def __init__(self, admin_id: int, db: Database | None = None, allow_public: bool = True) -> None:
+        self.admin_id = admin_id
+        self.db = db
+        self.allow_public = allow_public
+
+    async def __call__(
+        self,
+        handler: Callable[[TelegramObject, dict[str, Any]], Awaitable[Any]],
+        event: TelegramObject,
+        data: dict[str, Any],
+    ) -> Any:
+        user = data.get("event_from_user")
+        if user is None:
+            return None
+        uid = int(user.id)
+        if uid == self.admin_id:
+            return await handler(event, data)
+        if self.db is not None:
+            db_u = brokers_repo.get_user(self.db, uid)
+            if db_u is not None and not db_u.get("is_approved"):
+                return None
+            if not self.allow_public and db_u is None:
+                return None
+        elif not self.allow_public:
+            return None
+        return await handler(event, data)
+
+
 @dataclass(slots=True)
 class _PendingAction:
     action: str
     expires_at: float
+    user_id: int | None = None
 
 
 class TwoStepConfirmManager:
@@ -56,26 +106,105 @@ class TwoStepConfirmManager:
         "SHADOW_ONLY",
         "RISK_CHANGE",
         "FLATTEN_ALL",
+        "UNLOCK_PROP_GUARD",
     })
 
     def __init__(self, ttl_sec: float = 30.0) -> None:
         self.ttl_sec = ttl_sec
         self._tokens: dict[str, _PendingAction] = {}
 
-    def create(self, action: str, now: float | None = None) -> str:
+    def create(self, action: str, now: float | None = None, user_id: int | None = None) -> str:
         if action not in self.ALLOWED_ACTIONS:
             raise ValueError(f"Unsupported action: {action}")
         t = now if now is not None else time.monotonic()
         token = secrets.token_hex(6)
-        self._tokens[token] = _PendingAction(action=action, expires_at=t + self.ttl_sec)
+        self._tokens[token] = _PendingAction(action=action, expires_at=t + self.ttl_sec, user_id=user_id)
         return token
 
-    def confirm(self, token: str, now: float | None = None) -> str | None:
+    def confirm(self, token: str, now: float | None = None, user_id: int | None = None) -> str | None:
         t = now if now is not None else time.monotonic()
-        pending = self._tokens.pop(token, None)
-        if pending is None or t > pending.expires_at:
+        pending = self._tokens.get(token)
+        if pending is None:
             return None
+        if t > pending.expires_at:
+            self._tokens.pop(token, None)
+            return None
+        if pending.user_id is not None and user_id != pending.user_id:
+            return None
+        self._tokens.pop(token, None)
         return pending.action
+
+
+BTN_STATUS = "📊 وضعیت"
+BTN_RISK = "🛡 ریسک"
+BTN_CHART = "📈 چارت"
+BTN_BACKTEST = "🧪 بکتست"
+BTN_HELP = "❓ راهنما"
+
+
+def build_main_reply_keyboard(webapp_url: str) -> ReplyKeyboardMarkup:
+    """Persistent in-chat keyboard with one-tap Mini App button so user never needs to send /start."""
+    sep = "&" if "?" in webapp_url else "?"
+    brokers_url = f"{webapp_url}{sep}tab=brokers"
+    return ReplyKeyboardMarkup(
+        keyboard=[
+            [KeyboardButton(text="🚀 ترمینال PIP", web_app=WebAppInfo(url=webapp_url))],
+            [KeyboardButton(text=BTN_STATUS), KeyboardButton(text=BTN_RISK), KeyboardButton(text=BTN_CHART)],
+            [KeyboardButton(text=BTN_BACKTEST), KeyboardButton(text="🔗 بروکر", web_app=WebAppInfo(url=brokers_url)), KeyboardButton(text=BTN_HELP)],
+        ],
+        resize_keyboard=True,
+        is_persistent=True,
+        input_field_placeholder="یک گزینه را لمس کنید یا دستور / را بزنید…",
+    )
+
+
+def get_bot_commands() -> list[BotCommand]:
+    """Registered Telegram `/` command menu."""
+    return [
+        BotCommand(command="start", description="منوی اصلی و دکمه ترمینال"),
+        BotCommand(command="status", description="وضعیت زنده بات، اکانت و بروکر"),
+        BotCommand(command="risk", description="خلاصه ریسک، ضد-هج و Prop-Guard"),
+        BotCommand(command="stats", description="آمار واقعی معاملات بروکر"),
+        BotCommand(command="chart", description="تصویر زنده چارت XAUUSD"),
+        BotCommand(command="mtf", description="ماتریس روند ۷ تایم‌فریم"),
+        BotCommand(command="backtest", description="گزارش واقعی بکتست ۶ ساله (2021→الان)"),
+        BotCommand(command="brokers", description="مدیریت اتصال بروکرها"),
+        BotCommand(command="connect", description="اتصال سریع cTrader / Binance / Bybit"),
+        BotCommand(command="autotrade", description="روشن/خاموش معامله خودکار"),
+        BotCommand(command="scalp", description="روشن/خاموش اسکلپ ۵دقیقه"),
+        BotCommand(command="pause", description="توقف موقت ورود جدید (۲مرحله‌ای)"),
+        BotCommand(command="shadow", description="حالت سایه فقط‌تحلیل (۲مرحله‌ای)"),
+        BotCommand(command="unlock", description="آزادسازی قفل Prop-Guard (۲مرحله‌ای)"),
+        BotCommand(command="flatten", description="بستن اضطراری همه معاملات (۲مرحله‌ای)"),
+        BotCommand(command="help", description="راهنمای کامل بات و امکانات"),
+    ]
+
+
+async def configure_bot_ui(bot: Any, webapp_url: str) -> None:
+    """Register persistent Chat Menu Button (WebApp), `/` commands, and bot descriptions."""
+    if bot is None:
+        return
+    if hasattr(bot, "set_chat_menu_button") and webapp_url:
+        # Keep MenuButtonWebApp text ultra-short and single-direction so Telegram never overflows/clips the pill
+        await bot.set_chat_menu_button(
+            menu_button=MenuButtonWebApp(text="PIP", web_app=WebAppInfo(url=webapp_url))
+        )
+    if hasattr(bot, "set_my_commands"):
+        await bot.set_my_commands(commands=get_bot_commands())
+    if hasattr(bot, "set_my_short_description"):
+        await bot.set_my_short_description(
+            short_description="ترمینال ترید الگوریتمی PIP Core 5.3 · قفل ضد-هج · هیت‌مپ واقعی 2021→الان"
+        )
+    if hasattr(bot, "set_my_description"):
+        await bot.set_my_description(
+            description=(
+                "PIP Core 5.3 — دستیار و ترمینال ترید هوشمند\n"
+                "• قفل سخت ضد-هج و ریسک‌فری واقعی (پوشش اسپرد و کمیسیون)\n"
+                "• بکتست ۶ ساله واقعی (2021→الان) و گیتینگ خودکار سشن‌ها\n"
+                "• هیت‌مپ احتمالی دوطرفه بدون دیتای ساختگی\n"
+                "• مدیریت کامل بروکرها، نمادهای فارکس، نفت و شاخص‌ها"
+            )
+        )
 
 
 def build_dispatcher(
@@ -86,51 +215,329 @@ def build_dispatcher(
     market_data: Any = None,
     db: Database | None = None,
     env_name: str = "DEMO",
+    adapter: Any = None,
+    fsm: Any = None,
+    session_manager: Any = None,
+    allow_public_users: bool = True,
+    vault: Any = None,
+    auth_secret: str = "",
+    app_domain: str = "zafroon.zyphron.ir",
 ) -> Dispatcher:
     dp = Dispatcher()
     mgr = confirm_mgr or TwoStepConfirmManager()
     state = state_ref if state_ref is not None else {"paused": False, "shadow": False}
 
     router = Router()
-    router.message.middleware(AdminOnlyMiddleware(admin_id))
-    router.callback_query.middleware(AdminOnlyMiddleware(admin_id))
+    router.message.middleware(ApprovedUserMiddleware(admin_id, db=db, allow_public=allow_public_users))
+    router.callback_query.middleware(ApprovedUserMiddleware(admin_id, db=db, allow_public=allow_public_users))
+
+    def _ctx_for(uid: int) -> tuple[Any, Any, dict[str, Any], str, Any]:
+        if session_manager is not None:
+            sess = session_manager.get_session(uid)
+            if sess is not None:
+                return sess.adapter, sess.fsm, sess.control_state, sess.env, sess
+            if uid != admin_id:
+                return None, None, session_manager.get_control_state(uid), env_name, None
+        return adapter, fsm, state, env_name, None
+
+    def _save_user_state(uid: int, u_state: dict[str, Any], u_sess: Any) -> None:
+        if session_manager is not None and ((u_sess is not None and u_sess.connection_id is not None) or uid != admin_id):
+            session_manager.set_control_state(uid, u_state)
+        elif db is not None and uid == admin_id:
+            repo.set_state(db, "control_state", u_state)
 
     @router.message(Command("start"))
     async def cmd_start(msg: Message) -> None:
-        kb = InlineKeyboardMarkup(
+        raw_text = (getattr(msg, "text", None) or "").strip()
+        parts = raw_text.split(maxsplit=1)
+        if len(parts) == 2 and parts[1].startswith("login_"):
+            challenge_id = parts[1][len("login_") :].strip().lower()
+            try:
+                if db is None or not auth_secret or not _LOGIN_CHALLENGE_RE.match(challenge_id):
+                    await msg.answer("درخواست ورود نامعتبر یا منقضی است. لطفاً دوباره از داخل اپلیکیشن Zyphron Trader تلاش کنید.")
+                    return
+                uid = int(msg.from_user.id) if msg.from_user else 0
+                if uid <= 0:
+                    await msg.answer("شناسه کاربری تلگرام شناسایی نشد.")
+                    return
+                if not allow_public_users and uid != admin_id:
+                    existing_u = brokers_repo.get_user(db, uid)
+                    if existing_u is None or not existing_u.get("is_approved"):
+                        await msg.answer("حساب شما مجوز ورود به اپلیکیشن را ندارد.")
+                        return
+                # Ensure user profile metadata stays synced with Telegram without disturbing approval flags.
+                uname = str(getattr(msg.from_user, "username", "") or "")
+                fname = str(getattr(msg.from_user, "first_name", "") or "")
+                is_adm = bool(admin_id and uid == admin_id)
+                brokers_repo.upsert_user(
+                    db,
+                    uid,
+                    username=uname,
+                    first_name=fname,
+                    role="admin" if is_adm else "user",
+                    is_approved=True if (is_adm or allow_public_users) else False,
+                )
+                code = generate_otp_code()
+                code_hash = hash_auth_secret(code, auth_secret)
+                ok, reason = auth_sessions_repo.bind_otp_code(db, challenge_id, uid, code_hash)
+                if not ok:
+                    if reason == "EXPIRED":
+                        await msg.answer("⏳ این درخواست ورود منقضی شده است. لطفاً در اپلیکیشن روی «ورود با تلگرام» بزنید و کد جدید بگیرید.")
+                    elif reason == "CONSUMED":
+                        await msg.answer("این لینک ورود قبلاً استفاده شده است. لطفاً درخواست جدید بسازید.")
+                    else:
+                        await msg.answer("درخواست ورود پیدا نشد. لطفاً دوباره از داخل اپلیکیشن Zyphron Trader تلاش کنید.")
+                    return
+                safe_domain = (app_domain or "zafroon.zyphron.ir").strip()
+                auth_link = f"https://{safe_domain}/app-auth?challenge={quote(challenge_id)}&code={quote(code)}"
+                auth_kb = InlineKeyboardMarkup(
+                    inline_keyboard=[
+                        [InlineKeyboardButton(text="📲 بازگشت خودکار به Zyphron Trader", url=auth_link)],
+                    ]
+                )
+                otp_msg = (
+                    "🔐 <b>کد ورود به اپلیکیشن Zyphron Trader</b>\n\n"
+                    f"کد یک‌بارمصرف شما: <code>{code}</code>\n"
+                    "اعتبار کد: ۵ دقیقه\n\n"
+                    "می‌توانید دکمه زیر را لمس کنید یا این کد ۶ رقمی را در اپلیکیشن وارد نمایید.\n"
+                    "⚠️ اگر خودتان درخواست ورود نداده‌اید، این کد را به هیچ‌کس ندهید."
+                )
+                try:
+                    await msg.answer(otp_msg, parse_mode="HTML", reply_markup=auth_kb)
+                except TypeError:
+                    await msg.answer(otp_msg, reply_markup=auth_kb)
+                return
+            except Exception as exc:
+                logger.warning("Android OTP /start handler failed; falling back gracefully: %s", exc)
+                await msg.answer("در تولید کد ورود خطای موقتی رخ داد. لطفاً دوباره تلاش کنید.")
+                return
+
+        sep = "&" if "?" in webapp_url else "?"
+        brokers_url = f"{webapp_url}{sep}tab=brokers"
+        orders_url = f"{webapp_url}{sep}tab=positions"
+        strat_url = f"{webapp_url}{sep}tab=strategies"
+        inline_kb = InlineKeyboardMarkup(
             inline_keyboard=[
-                [InlineKeyboardButton(text="Open PIP 5.3 Terminal", web_app=WebAppInfo(url=webapp_url))]
+                [InlineKeyboardButton(text="🚀 باز کردن ترمینال PIP 5.3", web_app=WebAppInfo(url=webapp_url))],
+                [
+                    InlineKeyboardButton(text="📂 معاملات و تاریخچه", web_app=WebAppInfo(url=orders_url)),
+                    InlineKeyboardButton(text="🧠 هوش و هیت‌مپ", web_app=WebAppInfo(url=strat_url)),
+                ],
+                [InlineKeyboardButton(text="🔗 اتصال / مدیریت بروکر", web_app=WebAppInfo(url=brokers_url))],
             ]
         )
+        welcome = (
+            "👋 به <b>PIP Core 5.3</b> خوش آمدید!\n\n"
+            "ترمینال معاملاتی الگوریتمی شما آماده است:\n"
+            "• 🛡 <b>قفل سخت ضد-هج</b> (حداکثر ۱ جهت فعال در هر نماد)\n"
+            "• 🔒 <b>ریسک‌فری واقعی</b> (پوشش کامل اسپرد و کمیسیون)\n"
+            "• 🎯 <b>هیت‌مپ واقعی 2021→الان</b> (دوطرفه و بدون دیتای ماک)\n"
+            "• 🌍 <b>پشتیبانی از نمادهای بروکر</b> (طلا، جفت‌ارزها، نفت، داوجونز، نزدک…)\n\n"
+            "دکمه <b>«ترمینال PIP»</b> همیشه در کنار کادر تایپ و زیر همین چت فعال است — دیگر نیازی به ارسال /start ندارید."
+        )
+        try:
+            await msg.answer(welcome, parse_mode="HTML", reply_markup=build_main_reply_keyboard(webapp_url))
+            await msg.answer("دسترسی سریع بخش‌های ترمینال:", reply_markup=inline_kb)
+        except TypeError:
+            await msg.answer(welcome, reply_markup=inline_kb)
+
+    @router.message(Command("help"))
+    async def cmd_help(msg: Message) -> None:
+        lines = [
+            "📖 راهنمای دستورات PIP Core 5.3:",
+            "/status — وضعیت زنده اتصال بروکر و حساب",
+            "/risk — خلاصه ریسک، Prop-Guard و سشن فعال",
+            "/stats — آمار واقعی معاملات ثبت‌شده در بروکر",
+            "/chart — تصویر زنده چارت XAUUSD",
+            "/mtf — ماتریس روند ۷ تایم‌فریم",
+            "/backtest — نتایج بکتست ۶ ساله واقعی (2021→الان)",
+            "/brokers — لیست و مدیریت بروکرهای متصل",
+            "/connect — اتصال سریع بروکر جدید",
+            "/autotrade — روشن/خاموش کردن معامله خودکار",
+            "/scalp — روشن/خاموش کردن اسکلپ ۵دقیقه",
+            "/pause · /shadow · /unlock · /flatten — دستورات کنترلی (تایید ۲مرحله‌ای)",
+        ]
+        await msg.answer("\n".join(lines), reply_markup=build_main_reply_keyboard(webapp_url))
+
+    @router.message(F.text == BTN_STATUS)
+    async def kb_status(msg: Message) -> None:
+        await cmd_status(msg)
+
+    @router.message(F.text == BTN_RISK)
+    async def kb_risk(msg: Message) -> None:
+        await cmd_risk(msg)
+
+    @router.message(F.text == BTN_CHART)
+    async def kb_chart(msg: Message) -> None:
+        await cmd_chart(msg)
+
+    @router.message(F.text == BTN_BACKTEST)
+    async def kb_backtest(msg: Message) -> None:
+        await cmd_backtest(msg)
+
+    @router.message(F.text == BTN_HELP)
+    async def kb_help(msg: Message) -> None:
+        await cmd_help(msg)
+
+    @router.message(Command("connect"))
+    async def cmd_connect(msg: Message) -> None:
+        sep = "&" if "?" in webapp_url else "?"
+        brokers_url = f"{webapp_url}{sep}tab=brokers"
+        kb = InlineKeyboardMarkup(
+            inline_keyboard=[
+                [InlineKeyboardButton(text="Connect cTrader / Binance / Bybit", web_app=WebAppInfo(url=brokers_url))]
+            ]
+        )
+        await msg.answer("Open the Brokers page to connect your personal cTrader or crypto exchange account:", reply_markup=kb)
+
+    @router.message(Command("brokers"))
+    async def cmd_brokers(msg: Message) -> None:
+        uid = int(msg.from_user.id) if msg.from_user else admin_id
+        sep = "&" if "?" in webapp_url else "?"
+        brokers_url = f"{webapp_url}{sep}tab=brokers"
+        kb = InlineKeyboardMarkup(
+            inline_keyboard=[
+                [InlineKeyboardButton(text="Manage Brokers", web_app=WebAppInfo(url=brokers_url))]
+            ]
+        )
+        if db is None:
+            await msg.answer("Broker storage not initialized.", reply_markup=kb)
+            return
+        conns = brokers_repo.list_connections_for_user(db, vault, uid)
+        if not conns:
+            await msg.answer("No saved broker profiles yet. Tap below to connect cTrader, Binance, or Bybit.", reply_markup=kb)
+            return
+        lines = [f"Saved Brokers ({len(conns)}):"]
+        for c in conns:
+            badge = " [ACTIVE]" if c.get("is_active") else ""
+            oauth_info = f" · OAuth {c['oauth_days_remaining']}d" if c.get("oauth_days_remaining") is not None else ""
+            lines.append(f"• {c['label']} ({c['broker_type']} {c['env']}){badge} — {c['status']}{oauth_info}")
+        await msg.answer("\n".join(lines), reply_markup=kb)
+
+    @router.message(Command("risk"))
+    async def cmd_risk(msg: Message) -> None:
+        uid = int(msg.from_user.id) if msg.from_user else admin_id
+        u_ad, _u_fsm, _u_state, u_env, u_sess = _ctx_for(uid)
+        eq = float(u_ad.get_equity() or 0.0) if u_ad is not None else 0.0
+        positions = u_ad.get_open_positions() if u_ad is not None else []
+        longs = sum(1 for p in positions if p.direction == 1)
+        shorts = sum(1 for p in positions if p.direction == -1)
+
+        daily_loss_pct = 0.0
+        trailing_dd_pct = 0.0
+        locked_txt = ""
+        now_utc = datetime.now(timezone.utc)
+        day_utc = now_utc.strftime("%Y-%m-%d")
+        pb = getattr(u_sess, "prop_breaker", None) if u_sess is not None else None
+        if pb is not None and eq > 0:
+            st = pb.evaluate(day_utc, eq)
+            daily_loss_pct = st.daily_loss_pct
+            trailing_dd_pct = st.trailing_dd_pct
+            if st.locked:
+                locked_txt = f" | LOCKED ({st.lock_reason})"
+
+        s_info = classify_session(now_utc)
+        ro = check_rollover_blackout(now_utc)
+        now_sec = int(now_utc.timestamp())
+        news_txt = "CLEAR"
+        if db is not None:
+            with db.read() as c:
+                ev_rows = c.execute(
+                    "SELECT * FROM economic_events WHERE available_at_utc <= ? AND release_at_utc BETWEEN ? AND ?",
+                    (now_sec, now_sec - 10_800, now_sec + 3_600),
+                ).fetchall()
+            events = [
+                EconomicEvent(
+                    event_uid=r["event_uid"],
+                    source=r["source"],
+                    name=r["name"],
+                    country=r["country"],
+                    currency=r["currency"],
+                    impact=r["impact"],
+                    tier=int(r["tier"]),
+                    release_at_utc=int(r["release_at_utc"]),
+                    available_at_utc=int(r["available_at_utc"]),
+                    surprise_z=r["surprise_z"],
+                )
+                for r in ev_rows
+            ]
+            ng = evaluate_news_guard("XAUUSD", now_sec, events)
+            if ng.entry_blocked:
+                news_txt = f"BLOCKED ({ng.reason})"
+
+        hm = getattr(db, "_hm_cache", None)
+        hm_txt = ""
+        if db is not None:
+            hm_state = repo.get_state(db, "house_money_state", None)
+            if isinstance(hm_state, dict):
+                floor_v = float(hm_state.get("principal_baseline_usd", 0.0)) + float(hm_state.get("locked_profit_usd", 0.0))
+                net_v = float(hm_state.get("realized_net_usd", 0.0))
+                free_v = max(0.0, net_v - float(hm_state.get("locked_profit_usd", 0.0)))
+                hm_txt = f"\nHouse-Money: Floor ${floor_v:.2f} | Free Cushion ${free_v:.2f} | Brake={'ON' if hm_state.get('brake_active') else 'OFF'}"
+
         await msg.answer(
-            "PIP Core 5.3 ready.\nCommands: /status /stats /mtf /chart /pause /shadow /flatten",
-            reply_markup=kb,
+            f"Risk Summary [{u_env}]\n"
+            f"Equity: ${eq:.2f} | Positions: {len(positions)} (L:{longs} / S:{shorts})\n"
+            f"Prop-Guard: Daily Loss {daily_loss_pct:.2f}% | Trailing DD {trailing_dd_pct:.2f}%{locked_txt}\n"
+            f"Session: {s_info.name} | Rollover: {'BLOCKED' if not ro.allowed else 'OK'} | News: {news_txt}"
+            f"{hm_txt}"
         )
 
     @router.message(Command("status"))
     async def cmd_status(msg: Message) -> None:
+        uid = int(msg.from_user.id) if msg.from_user else admin_id
+        u_ad, u_fsm, u_state, u_env, _u_sess = _ctx_for(uid)
         px = market_data.last_price() if market_data is not None else None
         reg = market_data.regime_name if market_data is not None else "N/A"
+        brk = u_ad.connected if u_ad is not None else False
+        rec = u_ad.reconciled if u_ad is not None else False
+        trd = u_fsm.trading_enabled if u_fsm is not None else False
+        pos_cnt = len(u_ad.get_open_positions()) if u_ad is not None else 0
+        eq = u_ad.get_equity() if u_ad is not None else 0.0
+        feed = getattr(u_ad, "feed_source", "CTRADER" if u_ad is not None else "NOT_CONNECTED")
         await msg.answer(
-            f"PIP Core 5.3 [{env_name}]\n"
-            f"XAUUSD: {px}\n"
-            f"Regime: {reg}\n"
-            f"paused={state.get('paused', False)} | shadow={state.get('shadow', False)}"
+            f"PIP Core 5.3 [{u_env}] · {feed}\n"
+            f"XAUUSD: {px} | Regime: {reg}\n"
+            f"Feed: {'UP' if brk else 'OFF'} | Reconciled: {rec} | Trading: {trd}\n"
+            f"Equity: ${eq:.2f} | Open Positions: {pos_cnt}\n"
+            f"auto_trade={u_state.get('auto_trade', True)} | paused={u_state.get('paused', False)} | shadow={u_state.get('shadow', False)}"
         )
 
     @router.message(Command("stats"))
     async def cmd_stats(msg: Message) -> None:
-        if market_data is None:
-            await msg.answer("Market data not loaded.")
+        uid = int(msg.from_user.id) if msg.from_user else admin_id
+        _u_ad, _u_fsm, _u_state, u_env, u_sess = _ctx_for(uid)
+        if db is None:
+            await msg.answer("دیتابیس در دسترس نیست.")
             return
-        st = market_data.get_stats_payload()
+        if u_sess is not None and u_sess.connection_id is not None:
+            with db.read() as c:
+                rows = c.execute(
+                    "SELECT net_profit, commission FROM user_executions WHERE user_id = ? AND is_closing = 1",
+                    (uid,),
+                ).fetchall()
+        else:
+            with db.read() as c:
+                rows = c.execute(
+                    "SELECT net_profit, commission FROM executions WHERE is_closing = 1"
+                ).fetchall()
+        total = len(rows)
+        if total == 0:
+            await msg.answer(f"📊 آمار واقعی بروکر [{u_env}]\nهنوز معامله بسته‌شده واقعی ثبت نشده است. (برای گزارش بکتست ۶ ساله دستور /backtest را بزنید.)")
+            return
+        wins = sum(1 for r in rows if float(r["net_profit"] or 0.0) > 0)
+        losses = sum(1 for r in rows if float(r["net_profit"] or 0.0) < 0)
+        gw = sum(float(r["net_profit"] or 0.0) for r in rows if float(r["net_profit"] or 0.0) > 0)
+        gl = abs(sum(float(r["net_profit"] or 0.0) for r in rows if float(r["net_profit"] or 0.0) < 0))
+        net_pl = round(sum(float(r["net_profit"] or 0.0) for r in rows), 2)
+        comm = round(sum(float(r["commission"] or 0.0) for r in rows), 2)
+        wr = round((wins / total) * 100.0, 2)
+        pf = round(gw / gl, 2) if gl > 0 else "—"
         await msg.answer(
-            f"S1 Stats (Net P/L | XAUUSD 15m)\n"
-            f"Trades: {st['total_trades']} (W:{st['wins']} / L:{st['losses']})\n"
-            f"WinRate: {st['win_rate_pct']}% | PF: {st['profit_factor']}\n"
-            f"Net P/L: ${st['net_profit']} (Comm: ${st['commission']})\n"
-            f"MaxDD: ${st['max_abs_dd']} ({st['max_pct_dd']}%)\n"
-            f"OB: {st['ob_trades']} | 1-2-3: {st['x123_trades']}"
+            f"📊 آمار واقعی معاملات بروکر [{u_env}]\n"
+            f"تعداد: {total} (برد: {wins} / باخت: {losses})\n"
+            f"نرخ برد: {wr}% | Profit Factor: {pf}\n"
+            f"سود/زیان خالص: ${net_pl:+.2f} (کمیسیون: ${comm:.2f})"
         )
 
     @router.message(Command("mtf"))
@@ -164,11 +571,49 @@ def build_dispatcher(
         )
 
     async def _ask_confirm(msg: Message, action: str, label: str) -> None:
-        tok = mgr.create(action)
+        uid = int(msg.from_user.id) if msg.from_user else admin_id
+        tok = mgr.create(action, user_id=uid)
         kb = InlineKeyboardMarkup(
             inline_keyboard=[[InlineKeyboardButton(text=f"Confirm {label} (30s)", callback_data=f"cfm:{tok}")]]
         )
         await msg.answer(f"2-Step Confirmation required for {action}:", reply_markup=kb)
+
+    @router.message(Command("autotrade"))
+    async def cmd_autotrade(msg: Message) -> None:
+        uid = int(msg.from_user.id) if msg.from_user else admin_id
+        _u_ad, _u_fsm, u_state, _u_env, u_sess = _ctx_for(uid)
+        u_state["auto_trade"] = not bool(u_state.get("auto_trade", False))
+        u_state["auto_trade_explicit"] = True
+        _save_user_state(uid, u_state, u_sess)
+        await msg.answer(f"🤖 Auto-Trade is now {'ON' if u_state['auto_trade'] else 'OFF'}.")
+
+    @router.message(Command("scalp"))
+    async def cmd_scalp(msg: Message) -> None:
+        uid = int(msg.from_user.id) if msg.from_user else admin_id
+        _u_ad, _u_fsm, u_state, _u_env, u_sess = _ctx_for(uid)
+        u_state["scalp_trade"] = not bool(u_state.get("scalp_trade", True))
+        _save_user_state(uid, u_state, u_sess)
+        await msg.answer(f"⚡ M5 Gold Scalp Engine is now {'ON' if u_state['scalp_trade'] else 'OFF'}.")
+
+    @router.message(Command("backtest"))
+    async def cmd_backtest(msg: Message) -> None:
+        if db is None:
+            await msg.answer("Database unavailable.")
+            return
+        rep = repo.get_state(db, "real_spot_backtest_report", None)
+        if not isinstance(rep, dict) or rep.get("status") != "COMPLETED":
+            await msg.answer("No real Spot XAU/USD backtest report saved yet. Trigger from Operations Hub.")
+            return
+        n_s = rep.get("normal_engine") or {}
+        sc_s = rep.get("scalp_engine") or {}
+        c_s = rep.get("combined") or {}
+        await msg.answer(
+            f"📊 Real Spot XAU/USD Backtest ({rep.get('date_from')} -> {rep.get('date_to')})\n"
+            f"Combined: {c_s.get('trades')} trades ({c_s.get('trades_per_day')}/wkday) | WR {c_s.get('win_rate_pct')}% | PF {c_s.get('profit_factor')} | Net {c_s.get('net_r')}R\n"
+            f"Normal (15m+5m): {n_s.get('trades')}t ({n_s.get('trades_per_day')}/d) | WR {n_s.get('win_rate_pct')}% | PF {n_s.get('profit_factor')}\n"
+            f"Scalp (5m EarlyRF): {sc_s.get('trades')}t ({sc_s.get('trades_per_day')}/d) | WR {sc_s.get('win_rate_pct')}% | PF {sc_s.get('profit_factor')}\n"
+            f"House-Money Equity: ${rep.get('start_equity')} -> ${rep.get('end_equity')} (MaxDD {rep.get('max_dd_pct')}%)"
+        )
 
     @router.message(Command("pause"))
     async def cmd_pause(msg: Message) -> None:
@@ -182,22 +627,163 @@ def build_dispatcher(
     async def cmd_flatten(msg: Message) -> None:
         await _ask_confirm(msg, "FLATTEN_ALL", "FLATTEN ALL")
 
+    @router.message(Command("unlock"))
+    async def cmd_unlock(msg: Message) -> None:
+        await _ask_confirm(msg, "UNLOCK_PROP_GUARD", "UNLOCK PROP GUARD")
+
     @router.callback_query(F.data.startswith("cfm:"))
     async def on_confirm(cb: CallbackQuery) -> None:
+        uid = int(cb.from_user.id) if cb.from_user else admin_id
         tok = (cb.data or "").split(":", 1)[1]
-        action = mgr.confirm(tok)
+        action = mgr.confirm(tok, user_id=uid)
         if action is None:
             await cb.answer("Expired or invalid confirmation.", show_alert=True)
             return
+        u_ad, u_fsm, u_state, _u_env, u_sess = _ctx_for(uid)
         if action == "PAUSE_NEW_ENTRIES":
-            state["paused"] = not bool(state.get("paused", False))
+            u_state["paused"] = not bool(u_state.get("paused", False))
         elif action == "SHADOW_ONLY":
-            state["shadow"] = not bool(state.get("shadow", False))
+            u_state["shadow"] = not bool(u_state.get("shadow", False))
+        elif action == "UNLOCK_PROP_GUARD":
+            pb = getattr(u_sess, "prop_breaker", None) if u_sess is not None else None
+            if pb is not None:
+                eq_now = float(u_ad.get_equity() or 0.0) if u_ad is not None else 0.0
+                d_utc = datetime.now(timezone.utc).strftime("%Y-%m-%d")
+                st = pb.unlock(d_utc, eq_now)
+                if u_fsm is not None and (u_ad is None or getattr(u_ad, "reconciled", True)):
+                    u_fsm.mark_reconciled()
+                if db is not None and (u_sess is None or getattr(u_sess, "connection_id", None) is None):
+                    quant_repo.upsert_daily_risk_state(
+                        db,
+                        {
+                            "day_utc": st.day_utc,
+                            "start_equity": st.start_equity,
+                            "peak_equity": st.peak_equity,
+                            "locked": False,
+                            "lock_reason": None,
+                        },
+                    )
+                await cb.answer(f"Prop-Guard unlocked (anchor ${st.start_equity:.2f})", show_alert=True)
+            else:
+                await cb.answer("Prop-Guard not active for this session.", show_alert=True)
+            return
         elif action == "FLATTEN_ALL":
-            state["flatten_requested"] = True
-        if db is not None:
-            repo.set_state(db, "control_state", state)
+            u_state["flatten_requested"] = True
+            if u_fsm is not None:
+                u_fsm.halt_trading()
+            closed_cnt = 0
+            if u_ad is not None:
+                if hasattr(u_ad, "flatten_all"):
+                    closed_cnt = int(u_ad.flatten_all())
+                else:
+                    for pos in u_ad.get_open_positions():
+                        u_ad.close_position(pos.broker_position_id, None)
+                        closed_cnt += 1
+            _save_user_state(uid, u_state, u_sess)
+            await cb.answer(f"Executed: FLATTEN_ALL (closed={closed_cnt})", show_alert=True)
+            return
+        _save_user_state(uid, u_state, u_sess)
         await cb.answer(f"Executed: {action}", show_alert=True)
+
+    @router.callback_query(F.data.startswith("prop_exec:"))
+    async def on_prop_exec(cb: CallbackQuery) -> None:
+        uid = int(cb.from_user.id) if cb.from_user else 0
+        if uid != admin_id:
+            await cb.answer("Admin only.", show_alert=True)
+            return
+        u_ad, u_fsm, _u_state, _u_env, _u_sess = _ctx_for(uid)
+        prop_id = (cb.data or "").split(":", 1)[1]
+        if db is None or u_ad is None:
+            await cb.answer("Broker adapter not connected.", show_alert=True)
+            return
+        if u_fsm is not None and not u_fsm.trading_enabled:
+            await cb.answer("Trading locked until Reconciliation completes.", show_alert=True)
+            return
+        props = quant_repo.list_trade_proposals(db, status=None, limit=100)
+        prop = next((p for p in props if p["proposal_id"] == prop_id), None)
+        if prop is None or prop["status"] != "PENDING":
+            await cb.answer("Proposal not pending or not found.", show_alert=True)
+            return
+        sym = str(prop["symbol"]).upper()
+        prop_dir = int(prop["direction"])
+        # Hard Anti-Hedge & Pyramiding check on Telegram manual proposal execution
+        from core.models import Signal
+        from core.portfolio_risk import OpenExposure, PortfolioRiskManager, compute_real_be_buffer, is_position_risk_free
+
+        open_list = u_ad.get_open_positions() if hasattr(u_ad, "get_open_positions") else []
+        pend_list = u_ad.get_pending_orders() if hasattr(u_ad, "get_pending_orders") else []
+        be_buf_tg = compute_real_be_buffer(sym)
+        exposures = [
+            OpenExposure(
+                op.symbol,
+                "LIVE",
+                op.direction,
+                0.5,
+                is_risk_free=is_position_risk_free(op.direction, op.entry_price, op.stop_loss, be_buf_tg),
+            )
+            for op in open_list
+        ]
+        pending_exps = [
+            OpenExposure(
+                str(po.get("symbol") or sym).upper(),
+                "PENDING",
+                int(po.get("direction") or 1),
+                0.0,
+                order_id=int(po["order_id"]) if po.get("order_id") is not None else None,
+            )
+            for po in pend_list
+        ]
+        prm = PortfolioRiskManager()
+        approval = prm.evaluate(
+            Signal(str(prop["strategy_id"]), sym, prop_dir, "TG_PROP", float(prop["entry_price"]), float(prop["sl_price"]), float(prop["tp1_price"]), prop.get("tp2_price"), int(time.time() * 1000)),
+            0.5,
+            exposures,
+            pending_orders=pending_exps,
+            require_risk_free_for_pyramid=True,
+            allow_cancel_opposite_pending=True,
+        )
+        if not approval.approved:
+            await cb.answer(f"Blocked ({approval.reason}): Anti-Hedge / Risk Guard active.", show_alert=True)
+            return
+        for oid in approval.cancel_pending_ids:
+            if hasattr(u_ad, "cancel_pending_order_rpc"):
+                await u_ad.cancel_pending_order_rpc(int(oid))
+            elif hasattr(u_ad, "cancel_pending_order"):
+                u_ad.cancel_pending_order(int(oid))
+        spec = getattr(u_ad, "symbol_specs", {}).get(sym)
+        lot_size = spec.lot_size if spec else 10_000
+        step_vol = spec.step_volume if spec else 100
+        min_vol = spec.min_volume if spec else 100
+        vol_cents = max(min_vol, int(round(0.01 * lot_size / step_vol)) * step_vol)
+        gid = f"TG{int(time.time())}"
+        tp_target = float(prop.get("tp3_price") or prop.get("tp2_price") or prop["tp1_price"])
+        if hasattr(u_ad, "submit_two_leg_entry"):
+            u_ad.submit_two_leg_entry(
+                gid, str(prop["strategy_id"]), sym, int(prop["direction"]),
+                vol_cents, float(prop["sl_price"]), float(prop["tp1_price"]), tp_target,
+            )
+        else:
+            cid = make_client_order_id(gid, "S1")
+            u_ad.submit_order(
+                OrderRequest(cid, gid, str(prop["strategy_id"]), sym, int(prop["direction"]), vol_cents, float(prop["sl_price"]), tp_target, "SINGLE")
+            )
+        quant_repo.update_proposal_status(db, prop_id, "EXECUTED")
+        await cb.answer(f"Executed 0.01 lot {sym}!", show_alert=True)
+        if cb.message:
+            await cb.message.edit_reply_markup(reply_markup=None)
+
+    @router.callback_query(F.data.startswith("prop_dismiss:"))
+    async def on_prop_dismiss(cb: CallbackQuery) -> None:
+        uid = int(cb.from_user.id) if cb.from_user else 0
+        if uid != admin_id:
+            await cb.answer("Admin only.", show_alert=True)
+            return
+        prop_id = (cb.data or "").split(":", 1)[1]
+        if db is not None:
+            quant_repo.update_proposal_status(db, prop_id, "DISMISSED")
+        await cb.answer("Proposal dismissed.", show_alert=False)
+        if cb.message:
+            await cb.message.edit_reply_markup(reply_markup=None)
 
     dp.include_router(router)
     return dp

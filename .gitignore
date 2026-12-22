@@ -7,5 +7,9 @@ __pycache__/
 *.pyc
 webapp/node_modules/
 webapp/dist/
+android-shell/node_modules/
+android-shell/android/
+*.jks
+*.keystore
 .pytest_cache/
 .ruff_cache/

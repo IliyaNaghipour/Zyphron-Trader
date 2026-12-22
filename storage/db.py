@@ -29,6 +29,13 @@ class Database:
     def init_schema(self) -> None:
         with self._lock:
             self._conn.executescript(_SCHEMA.read_text(encoding="utf-8"))
+            mig_dir = Path(__file__).with_name("migrations")
+            if mig_dir.is_dir():
+                for mig in sorted(mig_dir.glob("*.sql")):
+                    self._conn.executescript(mig.read_text(encoding="utf-8"))
+            cols = {r[1] for r in self._conn.execute("PRAGMA table_info(trade_proposals)").fetchall()}
+            if "tp3_price" not in cols:
+                self._conn.execute("ALTER TABLE trade_proposals ADD COLUMN tp3_price REAL")
 
     @contextmanager
     def write(self) -> Iterator[sqlite3.Connection]:

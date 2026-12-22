@@ -46,3 +46,50 @@ s2_variants:
     range:  {start: "08:00", end: "12:00", tz: "Europe/London"}
     entry:  {start: "08:00", tz: "America/New_York", duration_min: 90}
     setup_source: LDN_BO
+
+portfolio_guard:
+  max_live_strategies: 8
+  min_wfe_for_live: 0.50
+  min_oos_trades_for_live: 40
+  max_mc95_dd_pct: 15.0
+  max_daily_return_corr: 0.35
+  max_portfolio_heat_pct: 3.0
+  max_symbol_heat_pct: 1.5
+  max_usd_net_exposure_pct: 2.0
+
+catalog_v2:
+  PIP_UNIFIED: {name: "PIP Core Unified Master Ensemble", family: "UNIFIED", timeframes: ["15m", "1h"], regimes: ["TRENDING", "RANGING", "HIGH_VOL_BREAKOUT"], mode: "LIVE", weight: 1.0}
+  S1: {name: "PIP 5.3 SMC OB/123", family: "CORE", timeframes: ["15m", "1h"], regimes: ["TRENDING", "HIGH_VOL_BREAKOUT"], mode: "OFF", weight: 0.35}
+  S2: {name: "Asian Range Breakout", family: "CORE", timeframes: ["5m"], regimes: ["TRENDING", "HIGH_VOL_BREAKOUT"], mode: "OFF", weight: 0.25}
+  S3: {name: "Bollinger/Sweep Mean Reversion", family: "CORE", timeframes: ["15m"], regimes: ["RANGING"], mode: "OFF", weight: 0.15}
+  S4: {name: "Trend Pullback Momentum", family: "CORE", timeframes: ["15m", "1h"], regimes: ["TRENDING", "HIGH_VOL_BREAKOUT"], mode: "OFF", weight: 0.25}
+  S5: {name: "BOS + FVG OTE (62-79%)", family: "SMC_ICT", timeframes: ["15m"], regimes: ["TRENDING", "HIGH_VOL_BREAKOUT"], mode: "SHADOW", weight: 0.0}
+  S6: {name: "PDH/PDL Liquidity Sweep", family: "SMC_ICT", timeframes: ["5m", "15m"], regimes: ["TRENDING", "RANGING"], mode: "SHADOW", weight: 0.0}
+  S7: {name: "ICT Silver Bullet (10-11 NY)", family: "SMC_ICT", timeframes: ["5m"], regimes: ["TRENDING", "HIGH_VOL_BREAKOUT"], mode: "SHADOW", weight: 0.0}
+  S8: {name: "Breaker Block Retest", family: "SMC_ICT", timeframes: ["15m"], regimes: ["TRENDING"], mode: "SHADOW", weight: 0.0}
+  S9: {name: "CHoCH + Mitigation Block", family: "SMC_ICT", timeframes: ["15m"], regimes: ["TRENDING", "HIGH_VOL_BREAKOUT"], mode: "SHADOW", weight: 0.0}
+  S10: {name: "London 15m ORB", family: "SESSION_BREAKOUT", timeframes: ["5m"], regimes: ["HIGH_VOL_BREAKOUT", "TRENDING"], mode: "SHADOW", weight: 0.0}
+  S11: {name: "New York 15m ORB", family: "SESSION_BREAKOUT", timeframes: ["5m"], regimes: ["HIGH_VOL_BREAKOUT", "TRENDING"], mode: "SHADOW", weight: 0.0}
+  S12: {name: "PWH/PWL Breakout + Retest", family: "SESSION_BREAKOUT", timeframes: ["15m", "1h"], regimes: ["TRENDING", "HIGH_VOL_BREAKOUT"], mode: "SHADOW", weight: 0.0}
+  S13: {name: "TTM Squeeze Breakout", family: "SESSION_BREAKOUT", timeframes: ["15m"], regimes: ["HIGH_VOL_BREAKOUT"], mode: "SHADOW", weight: 0.0}
+  S14: {name: "Inside Bar NR7 Breakout", family: "SESSION_BREAKOUT", timeframes: ["15m", "1h"], regimes: ["HIGH_VOL_BREAKOUT", "TRENDING"], mode: "SHADOW", weight: 0.0}
+  S15: {name: "Dual EMA + ADX + H4 Slope", family: "TREND_MOMENTUM", timeframes: ["15m"], regimes: ["TRENDING"], mode: "SHADOW", weight: 0.0}
+  S16: {name: "Donchian Turtle (Regime-Gated)", family: "TREND_MOMENTUM", timeframes: ["1h"], regimes: ["TRENDING", "HIGH_VOL_BREAKOUT"], mode: "SHADOW", weight: 0.0}
+  S17: {name: "Supertrend Pullback + HTF", family: "TREND_MOMENTUM", timeframes: ["15m"], regimes: ["TRENDING"], mode: "SHADOW", weight: 0.0}
+  S18: {name: "Daily VWAP Trend Pullback", family: "TREND_MOMENTUM", timeframes: ["5m", "15m"], regimes: ["TRENDING"], mode: "SHADOW", weight: 0.0}
+  S19: {name: "Hidden RSI/MACD Divergence", family: "TREND_MOMENTUM", timeframes: ["15m", "1h"], regimes: ["TRENDING"], mode: "SHADOW", weight: 0.0}
+  S20: {name: "VWAP +-2/3 StdDev Reversion", family: "MEAN_REVERSION", timeframes: ["15m"], regimes: ["RANGING"], mode: "SHADOW", weight: 0.0}
+  S21: {name: "Low-Vol Asian Range Fade", family: "MEAN_REVERSION", timeframes: ["5m", "15m"], regimes: ["RANGING"], mode: "SHADOW", weight: 0.0}
+  S22: {name: "Classic RSI Div on Keltner Edge", family: "MEAN_REVERSION", timeframes: ["15m"], regimes: ["RANGING"], mode: "SHADOW", weight: 0.0}
+  S23: {name: "Range Fakeout (Close-Inside)", family: "MEAN_REVERSION", timeframes: ["15m"], regimes: ["RANGING"], mode: "SHADOW", weight: 0.0}
+  S24: {name: "No-News >2.5 ATR Spike Fade", family: "MEAN_REVERSION", timeframes: ["5m", "15m"], regimes: ["RANGING", "TRENDING"], mode: "SHADOW", weight: 0.0}
+  S25: {name: "ATR Channel Volatility Expansion", family: "VOLATILITY_STRUCTURE", timeframes: ["15m"], regimes: ["HIGH_VOL_BREAKOUT"], mode: "SHADOW", weight: 0.0}
+  S26: {name: "Quasimodo (Over & Under)", family: "VOLATILITY_STRUCTURE", timeframes: ["15m", "1h"], regimes: ["TRENDING", "RANGING"], mode: "SHADOW", weight: 0.0}
+  S27: {name: "Confirmed Pivot Trendline Break", family: "VOLATILITY_STRUCTURE", timeframes: ["15m"], regimes: ["TRENDING", "HIGH_VOL_BREAKOUT"], mode: "SHADOW", weight: 0.0}
+  S28: {name: "Weekly/Daily Pivot + Pinbar", family: "VOLATILITY_STRUCTURE", timeframes: ["15m"], regimes: ["TRENDING", "RANGING"], mode: "SHADOW", weight: 0.0}
+  S29: {name: "CHOP Regime Shift Early Entry", family: "VOLATILITY_STRUCTURE", timeframes: ["15m"], regimes: ["HIGH_VOL_BREAKOUT"], mode: "SHADOW", weight: 0.0}
+  S30: {name: "DXY/XAUUSD SMT Divergence", family: "MACRO_INTERMARKET", timeframes: ["15m"], regimes: ["TRENDING", "RANGING"], mode: "SHADOW", weight: 0.0}
+  S31: {name: "Post-News Pullback (15-45m)", family: "MACRO_INTERMARKET", timeframes: ["5m"], regimes: ["HIGH_VOL_BREAKOUT", "TRENDING"], mode: "SHADOW", weight: 0.0}
+  S32: {name: "Delta DGS2 Yield Shock Gold", family: "MACRO_INTERMARKET", timeframes: ["15m"], regimes: ["TRENDING", "HIGH_VOL_BREAKOUT"], mode: "SHADOW", weight: 0.0}
+  S33: {name: "XAU/XAG Ratio Divergence", family: "MACRO_INTERMARKET", timeframes: ["15m", "1h"], regimes: ["RANGING", "TRENDING"], mode: "SHADOW", weight: 0.0}
+  S34: {name: "MacroBias + H1 BOS Alignment", family: "MACRO_INTERMARKET", timeframes: ["1h"], regimes: ["TRENDING"], mode: "SHADOW", weight: 0.0}

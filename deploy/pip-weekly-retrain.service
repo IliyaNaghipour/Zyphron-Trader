@@ -1,0 +1,13 @@
+[Unit]
+Description=PIP Core 5.3 Weekly Quant Brain Retrain (2022->Now XAUUSD)
+After=network-online.target
+
+[Service]
+Type=oneshot
+User=root
+WorkingDirectory=/root/pip-core-53
+Environment=PYTHONPATH=/root/pip-core-53
+Nice=15
+MemoryHigh=550M
+MemoryMax=750M
+ExecStart=/root/pip-core-53/.venv/bin/python scripts/weekly_retrain.py

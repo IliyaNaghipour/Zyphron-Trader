@@ -1,0 +1,2140 @@
+"""FastAPI v2 routes for Dashboard v2: Watchlist, Drawings, Preferences, Strategies, Quick-Order, Positions."""
+
+import contextlib
+import dataclasses
+from datetime import datetime, timezone
+import time
+from typing import Annotated, Any, Callable, Literal, Optional
+from zoneinfo import ZoneInfo
+
+from fastapi import APIRouter, Depends, HTTPException, Query, Request, Response
+from pydantic import BaseModel, Field
+
+from api.ws_hub import WebSocketHub
+from brokers.base import OrderRequest
+from brokers.ctrader_scaling import calc_protocol_volume_cents
+from config.settings import load_strategies_yaml
+from core.execution_fsm import make_client_order_id
+from core.microstructure import check_rollover_blackout, check_spread_guard
+from core.models import Signal
+from core.portfolio_promoter import WalkForwardReport, evaluate_promotion
+from core.portfolio_risk import OpenExposure, PortfolioRiskManager, compute_real_be_buffer, is_position_risk_free
+from core.risk_calculator import (
+    classify_symbol_category,
+    compute_fx_quote_to_acct,
+    compute_trade_preview,
+    get_symbol_meta,
+    is_crypto_symbol,
+    validate_sl_tp,
+)
+from core.sessions import classify as classify_session, weekend_guard_stage
+from fundamental.macro_scorer import evaluate_news_guard
+from fundamental.models import EconomicEvent
+from storage import brokers_repo, quant_repo, repositories as repo
+from storage.drawings_repo import (
+    DrawingCreate,
+    DrawingPatch,
+    DrawingsRepository,
+    ShadowSignalCreate,
+    UiPreferencesModel,
+)
+
+WATCHLIST_GROUPS: list[dict[str, Any]] = [
+    {
+        "name": "Metals",
+        "items": [
+            {"symbol": "XAUUSD", "description": "Gold vs US Dollar", "digits": 2},
+            {"symbol": "XAGUSD", "description": "Silver vs US Dollar", "digits": 3},
+        ],
+    },
+    {
+        "name": "Forex",
+        "items": [
+            {"symbol": "EURUSD", "description": "Euro / US Dollar", "digits": 5},
+            {"symbol": "GBPUSD", "description": "British Pound / US Dollar", "digits": 5},
+            {"symbol": "USDJPY", "description": "US Dollar / Japanese Yen", "digits": 3},
+        ],
+    },
+]
+
+CRYPTO_WATCHLIST_GROUP: dict[str, Any] = {
+    "name": "Crypto",
+    "items": [
+        {"symbol": "PAXGUSDT", "description": "PAX Gold / USDT", "digits": 2},
+        {"symbol": "BTCUSDT", "description": "Bitcoin / USDT", "digits": 2},
+        {"symbol": "ETHUSDT", "description": "Ethereum / USDT", "digits": 2},
+        {"symbol": "SOLUSDT", "description": "Solana / USDT", "digits": 2},
+    ],
+}
+
+_DEFAULT_CATALOG: dict[str, dict[str, Any]] = {
+    "PIP_UNIFIED": {"name": "PIP Core Unified Master Ensemble", "family": "UNIFIED", "mode": "LIVE", "wfe": 0.0, "oos_trades": 0, "mc95_dd_pct": 0.0, "timeframes": ["15m", "1H"], "regimes": ["TRENDING", "RANGING", "HIGH_VOL_BREAKOUT"]},
+    "S1": {"name": "PIP 5.3 SMC OB/123", "family": "CORE", "mode": "OFF", "wfe": 0.0, "oos_trades": 0, "mc95_dd_pct": 0.0},
+    "S2": {"name": "Asian Range Breakout", "family": "CORE", "mode": "OFF", "wfe": 0.0, "oos_trades": 0, "mc95_dd_pct": 0.0},
+    "S3": {"name": "Bollinger/Sweep Mean Reversion", "family": "CORE", "mode": "OFF", "wfe": 0.0, "oos_trades": 0, "mc95_dd_pct": 0.0},
+    "S4": {"name": "Trend Pullback Momentum", "family": "CORE", "mode": "OFF", "wfe": 0.0, "oos_trades": 0, "mc95_dd_pct": 0.0},
+    "S5": {"name": "BOS + FVG OTE (62-79%)", "family": "SMC_ICT", "mode": "SHADOW", "wfe": 0.0, "oos_trades": 0, "mc95_dd_pct": 0.0},
+}
+
+
+class StrategyModePatch(BaseModel):
+    mode: Literal["OFF", "SHADOW", "LIVE"]
+    force_override: bool = False
+    reason: str = ""
+
+
+class QuickOrderRequest(BaseModel):
+    symbol: str = Field(min_length=3, max_length=20)
+    direction: Literal["BUY", "SELL"]
+    sizing_mode: Literal["RISK_PCT", "LOTS"] = "RISK_PCT"
+    risk_pct: float = Field(default=0.25, gt=0.0, le=5.0)
+    lots: Optional[float] = Field(default=None, gt=0.0, le=100.0)
+    sl_price: float = Field(gt=0.0)
+    tp1_price: Optional[float] = Field(default=None, gt=0.0)
+    tp2_price: Optional[float] = Field(default=None, gt=0.0)
+    confirm_token: str = Field(default="", min_length=1)
+
+
+class FlattenRequest(BaseModel):
+    confirm_token: str = Field(min_length=1)
+
+
+class ProposalExecuteRequest(BaseModel):
+    lots: float = Field(default=0.01, gt=0.0, le=100.0)
+
+
+class PositionSltpPatch(BaseModel):
+    stop_loss: Optional[float] = Field(default=None, gt=0.0)
+    take_profit: Optional[float] = Field(default=None, gt=0.0)
+    clear_sl: bool = False
+    clear_tp: bool = False
+
+
+class PendingOrderRequest(BaseModel):
+    symbol: str = Field(min_length=3, max_length=20)
+    direction: Literal["BUY", "SELL"]
+    order_type: Literal["LIMIT", "STOP"]
+    lots: float = Field(default=0.01, gt=0.0, le=100.0)
+    target_price: float = Field(gt=0.0)
+    sl_price: Optional[float] = Field(default=None, gt=0.0)
+    tp_price: Optional[float] = Field(default=None, gt=0.0)
+
+
+class TradePreviewRequest(BaseModel):
+    symbol: str = Field(min_length=3, max_length=20)
+    direction: Literal["BUY", "SELL"]
+    sizing_mode: Literal["RISK_PCT", "LOTS"] = "RISK_PCT"
+    risk_pct: float = Field(default=0.5, gt=0.0, le=5.0)
+    lots: Optional[float] = Field(default=None, gt=0.0, le=100.0)
+    entry_price: Optional[float] = Field(default=None, gt=0.0)
+    sl_price: float = Field(gt=0.0)
+    tp_price: Optional[float] = Field(default=None, gt=0.0)
+
+
+def _count_closed_trades(db: Any, uid: int, sess: Any) -> int:
+    if sess is not None and sess.connection_id is not None:
+        execs = brokers_repo.list_user_executions(db, uid, limit=10_000)
+        return sum(1 for r in execs if int(r.get("is_closing", 0)) == 1)
+    with db.read() as c:
+        return int(c.execute("SELECT COUNT(*) FROM executions WHERE is_closing = 1").fetchone()[0])
+
+
+async def _broadcast_user_positions(request: Request, uid: int, adapter: Any, is_admin: bool) -> None:
+    broadcast_user = getattr(request.app.state, "broadcast_positions_for_user", None)
+    if callable(broadcast_user):
+        await broadcast_user(uid, adapter)
+    elif is_admin:
+        broadcast_pos = getattr(request.app.state, "broadcast_positions", None)
+        if callable(broadcast_pos):
+            await broadcast_pos()
+
+
+def _load_strategy_catalog(request: Request) -> list[dict[str, Any]]:
+    """Combine StrategyRegistry (if loaded), strategies.yaml, and persisted runtime_state overrides."""
+    items_by_id: dict[str, dict[str, Any]] = {
+        sid: {"id": sid, **meta, "max_corr_live": 0.0, "drift_status": "OK", "evaluated": False}
+        for sid, meta in _DEFAULT_CATALOG.items()
+    }
+
+    with contextlib.suppress(Exception):
+        y = load_strategies_yaml("config/strategies.yaml")
+        for sid, meta in (y.get("catalog_v2") or {}).items():
+            cur = items_by_id.get(sid, {"id": sid, "wfe": 0.0, "oos_trades": 0, "mc95_dd_pct": 0.0, "max_corr_live": 0.0, "drift_status": "OK"})
+            cur.update({
+                "id": sid,
+                "name": meta.get("name", cur.get("name", sid)),
+                "family": meta.get("family", cur.get("family", "CORE")),
+                "mode": meta.get("mode", cur.get("mode", "SHADOW")),
+                "timeframes": meta.get("timeframes", []),
+                "regimes": meta.get("regimes", []),
+            })
+            items_by_id[sid] = cur
+
+    # Override from StrategyRegistry if WO-02 is present
+    with contextlib.suppress(ImportError):
+        import core.strategies.catalog  # noqa: F401
+        from core.strategies.registry import StrategyRegistry
+
+        for meta in StrategyRegistry.all_meta():
+            cur = items_by_id.get(meta.strategy_id, {"id": meta.strategy_id, "wfe": 0.0, "oos_trades": 0, "mc95_dd_pct": 0.0, "max_corr_live": 0.0, "drift_status": "OK"})
+            cur.update({
+                "id": meta.strategy_id,
+                "name": meta.name,
+                "family": meta.family,
+                "mode": cur.get("mode", meta.default_mode),
+                "timeframes": list(meta.timeframes),
+                "regimes": list(meta.allowed_regimes),
+            })
+            items_by_id[meta.strategy_id] = cur
+
+    # Persisted mode & WF metrics overrides in SQLite runtime_state
+    db = request.app.state.db
+    mode_overrides = repo.get_state(db, "strategy_modes", {})
+    wf_metrics = repo.get_state(db, "strategy_wf_metrics", {})
+    if isinstance(mode_overrides, dict):
+        for sid, m in mode_overrides.items():
+            if sid in items_by_id and m in ("OFF", "SHADOW", "LIVE"):
+                items_by_id[sid]["mode"] = m
+    if isinstance(wf_metrics, dict):
+        for sid, wm in wf_metrics.items():
+            if sid in items_by_id and isinstance(wm, dict):
+                items_by_id[sid].update(wm)
+                items_by_id[sid]["evaluated"] = True
+
+    # Include Autonomous Synthesized Strategies from SQLite
+    with contextlib.suppress(Exception):
+        for syn in quant_repo.list_synthesized_strategies(db):
+            sid = str(syn["strategy_id"])
+            genome = syn.get("genome") or {}
+            items_by_id[sid] = {
+                "id": sid,
+                "name": str(syn["name"]),
+                "family": "SYNTHESIZED",
+                "mode": str(syn.get("mode", "SHADOW")),
+                "wfe": float(syn.get("wfe", 0.0)),
+                "oos_trades": int(syn.get("oos_trades", 0)),
+                "mc95_dd_pct": float(syn.get("mc95_dd_pct", 0.0)),
+                "oos_net_profit": float(syn.get("oos_return_pct", 0.0)),
+                "profit_factor": float(syn.get("profit_factor", 0.0)),
+                "survival_rate_pct": float(syn.get("survival_rate_pct", 0.0)),
+                "max_corr_live": 0.0,
+                "drift_status": "OK",
+                "evaluated": True,
+                "synthesized": True,
+                "rules": genome.get("rules", []),
+                "timeframes": [str(syn.get("timeframe", "15m"))],
+                "regimes": list(genome.get("allowed_regimes", [])),
+            }
+
+    # Compute eligible_for_live
+    out: list[dict[str, Any]] = []
+    def _sort_key(s: str) -> tuple[int, int, str]:
+        if s == "PIP_UNIFIED":
+            return (-1, 0, s)
+        if s.startswith("S") and s[1:].isdigit():
+            return (0, int(s[1:]), s)
+        return (1, 999, s)
+
+    for sid in sorted(items_by_id.keys(), key=_sort_key):
+        it = items_by_id[sid]
+        if sid == "PIP_UNIFIED":
+            it["eligible_for_live"] = True
+            it["evaluated"] = True
+            out.append(it)
+            continue
+        wf = WalkForwardReport(
+            wfe=float(it.get("wfe", 0.0)),
+            oos_net_profit=float(it.get("oos_net_profit", 100.0 if it.get("wfe", 0.0) >= 0.5 else 0.0)),
+            mc_95_max_dd_pct=float(it.get("mc95_dd_pct", 0.0)),
+            oos_trades=int(it.get("oos_trades", 0)),
+        )
+        dec = evaluate_promotion(
+            sid,
+            wf,
+            live_returns_matrix={},
+            active_live_count=0,
+            max_live_allowed=8,
+        )
+        it["eligible_for_live"] = dec.approved and float(it.get("max_corr_live", 0.0)) < 0.35
+        out.append(it)
+    return out
+
+
+def _resolve_ctx(request: Request, user: dict[str, Any]) -> tuple[Any, Any, Any, dict[str, Any], Any]:
+    resolver = getattr(request.app.state, "resolve_user_context", None)
+    if callable(resolver):
+        return resolver(user)
+    return (
+        getattr(request.app.state, "adapter", None),
+        getattr(request.app.state, "fsm", None),
+        getattr(request.app.state, "prop_breaker", None),
+        getattr(request.app.state, "control_state", {}),
+        None,
+    )
+
+
+def create_v2_router(require_jwt: Callable[..., dict]) -> APIRouter:
+    router = APIRouter(prefix="/api/v2")
+
+    @router.get("/watchlist")
+    async def get_watchlist(
+        request: Request,
+        user: Annotated[dict, Depends(require_jwt)],
+        include_crypto: bool = Query(default=False),
+    ) -> dict[str, Any]:
+        mds = request.app.state.market_data
+        db = request.app.state.db
+        _ad, _fsm, _pb, _ctrl, sess = _resolve_ctx(request, user)
+        active_groups = [
+            {"name": g["name"], "items": [dict(it, is_custom=False) for it in g["items"]]}
+            for g in WATCHLIST_GROUPS
+        ]
+        if include_crypto or (sess is not None and sess.broker_type in ("BINANCE", "BYBIT")):
+            active_groups.append(
+                {"name": CRYPTO_WATCHLIST_GROUP["name"], "items": [dict(it, is_custom=False) for it in CRYPTO_WATCHLIST_GROUP["items"]]}
+            )
+
+        base_syms = {it["symbol"].upper() for g in active_groups for it in g["items"]}
+        saved_custom = repo.get_state(db, "custom_watchlist_symbols", [])
+        avail = getattr(_ad, "available_symbols", {}) or {}
+        if isinstance(saved_custom, list) and saved_custom:
+            by_cat: dict[str, list[dict[str, Any]]] = {}
+            for raw_s in saved_custom:
+                sym_c = str(raw_s).strip().upper()
+                if not sym_c or sym_c in base_syms:
+                    continue
+                base_syms.add(sym_c)
+                meta_c = get_symbol_meta(sym_c)
+                spec_c = getattr(_ad, "symbol_specs", {}).get(sym_c)
+                digits_c = int(getattr(spec_c, "digits", meta_c.digits)) if spec_c else meta_c.digits
+                desc_c = str((avail.get(sym_c) or {}).get("description") or sym_c)
+                cat_c = classify_symbol_category(sym_c)
+                by_cat.setdefault(cat_c, []).append(
+                    {"symbol": sym_c, "description": desc_c, "digits": digits_c, "is_custom": True}
+                )
+            for cat_name, cat_items in by_cat.items():
+                existing_grp = next((g for g in active_groups if g["name"].lower() == cat_name.lower()), None)
+                if existing_grp is not None:
+                    existing_grp["items"].extend(cat_items)
+                else:
+                    active_groups.append({"name": cat_name, "items": cat_items})
+
+        groups_out: list[dict[str, Any]] = []
+        for grp in active_groups:
+            items: list[dict[str, Any]] = []
+            for spec in grp["items"]:
+                sym = spec["symbol"]
+                digits = int(spec.get("digits", 2))
+                quote = mds.live_quotes.get(sym)
+                has_live_quote = quote is not None
+                bid: float | None = None
+                ask: float | None = None
+                spread: float | None = None
+                last_close: float | None = None
+                if quote is not None:
+                    bid, ask, _ts = quote
+                    spread = round(max(0.0, ask - bid), digits)
+                else:
+                    px_hist = mds.last_price_for(sym)
+                    if px_hist is not None:
+                        last_close = round(float(px_hist), digits)
+
+                ref_px = bid if bid is not None else last_close
+                change_pct: float | None = None
+                bars_15m = mds.bars_by_symbol_tf.get(sym, {}).get("15m", [])
+                if ref_px is not None and len(bars_15m) >= 2:
+                    ref_bar = bars_15m[-96] if len(bars_15m) >= 96 else bars_15m[0]
+                    if ref_bar.close > 0:
+                        change_pct = round(((ref_px - ref_bar.close) / ref_bar.close) * 100.0, 2)
+
+                items.append({
+                    "symbol": sym,
+                    "description": spec["description"],
+                    "digits": digits,
+                    "bid": bid,
+                    "ask": ask,
+                    "spread": spread,
+                    "last_close": last_close,
+                    "has_live_quote": has_live_quote,
+                    "change_pct_24h": change_pct,
+                    "is_custom": bool(spec.get("is_custom", False)),
+                    "regime": mds.regime_by_symbol.get(sym, mds.regime_name if sym == mds.symbol else "UNKNOWN"),
+                })
+            groups_out.append({"name": grp["name"], "items": items})
+        return {"groups": groups_out}
+
+    @router.get("/symbols/search")
+    async def search_broker_symbols(
+        request: Request,
+        user: Annotated[dict, Depends(require_jwt)],
+        q: str = Query(default=""),
+        limit: int = Query(default=40, ge=1, le=100),
+    ) -> dict[str, Any]:
+        db = request.app.state.db
+        ad, _fsm, _pb, _ctrl, _sess = _resolve_ctx(request, user)
+        avail: dict[str, dict[str, Any]] = getattr(ad, "available_symbols", {}) or {}
+        saved_custom = {str(s).upper() for s in (repo.get_state(db, "custom_watchlist_symbols", []) or [])}
+        base_syms = {it["symbol"].upper() for g in WATCHLIST_GROUPS for it in g["items"]}
+        q_u = q.strip().upper()
+        _ALIASES: dict[str, list[str]] = {
+            "OIL": ["USCRUDE", "UKBRENT", "CRUDE", "BRENT", "WTI", "XTI", "XBR", "USOIL", "UKOIL"],
+            "USOIL": ["USCRUDE", "WTI", "XTI"],
+            "UKOIL": ["UKBRENT", "BRENT", "XBR"],
+            "US30": ["YM", "DJIA", "DOW", "DJ30", "WS30"],
+            "DOW": ["YM", "DJIA", "US30", "DJ30"],
+            "NAS100": ["NQ", "NASDAQ", "USTEC", "NDX"],
+            "NASDAQ": ["NQ", "NAS100", "USTEC", "NDX"],
+            "SPX500": ["SPX", "S&P500", "US500", "SP500"],
+            "US500": ["SPX", "S&P500", "SPX500"],
+            "GER40": ["FDAX", "DAX40", "GER40", "DE40"],
+            "DAX": ["FDAX", "DAX40", "GER40"],
+            "GAS": ["XNGUSD", "NGAS", "NATURAL GAS"],
+        }
+        exact_alias_syms = set(_ALIASES.get(q_u, []))
+        alias_terms: list[str] = [q_u] if q_u else []
+        if q_u in _ALIASES:
+            alias_terms.extend(_ALIASES[q_u])
+        scored: list[tuple[int, dict[str, Any]]] = []
+        for sym_u, info in sorted(avail.items()):
+            desc = str(info.get("description") or sym_u)
+            desc_u = desc.upper()
+            if not info.get("enabled", True):
+                continue
+            rank = 9
+            if not q_u:
+                rank = 3
+            elif sym_u == q_u:
+                rank = 0
+            elif sym_u in exact_alias_syms:
+                rank = 1
+            elif sym_u.startswith(q_u) and not sym_u.startswith("#"):
+                rank = 2
+            elif q_u in sym_u and not sym_u.startswith("#"):
+                rank = 3
+            elif q_u not in _ALIASES and q_u in desc_u and not sym_u.startswith("#"):
+                rank = 4
+            elif any(t == sym_u or (len(t) >= 4 and t in desc_u and not sym_u.startswith("#")) for t in alias_terms):
+                rank = 5
+            else:
+                continue
+            scored.append((rank, {
+                "symbol": sym_u,
+                "description": desc,
+                "category": classify_symbol_category(sym_u, desc),
+                "added": sym_u in saved_custom or sym_u in base_syms,
+                "is_base": sym_u in base_syms,
+            }))
+        scored.sort(key=lambda pair: (pair[0], pair[1]["symbol"]))
+        matches = [item for _r, item in scored[:limit]]
+        return {"broker_connected": ad is not None and bool(avail), "catalog_size": len(avail), "symbols": matches}
+
+    class _WatchlistSymbolReq(BaseModel):
+        symbol: str
+
+    @router.post("/watchlist/symbols")
+    async def add_watchlist_symbol(
+        request: Request,
+        body: _WatchlistSymbolReq,
+        user: Annotated[dict, Depends(require_jwt)],
+    ) -> dict[str, Any]:
+        db = request.app.state.db
+        ad, _fsm, _pb, _ctrl, _sess = _resolve_ctx(request, user)
+        sym_u = body.symbol.strip().upper()
+        if not sym_u or len(sym_u) > 20:
+            raise HTTPException(status_code=400, detail="Invalid symbol name")
+        saved = list(repo.get_state(db, "custom_watchlist_symbols", []) or [])
+        saved_u = [str(s).upper() for s in saved]
+        sub_res: dict[str, Any] = {"ok": True, "deferred": True}
+        if ad is not None and hasattr(ad, "subscribe_symbol_live"):
+            avail = getattr(ad, "available_symbols", {}) or {}
+            if avail and sym_u not in avail:
+                raise HTTPException(status_code=404, detail=f"Symbol {sym_u} not found on connected broker")
+            sub_res = await ad.subscribe_symbol_live(sym_u)
+            if not sub_res.get("ok"):
+                raise HTTPException(status_code=502, detail=f"Broker subscription failed for {sym_u}: {sub_res.get('error', 'unknown')}")
+        if sym_u not in saved_u:
+            saved_u.append(sym_u)
+            repo.set_state(db, "custom_watchlist_symbols", saved_u)
+        return {"ok": True, "symbol": sym_u, "category": classify_symbol_category(sym_u), "subscription": sub_res, "custom_symbols": saved_u}
+
+    @router.delete("/watchlist/symbols/{symbol}")
+    async def remove_watchlist_symbol(
+        request: Request,
+        symbol: str,
+        user: Annotated[dict, Depends(require_jwt)],
+    ) -> dict[str, Any]:
+        _ = user
+        db = request.app.state.db
+        sym_u = symbol.strip().upper()
+        saved = [str(s).upper() for s in (repo.get_state(db, "custom_watchlist_symbols", []) or [])]
+        next_saved = [s for s in saved if s != sym_u]
+        repo.set_state(db, "custom_watchlist_symbols", next_saved)
+        return {"ok": True, "removed": sym_u, "custom_symbols": next_saved}
+
+    @router.get("/drawings")
+    async def list_drawings(
+        request: Request,
+        _user: Annotated[dict, Depends(require_jwt)],
+        symbol: Optional[str] = Query(default=None),
+        include_hidden: bool = Query(default=True),
+    ) -> dict[str, Any]:
+        drepo: DrawingsRepository = request.app.state.drawings_repo
+        items = drepo.list_by_symbol(symbol=symbol, include_hidden=include_hidden)
+        return {"drawings": [it.model_dump() for it in items]}
+
+    @router.post("/drawings", status_code=201)
+    async def create_or_upsert_drawing(request: Request, body: DrawingCreate, _user: Annotated[dict, Depends(require_jwt)]) -> dict[str, Any]:
+        drepo: DrawingsRepository = request.app.state.drawings_repo
+        hub: WebSocketHub = request.app.state.ws_hub
+        rec = drepo.upsert(body)
+        payload = rec.model_dump()
+        await hub.broadcast_drawing_upsert(payload)
+        return {"drawing": payload}
+
+    @router.patch("/drawings/{drawing_id}")
+    async def patch_drawing(request: Request, drawing_id: str, body: DrawingPatch, _user: Annotated[dict, Depends(require_jwt)]) -> dict[str, Any]:
+        drepo: DrawingsRepository = request.app.state.drawings_repo
+        hub: WebSocketHub = request.app.state.ws_hub
+        try:
+            rec = drepo.patch(drawing_id, body)
+        except ValueError as exc:
+            raise HTTPException(status_code=422, detail=str(exc)) from exc
+        if rec is None:
+            raise HTTPException(status_code=404, detail="Drawing not found")
+        payload = rec.model_dump()
+        await hub.broadcast_drawing_upsert(payload)
+        return {"drawing": payload}
+
+    @router.delete("/drawings/{drawing_id}")
+    async def delete_drawing(request: Request, drawing_id: str, _user: Annotated[dict, Depends(require_jwt)]) -> dict[str, Any]:
+        drepo: DrawingsRepository = request.app.state.drawings_repo
+        hub: WebSocketHub = request.app.state.ws_hub
+        existing = drepo.get_by_id(drawing_id)
+        if existing is None:
+            raise HTTPException(status_code=404, detail="Drawing not found")
+        drepo.delete(drawing_id)
+        await hub.broadcast_drawing_delete(drawing_id, existing.symbol)
+        return {"deleted": True, "id": drawing_id}
+
+    @router.delete("/drawings")
+    async def delete_drawings_by_symbol(request: Request, _user: Annotated[dict, Depends(require_jwt)], symbol: str = Query(min_length=3)) -> dict[str, Any]:
+        drepo: DrawingsRepository = request.app.state.drawings_repo
+        count = drepo.delete_by_symbol(symbol)
+        return {"deleted_count": count, "symbol": symbol.upper()}
+
+    @router.get("/preferences")
+    async def get_preferences(request: Request, user: Annotated[dict, Depends(require_jwt)]) -> dict[str, Any]:
+        drepo: DrawingsRepository = request.app.state.drawings_repo
+        pref_uid = "admin" if user.get("role") == "admin" else str(user["user_id"])
+        return drepo.get_preferences(pref_uid).model_dump()
+
+    @router.put("/preferences")
+    async def put_preferences(request: Request, body: UiPreferencesModel, user: Annotated[dict, Depends(require_jwt)]) -> dict[str, Any]:
+        drepo: DrawingsRepository = request.app.state.drawings_repo
+        pref_uid = "admin" if user.get("role") == "admin" else str(user["user_id"])
+        body_scoped = body.model_copy(update={"user_id": pref_uid})
+        saved = drepo.save_preferences(body_scoped)
+        return saved.model_dump()
+
+    @router.get("/strategies")
+    async def list_strategies(request: Request, _user: Annotated[dict, Depends(require_jwt)]) -> dict[str, Any]:
+        items = _load_strategy_catalog(request)
+        active_live = sum(1 for it in items if it.get("mode") == "LIVE")
+        return {"active_live_count": active_live, "max_live_allowed": 8, "strategies": items}
+
+    @router.patch("/strategies/{strategy_id}")
+    async def update_strategy_mode(request: Request, strategy_id: str, body: StrategyModePatch, user: Annotated[dict, Depends(require_jwt)]) -> dict[str, Any]:
+        if user.get("role") != "admin":
+            raise HTTPException(status_code=403, detail="Admin privileges required")
+        db = request.app.state.db
+        hub: WebSocketHub = request.app.state.ws_hub
+        items = _load_strategy_catalog(request)
+        target = next((it for it in items if it["id"] == strategy_id), None)
+        if target is None:
+            raise HTTPException(status_code=404, detail=f"Strategy {strategy_id} not found")
+
+        active_live = sum(1 for it in items if it.get("mode") == "LIVE" and it["id"] != strategy_id)
+        if body.mode == "LIVE" and not body.force_override:
+            wf = WalkForwardReport(
+                wfe=float(target.get("wfe", 0.0)),
+                oos_net_profit=float(target.get("oos_net_profit", 100.0 if target.get("wfe", 0.0) >= 0.5 else 0.0)),
+                mc_95_max_dd_pct=float(target.get("mc95_dd_pct", 0.0)),
+                oos_trades=int(target.get("oos_trades", 0)),
+            )
+            decision = evaluate_promotion(
+                strategy_id,
+                wf,
+                live_returns_matrix={},
+                active_live_count=active_live,
+                max_live_allowed=8,
+            )
+            if not decision.approved:
+                raise HTTPException(
+                    status_code=409,
+                    detail={"message": "Blocked by Portfolio Promotion Guard", "reasons": decision.reasons},
+                )
+            if float(target.get("max_corr_live", 0.0)) >= 0.35:
+                raise HTTPException(
+                    status_code=409,
+                    detail={"message": "Blocked by Portfolio Promotion Guard", "reasons": ["Correlation >= 0.35"]},
+                )
+
+        if strategy_id.startswith("SYN_"):
+            quant_repo.update_synthesized_mode(db, strategy_id, body.mode)
+
+        overrides = repo.get_state(db, "strategy_modes", {})
+        if not isinstance(overrides, dict):
+            overrides = {}
+        overrides[strategy_id] = body.mode
+        repo.set_state(db, "strategy_modes", overrides)
+
+        if body.force_override:
+            audit = repo.get_state(db, "promotion_override_audit", [])
+            if not isinstance(audit, list):
+                audit = []
+            audit.append({"strategy_id": strategy_id, "mode": body.mode, "reason": body.reason, "ts_utc": datetime.now(timezone.utc).isoformat()})
+            repo.set_state(db, "promotion_override_audit", audit[-100:])
+
+        await hub.broadcast_strategy_mode_changed(strategy_id, body.mode)
+        return {"id": strategy_id, "mode": body.mode, "force_override": body.force_override}
+
+    @router.get("/unified/status")
+    async def get_unified_status(request: Request, user: Annotated[dict, Depends(require_jwt)], symbol: str = Query(default="XAUUSD")) -> dict[str, Any]:
+        adapter, _fsm, _pb, ctrl, _sess = _resolve_ctx(request, user)
+        db = request.app.state.db
+        mode_map = repo.get_state(db, "strategy_modes", {})
+        uni_mode = mode_map.get("PIP_UNIFIED", "LIVE") if isinstance(mode_map, dict) else "LIVE"
+        open_cnt = len(adapter.get_open_positions()) if adapter is not None else 0
+        by_sym = getattr(request.app.state, "unified_eval_by_symbol", {})
+        sym_u = symbol.upper()
+        cur_eval = by_sym.get(sym_u) or getattr(request.app.state, "unified_eval", None)
+        ol = getattr(request.app.state, "online_learner", None)
+        mod_stats = ol.get_module_stats() if ol is not None and hasattr(ol, "get_module_stats") else []
+        cal_rep = repo.get_state(db, "unified_calibration_report", None)
+        symbols_summary = {
+            k: {
+                "direction": v.get("direction", 0),
+                "confluence_score": v.get("confluence_score", 0.0),
+                "regime": v.get("regime"),
+                "filter_reason": v.get("filter_reason"),
+            }
+            for k, v in by_sym.items()
+            if isinstance(v, dict)
+        }
+        cfg = request.app.state.settings
+        hm = getattr(request.app.state, "house_money", None)
+        adapter_s, _fsm_s, _pb_s, _ctrl_s, _sess_s = _resolve_ctx(request, user)
+        eq_s = float(adapter_s.get_equity() or 0.0) if adapter_s is not None else 0.0
+        mds_u = request.app.state.market_data
+        sym_map_u = mds_u.bars_by_symbol_tf.get(sym_u, {})
+        base_u = sym_map_u.get("15m", [])
+        mtf_snap = None
+        if base_u:
+            from core.mtf_context import compute_mtf_snapshot
+
+            mtf_snap = compute_mtf_snapshot(
+                base_u,
+                h1_bars=sym_map_u.get("1H"),
+                h4_bars=sym_map_u.get("4H"),
+                d1_bars=sym_map_u.get("1D"),
+            ).to_dict()
+        return {
+            "strategy_id": "PIP_UNIFIED",
+            "symbol": sym_u,
+            "mode": uni_mode,
+            "auto_trade": bool(ctrl.get("auto_trade", False)),
+            "anti_hedge_locked": True,
+            "mtf_mode": "STRICT",
+            "mtf_snapshot": mtf_snap,
+            "empirical_gating": repo.get_state(db, "empirical_gating_profile", None),
+            "scalp_trade": bool(ctrl.get("scalp_trade", getattr(cfg, "SCALP_TRADE_ENABLED", True))),
+            "auto_be": bool(ctrl.get("auto_be", True)),
+            "paused": bool(ctrl.get("paused", False)),
+            "shadow": bool(ctrl.get("shadow", False)),
+            "fixed_lot": float(getattr(cfg, "AUTO_TRADE_LOT_SIZE", 0.01)),
+            "max_concurrent_positions": int(getattr(cfg, "AUTO_TRADE_MAX_POSITIONS", 2)),
+            "open_positions_count": open_cnt,
+            "last_auto_trade_skip_reason": getattr(request.app.state, "last_auto_trade_skip_reason", None),
+            "last_scalp_skip_reason": getattr(request.app.state, "last_scalp_skip_reason", None),
+            "evaluation": cur_eval,
+            "scalp_evaluation": getattr(request.app.state, "scalp_eval", None),
+            "house_money": hm.status_dict(eq_s) if hm is not None else None,
+            "symbols_summary": symbols_summary,
+            "module_stats": mod_stats,
+            "calibration": cal_rep,
+        }
+
+    @router.get("/house-money")
+    async def get_house_money(request: Request, user: Annotated[dict, Depends(require_jwt)]) -> dict[str, Any]:
+        adapter, _fsm, _pb, _ctrl, sess = _resolve_ctx(request, user)
+        hm = getattr(sess, "house_money", None) if (sess is not None and getattr(sess, "house_money", None) is not None) else getattr(request.app.state, "house_money", None)
+        eq = float(adapter.get_equity() or 0.0) if adapter is not None else 0.0
+        if hm is None:
+            return {"enabled": False, "lots": 0.01, "mode": "DISABLED"}
+        if eq > 0 and hm.principal_baseline_usd <= 0:
+            hm.ensure_baseline(eq)
+        st = hm.status_dict(eq)
+        if adapter is not None and hasattr(adapter, "get_margin_status"):
+            st["margin"] = adapter.get_margin_status()
+        st["enabled"] = bool(getattr(request.app.state.settings, "HOUSE_MONEY_ENABLED", True))
+        return st
+
+    @router.get("/backtest/real-report")
+    async def get_real_backtest_report(request: Request, _user: Annotated[dict, Depends(require_jwt)]) -> dict[str, Any]:
+        db = request.app.state.db
+        rep = repo.get_state(db, "real_spot_backtest_report", None)
+        return {
+            "running": bool(getattr(request.app.state, "real_backtest_running", False)),
+            "report": rep,
+        }
+
+    @router.post("/backtest/real-run")
+    async def run_real_backtest_endpoint(request: Request, user: Annotated[dict, Depends(require_jwt)]) -> dict[str, Any]:
+        if user.get("role") != "admin":
+            raise HTTPException(status_code=403, detail="Admin privileges required")
+        import asyncio
+        from backtest.real_spot_backtest import run_real_spot_backtest
+
+        if getattr(request.app.state, "real_backtest_running", False):
+            return {"status": "ALREADY_RUNNING"}
+        request.app.state.real_backtest_running = True
+        db = request.app.state.db
+        adapter, _fsm, _pb, _ctrl, _sess = _resolve_ctx(request, user)
+        eq_now = float(adapter.get_equity() or 200.0) if adapter is not None else 200.0
+        start_cap = eq_now if eq_now >= 20.0 else 200.0
+
+        async def _bg_bt() -> None:
+            try:
+                await asyncio.to_thread(run_real_spot_backtest, start_equity=start_cap, db=db)
+            finally:
+                request.app.state.real_backtest_running = False
+
+        t = asyncio.create_task(_bg_bt())
+        bg = getattr(request.app.state, "bg_tasks", None)
+        if isinstance(bg, set):
+            bg.add(t)
+            t.add_done_callback(bg.discard)
+        return {"status": "STARTED"}
+
+    @router.get("/unified/calibration")
+    async def get_unified_calibration(request: Request, _user: Annotated[dict, Depends(require_jwt)]) -> dict[str, Any]:
+        db = request.app.state.db
+        rep = repo.get_state(db, "unified_calibration_report", None)
+        return {
+            "running": bool(getattr(request.app.state, "calibration_running", False)),
+            "report": rep,
+        }
+
+    @router.post("/unified/calibrate")
+    async def trigger_unified_calibration(request: Request, user: Annotated[dict, Depends(require_jwt)]) -> dict[str, Any]:
+        if user.get("role") != "admin":
+            raise HTTPException(status_code=403, detail="Admin privileges required")
+        import asyncio
+        from backtest.unified_calibrator import run_unified_calibration_from_csv
+
+        if getattr(request.app.state, "calibration_running", False):
+            return {"status": "ALREADY_RUNNING"}
+        request.app.state.calibration_running = True
+        db = request.app.state.db
+
+        async def _bg_cal() -> None:
+            try:
+                await asyncio.to_thread(run_unified_calibration_from_csv, db)
+            finally:
+                request.app.state.calibration_running = False
+
+        t = asyncio.create_task(_bg_cal())
+        bg = getattr(request.app.state, "bg_tasks", None)
+        if isinstance(bg, set):
+            bg.add(t)
+            t.add_done_callback(bg.discard)
+        return {"status": "STARTED"}
+
+    @router.get("/macro")
+    async def get_macro_intelligence(request: Request, _user: Annotated[dict, Depends(require_jwt)]) -> dict[str, Any]:
+        db = request.app.state.db
+        snap = getattr(request.app.state, "macro_snapshot", None)
+        if not isinstance(snap, dict):
+            snap = quant_repo.get_latest_macro_snapshot(db, "XAUUSD") or {
+                "symbol": "XAUUSD",
+                "macro_score": 0.0,
+                "shock_tone": None,
+                "mins_to_tier1": None,
+                "news_blocked": False,
+                "reason": None,
+                "fed_headlines": [],
+                "ts_utc": int(datetime.now(timezone.utc).timestamp()),
+            }
+        now_sec = int(datetime.now(timezone.utc).timestamp())
+        with db.read() as c:
+            ev_rows = c.execute(
+                "SELECT event_uid, name, currency, impact, tier, release_at_utc, forecast, actual "
+                "FROM economic_events WHERE release_at_utc >= ? ORDER BY release_at_utc ASC LIMIT 12",
+                (now_sec - 3600,),
+            ).fetchall()
+        return {
+            "snapshot": snap,
+            "upcoming_events": [dict(r) for r in ev_rows],
+        }
+
+    @router.get("/quant/synthesized")
+    async def list_synthesized_quant_strategies(request: Request, _user: Annotated[dict, Depends(require_jwt)]) -> dict[str, Any]:
+        db = request.app.state.db
+        items = quant_repo.list_synthesized_strategies(db)
+        return {"count": len(items), "strategies": items}
+
+    @router.get("/learning/summary")
+    async def get_learning_summary(request: Request, _user: Annotated[dict, Depends(require_jwt)]) -> dict[str, Any]:
+        db = request.app.state.db
+        report = repo.get_state(db, "self_learning_report", None)
+        if not isinstance(report, dict):
+            return {
+                "status": "NOT_RUN",
+                "dataset": "N/A",
+                "learning_rounds": 0,
+                "validation_runs": 0,
+                "capital_range": [10.0, 100.0],
+                "rr_range": [2.0, 3.0],
+                "promoted_strategies": [],
+                "top_lessons": [],
+                "strategies": [],
+            }
+        return report
+
+    @router.get("/learning/status")
+    async def get_learning_status(request: Request, _user: Annotated[dict, Depends(require_jwt)]) -> dict[str, Any]:
+        st = dict(getattr(request.app.state, "learning_status", None) or {"running": False, "stage": "IDLE", "progress_pct": 0, "elapsed_sec": 0, "message": "", "last_error": None})
+        if st.get("running") and st.get("started_at"):
+            st["elapsed_sec"] = int(time.monotonic() - float(st["started_at"]))
+        st.pop("started_at", None)
+        return st
+
+    @router.post("/learning/run")
+    async def trigger_learning_run(request: Request, user: Annotated[dict, Depends(require_jwt)]) -> dict[str, Any]:
+        if user.get("role") != "admin":
+            raise HTTPException(status_code=403, detail="Admin privileges required")
+        db = request.app.state.db
+        if getattr(request.app.state, "learning_running", False):
+            return {"status": "ALREADY_RUNNING"}
+        request.app.state.learning_running = True
+        started = time.monotonic()
+        request.app.state.learning_status = {
+            "running": True,
+            "stage": "STARTING",
+            "progress_pct": 2,
+            "elapsed_sec": 0,
+            "message": "Starting 2022–Now XAUUSD learning pipeline...",
+            "last_error": None,
+            "started_at": started,
+        }
+
+        def _progress_cb(stage: str, pct: int, msg: str) -> None:
+            request.app.state.learning_status = {
+                "running": True,
+                "stage": stage,
+                "progress_pct": pct,
+                "elapsed_sec": int(time.monotonic() - started),
+                "message": msg,
+                "last_error": None,
+                "started_at": started,
+            }
+
+        async def _bg_learn() -> None:
+            import asyncio
+
+            from backtest.learning_runner import run_full_learning_pipeline
+
+            try:
+                rep = await asyncio.to_thread(run_full_learning_pipeline, db, progress_cb=_progress_cb)
+                request.app.state.learning_status = {
+                    "running": False,
+                    "stage": "COMPLETED",
+                    "progress_pct": 100,
+                    "elapsed_sec": int(time.monotonic() - started),
+                    "message": f"Completed on {rep.get('total_bars', 0):,} bars ({rep.get('synthesized_count', 0)} synthesized)",
+                    "last_error": None,
+                    "started_at": None,
+                }
+            except Exception as exc:
+                request.app.state.learning_status = {
+                    "running": False,
+                    "stage": "FAILED",
+                    "progress_pct": 0,
+                    "elapsed_sec": int(time.monotonic() - started),
+                    "message": f"Failed: {exc}",
+                    "last_error": str(exc),
+                    "started_at": None,
+                }
+            finally:
+                request.app.state.learning_running = False
+
+        spawn_bg = getattr(request.app.state, "bg_tasks", None)
+        import asyncio
+
+        t = asyncio.create_task(_bg_learn())
+        if isinstance(spawn_bg, set):
+            spawn_bg.add(t)
+            t.add_done_callback(spawn_bg.discard)
+        return {"status": "STARTED"}
+
+    @router.post("/trade-preview")
+    async def preview_trade(request: Request, body: TradePreviewRequest, user: Annotated[dict, Depends(require_jwt)]) -> dict[str, Any]:
+        cfg = request.app.state.settings
+        db = request.app.state.db
+        mds = request.app.state.market_data
+        adapter, _fsm, _pb, _ctrl, _sess = _resolve_ctx(request, user)
+
+        sym = body.symbol.upper()
+        direction = 1 if body.direction == "BUY" else -1
+        is_crypto = is_crypto_symbol(sym)
+        now_utc = datetime.now(timezone.utc)
+        now_sec = int(now_utc.timestamp())
+
+        q = mds.live_quotes.get(sym)
+        bid = float(q[0]) if q else None
+        ask = float(q[1]) if q else None
+        entry_px = (
+            body.entry_price
+            or (ask if direction == 1 and ask else (bid if direction == -1 and bid else None))
+            or mds.last_price_for(sym)
+            or getattr(adapter, "_last_prices", {}).get(sym)
+            or (mds.last_price() if sym == "XAUUSD" else None)
+        )
+        if entry_px is None or entry_px <= 0:
+            raise HTTPException(status_code=400, detail=f"No live price available for {sym}; provide entry_price")
+
+        raw_eq = float(adapter.get_equity() or 0.0) if adapter is not None else 0.0
+        equity = raw_eq if raw_eq > 0 else 10_000.0
+        spec = getattr(adapter, "symbol_specs", {}).get(sym) if adapter is not None else None
+        open_exposures = (
+            [(op.symbol, op.direction, 0.25) for op in adapter.get_open_positions()]
+            if adapter is not None
+            else []
+        )
+
+        preview = compute_trade_preview(
+            symbol=sym,
+            direction=direction,
+            entry_price=float(entry_px),
+            sl_price=float(body.sl_price),
+            tp_price=float(body.tp_price) if body.tp_price is not None else None,
+            equity=equity,
+            sizing_mode=body.sizing_mode,
+            risk_pct=float(body.risk_pct),
+            lots=float(body.lots) if body.lots is not None else None,
+            bid=bid,
+            ask=ask,
+            live_quotes=mds.live_quotes,
+            step_volume=getattr(spec, "step_volume", None) if spec else None,
+            min_volume=getattr(spec, "min_volume", None) if spec else None,
+            max_volume=getattr(spec, "max_volume", None) if spec else None,
+            lot_size_cents=getattr(spec, "lot_size", None) if spec else None,
+            open_exposures=open_exposures,
+            max_portfolio_heat_pct=float(cfg.HARD_MAX_PORTFOLIO_HEAT_PCT),
+            max_usd_exposure_pct=float(cfg.HARD_MAX_USD_EXPOSURE_PCT),
+        )
+
+        with db.read() as c:
+            ev_rows = c.execute(
+                "SELECT * FROM economic_events WHERE available_at_utc <= ? AND release_at_utc BETWEEN ? AND ?",
+                (now_sec, now_sec - 10_800, now_sec + 3_600),
+            ).fetchall()
+        events = [
+            EconomicEvent(
+                event_uid=r["event_uid"],
+                source=r["source"],
+                name=r["name"],
+                country=r["country"],
+                currency=r["currency"],
+                impact=r["impact"],
+                tier=int(r["tier"]),
+                release_at_utc=int(r["release_at_utc"]),
+                available_at_utc=int(r["available_at_utc"]),
+                surprise_z=r["surprise_z"],
+            )
+            for r in ev_rows
+        ]
+        ng = evaluate_news_guard(sym, now_sec, events)
+        rollover_blocked = False if is_crypto else (not check_rollover_blackout(now_utc).allowed)
+        out = dataclasses.asdict(preview)
+        out["news_blocked"] = bool(ng.entry_blocked)
+        out["news_reason"] = ng.reason
+        out["rollover_blocked"] = rollover_blocked
+        return out
+
+    @router.get("/market/guardrails")
+    async def get_market_guardrails(
+        request: Request,
+        _user: Annotated[dict, Depends(require_jwt)],
+        symbol: str = Query(default="XAUUSD"),
+    ) -> dict[str, Any]:
+        db = request.app.state.db
+        mds = request.app.state.market_data
+        sym = symbol.upper()
+        is_crypto = is_crypto_symbol(sym)
+        now_utc = datetime.now(timezone.utc)
+        now_sec = int(now_utc.timestamp())
+
+        s_info = classify_session(now_utc)
+        is_killzone = bool(s_info.in_ldn_kz or s_info.in_ny_kz)
+        rollover_blocked = False if is_crypto else (not check_rollover_blackout(now_utc).allowed)
+        weekend_stage = 0 if is_crypto else weekend_guard_stage(now_utc)
+
+        q = mds.live_quotes.get(sym)
+        bid = float(q[0]) if q else None
+        ask = float(q[1]) if q else None
+        spread = round(max(0.0, ask - bid), 6) if (bid is not None and ask is not None) else None
+
+        if is_crypto:
+            market_open = True
+        elif q and q[2] and (now_utc.timestamp() * 1000.0 - float(q[2])) <= 120_000.0:
+            market_open = True
+        else:
+            ny = now_utc.astimezone(ZoneInfo("America/New_York"))
+            wd, hr = ny.weekday(), ny.hour
+            is_wknd_closed = (wd == 4 and hr >= 17) or wd == 5 or (wd == 6 and hr < 18)
+            market_open = (not rollover_blocked) and (not is_wknd_closed) and (weekend_stage == 0)
+
+        spread_ok = True
+        spread_reason: str | None = None
+        if spread is not None:
+            sg = check_spread_guard(sym, spread, 0.0, 0.0)
+            spread_ok = sg.allowed
+            spread_reason = sg.reason or None
+
+        with db.read() as c:
+            ev_rows = c.execute(
+                "SELECT * FROM economic_events WHERE available_at_utc <= ? AND release_at_utc BETWEEN ? AND ?",
+                (now_sec, now_sec - 10_800, now_sec + 7 * 86_400),
+            ).fetchall()
+        events = [
+            EconomicEvent(
+                event_uid=r["event_uid"],
+                source=r["source"],
+                name=r["name"],
+                country=r["country"],
+                currency=r["currency"],
+                impact=r["impact"],
+                tier=int(r["tier"]),
+                release_at_utc=int(r["release_at_utc"]),
+                available_at_utc=int(r["available_at_utc"]),
+                surprise_z=r["surprise_z"],
+            )
+            for r in ev_rows
+        ]
+        ng = evaluate_news_guard(sym, now_sec, events)
+        return {
+            "symbol": sym,
+            "is_crypto": is_crypto,
+            "session": s_info.name,
+            "is_killzone": is_killzone,
+            "market_open": market_open,
+            "rollover_blocked": rollover_blocked,
+            "weekend_stage": weekend_stage,
+            "news_blocked": bool(ng.entry_blocked),
+            "mins_to_tier1": ng.mins_to_tier1,
+            "news_reason": ng.reason,
+            "bid": bid,
+            "ask": ask,
+            "spread": spread,
+            "spread_ok": spread_ok,
+            "spread_reason": spread_reason,
+        }
+
+    @router.post("/quick-order")
+    async def quick_order(request: Request, body: QuickOrderRequest, user: Annotated[dict, Depends(require_jwt)]) -> dict[str, Any]:
+        cfg = request.app.state.settings
+        db = request.app.state.db
+        mds = request.app.state.market_data
+        drepo: DrawingsRepository = request.app.state.drawings_repo
+        uid = int(user["user_id"])
+        adapter, fsm, _pb, ctrl, sess = _resolve_ctx(request, user)
+        effective_env = sess.env if sess is not None else cfg.PIP_ENV
+        is_shadow = (effective_env == "SHADOW") or bool(ctrl.get("shadow", False)) or (adapter is None)
+        now_utc = datetime.now(timezone.utc)
+        now_sec = int(now_utc.timestamp())
+        sym = body.symbol.upper()
+        is_crypto = is_crypto_symbol(sym)
+
+        # 1. Rollover guard (24/7 exempt for crypto)
+        if not is_crypto:
+            ro = check_rollover_blackout(now_utc)
+            if not ro.allowed:
+                raise HTTPException(status_code=403, detail=ro.reason)
+
+        # 2. News Blackout guard from SQLite economic_events
+        with db.read() as c:
+            rows = c.execute(
+                "SELECT * FROM economic_events WHERE available_at_utc <= ? AND release_at_utc BETWEEN ? AND ?",
+                (now_sec, now_sec - 10800, now_sec + 3600),
+            ).fetchall()
+        events = [
+            EconomicEvent(
+                event_uid=r["event_uid"],
+                source=r["source"],
+                name=r["name"],
+                country=r["country"],
+                currency=r["currency"],
+                impact=r["impact"],
+                tier=int(r["tier"]),
+                release_at_utc=int(r["release_at_utc"]),
+                available_at_utc=int(r["available_at_utc"]),
+                surprise_z=r["surprise_z"],
+            )
+            for r in rows
+        ]
+        ng = evaluate_news_guard(sym, now_sec, events)
+        if ng.entry_blocked:
+            raise HTTPException(status_code=403, detail=ng.reason)
+
+        # 3. Reference price & SL/TP side validation
+        direction = 1 if body.direction == "BUY" else -1
+        ref_px = (
+            mds.last_price_for(sym)
+            or getattr(adapter, "_last_prices", {}).get(sym)
+            or (mds.last_price() if sym == "XAUUSD" else None)
+        )
+        if ref_px is not None and float(ref_px) > 0:
+            ok_sl, err_sl = validate_sl_tp(direction, float(ref_px), body.sl_price, body.tp1_price)
+            if not ok_sl:
+                raise HTTPException(status_code=400, detail=err_sl)
+            if body.tp2_price is not None:
+                ok_tp2, err_tp2 = validate_sl_tp(direction, float(ref_px), body.sl_price, body.tp2_price)
+                if not ok_tp2:
+                    raise HTTPException(status_code=400, detail=err_tp2)
+        entry_px = float(ref_px) if (ref_px is not None and float(ref_px) > 0) else body.sl_price
+        tp1 = body.tp1_price or (entry_px + abs(entry_px - body.sl_price) * 1.5 * direction)
+        sig = Signal(
+            strategy_id="MANUAL_ONECLICK",
+            symbol=sym,
+            direction=direction,
+            setup_source="ONE_CLICK",
+            planned_entry=entry_px,
+            stop_loss=body.sl_price,
+            tp1_price=tp1,
+            tp2_price=body.tp2_price,
+            ts_ms=now_sec * 1000,
+        )
+        open_exposures: list[OpenExposure] = []
+        pending_exposures: list[OpenExposure] = []
+        if adapter is not None:
+            for op in adapter.get_open_positions():
+                be_b = compute_real_be_buffer(op.symbol)
+                open_exposures.append(
+                    OpenExposure(
+                        op.symbol,
+                        "LIVE",
+                        op.direction,
+                        0.25,
+                        is_risk_free=is_position_risk_free(op.direction, op.entry_price, op.stop_loss, be_b),
+                    )
+                )
+            if hasattr(adapter, "get_pending_orders"):
+                for po in adapter.get_pending_orders():
+                    pending_exposures.append(
+                        OpenExposure(
+                            str(po.get("symbol") or sym).upper(),
+                            "PENDING",
+                            int(po.get("direction") or 1),
+                            0.0,
+                            order_id=int(po["order_id"]) if po.get("order_id") is not None else None,
+                        )
+                    )
+
+        prm = PortfolioRiskManager(
+            max_portfolio_heat_pct=cfg.HARD_MAX_PORTFOLIO_HEAT_PCT,
+            max_symbol_heat_pct=cfg.HARD_MAX_SYMBOL_HEAT_PCT,
+            max_usd_exposure_pct=cfg.HARD_MAX_USD_EXPOSURE_PCT,
+        )
+        approval = prm.evaluate(
+            sig,
+            body.risk_pct,
+            open_exposures,
+            pending_orders=pending_exposures,
+            require_risk_free_for_pyramid=True,
+            allow_cancel_opposite_pending=True,
+        )
+        if not approval.approved:
+            raise HTTPException(status_code=403, detail=approval.reason)
+        if adapter is not None:
+            for oid in approval.cancel_pending_ids:
+                if hasattr(adapter, "cancel_pending_order_rpc"):
+                    await adapter.cancel_pending_order_rpc(int(oid))
+                elif hasattr(adapter, "cancel_pending_order"):
+                    adapter.cancel_pending_order(int(oid))
+
+        if not is_shadow and effective_env == "LIVE" and body.sizing_mode == "LOTS" and body.lots:
+            closed_cnt = _count_closed_trades(db, uid, sess)
+            if closed_cnt < cfg.MICRO_LIVE_TRADES_GATE and body.lots > cfg.MICRO_LIVE_MAX_LOTS:
+                raise HTTPException(
+                    status_code=403,
+                    detail=f"Micro-Live safety cap: max {cfg.MICRO_LIVE_MAX_LOTS} lot for first {cfg.MICRO_LIVE_TRADES_GATE} live trades",
+                )
+
+        if is_shadow:
+            sig_id = drepo.insert_shadow_signal(
+                ShadowSignalCreate(
+                    strategy_id="MANUAL_ONECLICK",
+                    symbol=sym,
+                    timeframe="15m",
+                    regime=mds.regime_name,
+                    direction=1 if direction == 1 else -1,
+                    entry_price=entry_px,
+                    sl_price=body.sl_price,
+                    tp1_price=tp1,
+                    tp2_price=body.tp2_price,
+                    confidence=100.0,
+                    reason_code="ONE_CLICK_SHADOW",
+                )
+            )
+            return {"status": "SHADOW_RECORDED", "shadow_signal_id": sig_id, "risk_pct": approval.adjusted_risk_pct}
+
+        if fsm is not None and not fsm.trading_enabled:
+            raise HTTPException(status_code=503, detail="Trading disabled until Startup Reconciliation completes")
+
+        meta = get_symbol_meta(sym)
+        spec = getattr(adapter, "symbol_specs", {}).get(sym)
+        step_vol = spec.step_volume if spec else (1 if meta.is_crypto else 100)
+        min_vol = spec.min_volume if spec else (100 if not sym.startswith("XAG") else 5000)
+        max_vol = spec.max_volume if spec else 10_000_000
+        lot_size = spec.lot_size if spec else meta.lot_size_cents
+
+        if body.sizing_mode == "LOTS" and body.lots:
+            vol_cents = max(min_vol, min(max_vol, int(round(body.lots * lot_size / step_vol)) * step_vol))
+        else:
+            equity = max(100.0, float(adapter.get_equity() or 10_000.0))
+            sl_dist = max(1e-6, abs(entry_px - body.sl_price))
+            fx_q2a = compute_fx_quote_to_acct(sym, entry_px, live_quotes=mds.live_quotes)
+            cents_per_unit = float(lot_size) / meta.contract_size
+            vol_cents = calc_protocol_volume_cents(
+                equity=equity,
+                risk_pct=approval.adjusted_risk_pct / 100.0,
+                sl_dist=sl_dist,
+                fx_quote_to_acct=fx_q2a,
+                step_volume=step_vol,
+                min_volume=min_vol,
+                max_volume=max_vol,
+                cents_per_unit=cents_per_unit,
+            )
+        if vol_cents <= 0:
+            vol_cents = min_vol
+
+        group_id = f"MC{now_sec}"
+        cids: list[str] = []
+        if hasattr(adapter, "submit_market_order_rpc"):
+            from brokers.ctrader_scaling import split_two_legs
+
+            acct_mode = sess.account_mode if sess is not None else cfg.CTRADER_ACCOUNT_MODE
+            is_ctrader_hedging = (
+                (sess is None and getattr(adapter, "account_mode", acct_mode) == "HEDGING")
+                or (sess is not None and sess.broker_type == "CTRADER" and sess.account_mode == "HEDGING")
+            )
+            if is_ctrader_hedging:
+                v1, v2 = split_two_legs(vol_cents, step_vol, min_vol)
+                legs: list[tuple[str, int, float, str]] = []
+                if v1 > 0:
+                    legs.append(("L1", v1, tp1, "L1_TP1"))
+                if v2 > 0:
+                    legs.append(("L2", v2, body.tp2_price or tp1, "L2_TP2"))
+            else:
+                legs = [("S1", vol_cents, body.tp2_price or tp1, "SINGLE")]
+
+            for leg_suffix, leg_vol, leg_tp, leg_tag in legs:
+                cid = make_client_order_id(group_id, leg_suffix)
+                rpc_res = await adapter.submit_market_order_rpc(
+                    OrderRequest(cid, group_id, "MANUAL_ONECLICK", sym, direction, leg_vol, body.sl_price, leg_tp, leg_tag)
+                )
+                if not rpc_res.get("ok"):
+                    raise HTTPException(
+                        status_code=400,
+                        detail=f"Broker rejected order [{rpc_res.get('error_code', 'ERR')}]: {rpc_res.get('description', 'Rejected')}",
+                    )
+                cids.append(cid)
+        elif hasattr(adapter, "submit_two_leg_entry"):
+            cids = adapter.submit_two_leg_entry(
+                group_id,
+                "MANUAL_ONECLICK",
+                sym,
+                direction,
+                vol_cents,
+                body.sl_price,
+                tp1,
+                body.tp2_price or tp1,
+            )
+        else:
+            cid = make_client_order_id(group_id, "S1")
+            adapter.submit_order(
+                OrderRequest(cid, group_id, "MANUAL_ONECLICK", sym, direction, vol_cents, body.sl_price, tp1, "SINGLE")
+            )
+            cids = [cid]
+
+        build_pos = getattr(request.app.state, "build_positions_payload", None)
+        pos_payload = build_pos(adapter) if callable(build_pos) else {"positions": [], "equity": adapter.get_equity()}
+        await _broadcast_user_positions(request, uid, adapter, user.get("role") == "admin")
+
+        used_rpc = hasattr(adapter, "submit_market_order_rpc")
+        return {
+            "status": "FILLED" if used_rpc else "SUBMITTED",
+            "symbol": sym,
+            "direction": body.direction,
+            "risk_pct": approval.adjusted_risk_pct,
+            "volume_cents": vol_cents,
+            "client_order_ids": cids,
+            "positions": pos_payload.get("positions", []),
+            "equity": pos_payload.get("equity"),
+        }
+
+    @router.get("/positions")
+    async def list_positions(request: Request, user: Annotated[dict, Depends(require_jwt)]) -> dict[str, Any]:
+        adapter, _fsm, _pb, _ctrl, sess = _resolve_ctx(request, user)
+        mds = request.app.state.market_data
+        db = request.app.state.db
+        if adapter is not None:
+            specs = getattr(adapter, "symbol_specs", {})
+            pos = []
+            for p in adapter.get_open_positions():
+                sym_u = p.symbol.upper()
+                meta = get_symbol_meta(sym_u)
+                spec = specs.get(p.symbol)
+                lot_size = spec.lot_size if spec else meta.lot_size_cents
+                lots = round(p.volume_cents / lot_size, 4) if lot_size else 0.0
+                cur_px = mds.last_price_for(p.symbol)
+                if cur_px is not None and p.entry_price > 0 and lots > 0:
+                    fx_q2a = compute_fx_quote_to_acct(sym_u, float(cur_px), live_quotes=mds.live_quotes)
+                    unrealized = round((float(cur_px) - p.entry_price) * p.direction * lots * meta.contract_size * fx_q2a, 2)
+                else:
+                    unrealized = None
+                q_p = mds.live_quotes.get(sym_u)
+                spd_p = max(0.0, float(q_p[1]) - float(q_p[0])) if (q_p is not None and len(q_p) >= 2) else 0.0
+                be_buf_p = compute_real_be_buffer(sym_u, live_spread=spd_p, commission_usd_per_lot_rt=7.0)
+                is_rf_p = is_position_risk_free(p.direction, p.entry_price, p.stop_loss, be_buf_p)
+                pos.append({
+                    "broker_position_id": p.broker_position_id,
+                    "client_order_id": p.client_order_id,
+                    "symbol": p.symbol,
+                    "direction": p.direction,
+                    "volume_cents": p.volume_cents,
+                    "lots": lots,
+                    "entry_price": p.entry_price,
+                    "current_price": cur_px,
+                    "unrealized_pnl": unrealized,
+                    "stop_loss": p.stop_loss if p.stop_loss and p.stop_loss > 0 else None,
+                    "take_profit": p.take_profit if p.take_profit and p.take_profit > 0 else None,
+                    "is_risk_free": is_rf_p,
+                    "be_buffer": be_buf_p,
+                })
+            return {
+                "equity": adapter.get_equity(),
+                "broker_connected": bool(getattr(adapter, "connected", False)),
+                "reconciled": bool(getattr(adapter, "reconciled", False)),
+                "positions": pos,
+            }
+        return {
+            "equity": None,
+            "broker_connected": False,
+            "reconciled": False,
+            "positions": repo.get_open_positions_db(db) if (user.get("role") == "admin" and sess is None) else [],
+        }
+
+    @router.post("/positions/{pos_id}/close-half")
+    async def close_half_position(request: Request, pos_id: int, user: Annotated[dict, Depends(require_jwt)]) -> dict[str, Any]:
+        adapter, _fsm, _pb, _ctrl, _sess = _resolve_ctx(request, user)
+        if adapter is None:
+            return {"ok": True, "mode": "SHADOW"}
+        target = next((p for p in adapter.get_open_positions() if p.broker_position_id == pos_id), None)
+        if target is None:
+            raise HTTPException(status_code=404, detail="Position not found")
+        spec = getattr(adapter, "symbol_specs", {}).get(target.symbol.upper())
+        meta = get_symbol_meta(target.symbol)
+        step_v = getattr(spec, "step_volume", 1 if meta.is_crypto else 100) if spec else (1 if meta.is_crypto else 100)
+        min_v = getattr(spec, "min_volume", 100 if not target.symbol.upper().startswith("XAG") else 5000) if spec else (100 if not target.symbol.upper().startswith("XAG") else 5000)
+        half_vol = max(min_v, ((target.volume_cents // 2) // step_v) * step_v)
+        if hasattr(adapter, "close_position_rpc"):
+            res = await adapter.close_position_rpc(pos_id, half_vol)
+            if not res.get("ok"):
+                raise HTTPException(status_code=400, detail=f"{res.get('error_code')}: {res.get('description')}")
+        else:
+            adapter.close_position(pos_id, half_vol)
+        await _broadcast_user_positions(request, int(user["user_id"]), adapter, user.get("role") == "admin")
+        return {"ok": True, "closed_volume_cents": half_vol}
+
+    @router.post("/positions/{pos_id}/move-be")
+    async def move_position_be(request: Request, pos_id: int, user: Annotated[dict, Depends(require_jwt)]) -> dict[str, Any]:
+        adapter, _fsm, _pb, _ctrl, _sess = _resolve_ctx(request, user)
+        if adapter is None:
+            return {"ok": True, "mode": "SHADOW"}
+        target = next((p for p in adapter.get_open_positions() if p.broker_position_id == pos_id), None)
+        if target is None:
+            raise HTTPException(status_code=404, detail="Position not found")
+        if hasattr(adapter, "amend_sl_tp_rpc"):
+            res = await adapter.amend_sl_tp_rpc(pos_id, target.entry_price, target.take_profit)
+            if not res.get("ok"):
+                raise HTTPException(status_code=400, detail=f"{res.get('error_code')}: {res.get('description')}")
+        else:
+            adapter.amend_sl_tp(pos_id, target.entry_price, target.take_profit)
+        await _broadcast_user_positions(request, int(user["user_id"]), adapter, user.get("role") == "admin")
+        return {"ok": True, "new_sl": target.entry_price}
+
+    @router.post("/positions/{pos_id}/attach-tp-plan")
+    async def attach_manual_tp_plan(request: Request, pos_id: int, user: Annotated[dict, Depends(require_jwt)]) -> dict[str, Any]:
+        """Attach TP1->Risk-Free->TP2->TP3 auto-management plan to any manually opened position."""
+        adapter, _fsm, _pb, _ctrl, _sess = _resolve_ctx(request, user)
+        if adapter is None:
+            return {"ok": True, "mode": "SHADOW"}
+        target = next((p for p in adapter.get_open_positions() if p.broker_position_id == pos_id), None)
+        if target is None:
+            raise HTTPException(status_code=404, detail="Position not found")
+        sym_u = target.symbol.upper()
+        spec = getattr(adapter, "symbol_specs", {}).get(sym_u)
+        digits = spec.digits if spec else (2 if sym_u.startswith("XAU") else 5)
+        entry = float(target.entry_price)
+        sl = float(target.stop_loss or 0.0)
+        if sl > 0 and abs(entry - sl) > 1e-6:
+            sl_dist = abs(entry - sl)
+        else:
+            sl_dist = 4.5 if sym_u.startswith("XAU") else 0.0020
+            sl = round(entry - target.direction * sl_dist, digits)
+        tp1 = round(entry + target.direction * (sl_dist * 1.2), digits)
+        tp2 = round(entry + target.direction * (sl_dist * 2.0), digits)
+        tp3 = round(entry + target.direction * (sl_dist * 3.0), digits)
+
+        if hasattr(adapter, "amend_sl_tp_rpc"):
+            res = await adapter.amend_sl_tp_rpc(pos_id, sl, tp3)
+            if not res.get("ok"):
+                raise HTTPException(status_code=400, detail=f"{res.get('error_code')}: {res.get('description')}")
+        else:
+            adapter.amend_sl_tp(pos_id, sl, tp3)
+
+        pos_mgr = getattr(request.app.state, "pos_auto_mgr", None)
+        if pos_mgr is not None and hasattr(pos_mgr, "register_targets"):
+            pos_mgr.register_targets(pos_id, tp1, tp2, tp3)
+        pos_meta = getattr(request.app.state, "position_meta", None)
+        if isinstance(pos_meta, dict) and target.client_order_id:
+            pos_meta[target.client_order_id] = {
+                "strategy_id": "MANUAL_TP3",
+                "risk_usd": 1.0,
+                "modules": ["MANUAL"],
+                "tf": "15m",
+                "tp1_price": tp1,
+                "tp2_price": tp2,
+                "tp3_price": tp3,
+            }
+            with contextlib.suppress(Exception):
+                repo.set_state(request.app.state.db, "position_meta", pos_meta)
+        await _broadcast_user_positions(request, int(user["user_id"]), adapter, user.get("role") == "admin")
+        return {"ok": True, "sl_price": sl, "tp1_price": tp1, "tp2_price": tp2, "tp3_price": tp3}
+
+    @router.post("/positions/{pos_id}/close")
+    async def close_full_position(request: Request, pos_id: int, user: Annotated[dict, Depends(require_jwt)]) -> dict[str, Any]:
+        adapter, _fsm, _pb, _ctrl, _sess = _resolve_ctx(request, user)
+        if adapter is None:
+            return {"ok": True, "mode": "SHADOW"}
+        target = next((p for p in adapter.get_open_positions() if p.broker_position_id == pos_id), None)
+        if target is None:
+            raise HTTPException(status_code=404, detail="Position not found")
+        if hasattr(adapter, "close_position_rpc"):
+            res = await adapter.close_position_rpc(pos_id, None)
+            if not res.get("ok"):
+                raise HTTPException(status_code=400, detail=f"{res.get('error_code')}: {res.get('description')}")
+        else:
+            adapter.close_position(pos_id, None)
+        broadcast_pos = getattr(request.app.state, "broadcast_positions_for_user", None)
+        if callable(broadcast_pos):
+            await broadcast_pos(int(user["user_id"]), adapter)
+        build_pos = getattr(request.app.state, "build_positions_payload", None)
+        pos_payload = build_pos(adapter) if callable(build_pos) else {"positions": []}
+        return {"ok": True, "closed_position_id": pos_id, "positions": pos_payload.get("positions", [])}
+
+    @router.patch("/positions/{pos_id}/sltp")
+    async def patch_position_sltp(request: Request, pos_id: int, body: PositionSltpPatch, user: Annotated[dict, Depends(require_jwt)]) -> dict[str, Any]:
+        adapter, _fsm, _pb, _ctrl, _sess = _resolve_ctx(request, user)
+        if adapter is None:
+            return {
+                "ok": True,
+                "mode": "SHADOW",
+                "stop_loss": None if body.clear_sl else body.stop_loss,
+                "take_profit": None if body.clear_tp else body.take_profit,
+            }
+        target = next((p for p in adapter.get_open_positions() if p.broker_position_id == pos_id), None)
+        if target is None:
+            raise HTTPException(status_code=404, detail="Position not found")
+        new_sl = None if body.clear_sl else (body.stop_loss if body.stop_loss is not None else (target.stop_loss or None))
+        new_tp = None if body.clear_tp else (body.take_profit if body.take_profit is not None else target.take_profit)
+        mds = request.app.state.market_data
+        sym_u = target.symbol.upper()
+        q_live = mds.live_quotes.get(sym_u)
+        live_px: float | None = (
+            (float(q_live[0]) + float(q_live[1])) * 0.5
+            if q_live is not None and len(q_live) >= 2 and q_live[0] > 0 and q_live[1] > 0
+            else getattr(adapter, "_last_prices", {}).get(sym_u)
+        )
+        if live_px and float(live_px) > 0:
+            if new_sl is not None:
+                if target.direction == 1 and new_sl >= float(live_px):
+                    raise HTTPException(status_code=400, detail="BUY Stop Loss must be below current price")
+                if target.direction == -1 and new_sl <= float(live_px):
+                    raise HTTPException(status_code=400, detail="SELL Stop Loss must be above current price")
+            if new_tp is not None:
+                if target.direction == 1 and new_tp <= float(live_px):
+                    raise HTTPException(status_code=400, detail="BUY Take Profit must be above current price")
+                if target.direction == -1 and new_tp >= float(live_px):
+                    raise HTTPException(status_code=400, detail="SELL Take Profit must be below current price")
+        elif target.entry_price and float(target.entry_price) > 0:
+            # Offline/mock fallback: allow breakeven (new_sl == entry_price) while guarding wrong-side SL/TP
+            if new_sl is not None:
+                if target.direction == 1 and new_sl > float(target.entry_price):
+                    raise HTTPException(status_code=400, detail="BUY Stop Loss cannot exceed entry price without live quote")
+                if target.direction == -1 and new_sl < float(target.entry_price):
+                    raise HTTPException(status_code=400, detail="SELL Stop Loss cannot be below entry price without live quote")
+            if new_tp is not None:
+                if target.direction == 1 and new_tp <= float(target.entry_price):
+                    raise HTTPException(status_code=400, detail="BUY Take Profit must be above entry price")
+                if target.direction == -1 and new_tp >= float(target.entry_price):
+                    raise HTTPException(status_code=400, detail="SELL Take Profit must be below entry price")
+        if hasattr(adapter, "amend_sl_tp_rpc"):
+            res = await adapter.amend_sl_tp_rpc(pos_id, new_sl, new_tp, clear_sl=body.clear_sl, clear_tp=body.clear_tp)
+            if not res.get("ok"):
+                raise HTTPException(status_code=400, detail=f"{res.get('error_code')}: {res.get('description')}")
+        else:
+            try:
+                adapter.amend_sl_tp(pos_id, new_sl, new_tp, clear_sl=body.clear_sl, clear_tp=body.clear_tp)
+            except TypeError:
+                adapter.amend_sl_tp(pos_id, new_sl, new_tp)
+        broadcast_pos = getattr(request.app.state, "broadcast_positions_for_user", None)
+        if callable(broadcast_pos):
+            await broadcast_pos(int(user["user_id"]), adapter)
+        build_pos = getattr(request.app.state, "build_positions_payload", None)
+        pos_payload = build_pos(adapter) if callable(build_pos) else {"positions": []}
+        return {
+            "ok": True,
+            "broker_position_id": pos_id,
+            "stop_loss": new_sl,
+            "take_profit": new_tp,
+            "positions": pos_payload.get("positions", []),
+        }
+
+    @router.get("/orders/pending")
+    async def list_pending_orders(request: Request, user: Annotated[dict, Depends(require_jwt)]) -> dict[str, Any]:
+        adapter, _fsm, _pb, _ctrl, _sess = _resolve_ctx(request, user)
+        orders = adapter.get_pending_orders() if adapter is not None and hasattr(adapter, "get_pending_orders") else []
+        return {"orders": orders}
+
+    @router.delete("/orders/pending/{order_id}")
+    async def cancel_pending_order(request: Request, order_id: int, user: Annotated[dict, Depends(require_jwt)]) -> dict[str, Any]:
+        adapter, _fsm, _pb, _ctrl, _sess = _resolve_ctx(request, user)
+        if adapter is None or (not hasattr(adapter, "cancel_pending_order_rpc") and not hasattr(adapter, "cancel_pending_order")):
+            raise HTTPException(status_code=503, detail="Broker adapter not connected")
+        if hasattr(adapter, "cancel_pending_order_rpc"):
+            res = await adapter.cancel_pending_order_rpc(order_id)
+            if not res.get("ok"):
+                raise HTTPException(status_code=400, detail=f"{res.get('error_code')}: {res.get('description')}")
+        else:
+            adapter.cancel_pending_order(order_id)
+        broadcast_pos = getattr(request.app.state, "broadcast_positions_for_user", None)
+        if callable(broadcast_pos):
+            await broadcast_pos(int(user["user_id"]), adapter)
+        orders = adapter.get_pending_orders() if hasattr(adapter, "get_pending_orders") else []
+        return {"ok": True, "cancelled_order_id": order_id, "orders": orders}
+
+    @router.get("/analytics/sessions")
+    async def get_session_analytics(request: Request, _user: Annotated[dict, Depends(require_jwt)]) -> dict[str, Any]:
+        db = request.app.state.db
+        tel = quant_repo.list_execution_telemetry(db, limit=500)
+        sessions: dict[str, dict[str, Any]] = {}
+        weekdays: dict[int, dict[str, Any]] = {}
+        day_names = ("Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun")
+        maes: list[float] = []
+        mfes: list[float] = []
+        slips: list[float] = []
+        for r in tel:
+            s = str(r.get("session") or "UNKNOWN")
+            b = sessions.setdefault(s, {"session": s, "trades": 0})
+            b["trades"] += 1
+            dow = r.get("day_of_week")
+            if dow is not None:
+                d_i = int(dow) % 7
+                wb = weekdays.setdefault(d_i, {"day": day_names[d_i], "trades": 0})
+                wb["trades"] += 1
+            if r.get("mae_r") is not None:
+                maes.append(float(r["mae_r"]))
+            if r.get("mfe_r") is not None:
+                mfes.append(float(r["mfe_r"]))
+            if r.get("slippage_pts") is not None:
+                slips.append(float(r["slippage_pts"]))
+        ol = getattr(request.app.state, "online_learner", None)
+        return {
+            "sessions": list(sessions.values()),
+            "weekdays": [weekdays[k] for k in sorted(weekdays)],
+            "avg_mae_r": round(sum(maes) / len(maes), 3) if maes else 0.0,
+            "avg_mfe_r": round(sum(mfes) / len(mfes), 3) if mfes else 0.0,
+            "avg_slippage_pts": round(sum(slips) / len(slips), 3) if slips else 0.0,
+            "total_telemetry": len(tel),
+            "module_stats": ol.get_module_stats() if ol is not None and hasattr(ol, "get_module_stats") else [],
+            "unified_calibration": repo.get_state(db, "unified_calibration_report", None),
+        }
+
+    @router.get("/system/health-deep")
+    async def get_deep_health(request: Request, user: Annotated[dict, Depends(require_jwt)]) -> dict[str, Any]:
+        if user.get("role") != "admin":
+            raise HTTPException(status_code=403, detail="Admin privileges required")
+        import os
+        from pathlib import Path
+        import psutil
+        from brokers.ctrader_oauth import OAuthTokenManager
+
+        cfg = request.app.state.settings
+        db = request.app.state.db
+        adapter = getattr(request.app.state, "adapter", None)
+        mds = request.app.state.market_data
+        ws_hub: WebSocketHub = request.app.state.ws_hub
+        proc = psutil.Process()
+        rss_mb = round(proc.memory_info().rss / (1024.0 * 1024.0), 2)
+        open_fds = int(proc.num_fds()) if hasattr(proc, "num_fds") else (int(proc.num_handles()) if hasattr(proc, "num_handles") else 0)
+        wal_path = Path(f"{cfg.DB_PATH}-wal")
+        wal_mb = round(wal_path.stat().st_size / (1024.0 * 1024.0), 4) if wal_path.exists() else 0.0
+        q_xau = mds.live_quotes.get("XAUUSD")
+        tick_age_sec = round(max(0.0, time.time() - (q_xau[2] / 1000.0)), 1) if q_xau and q_xau[2] else None
+        oauth_days = OAuthTokenManager(db, cfg.PIP_ENV).days_remaining()
+        macro = getattr(request.app.state, "macro_snapshot", None) or {}
+        with db.read() as c:
+            orphan_cnt = int(c.execute("SELECT COUNT(*) FROM executions WHERE is_orphan = 1").fetchone()[0])
+            dup_cids = int(c.execute("SELECT COUNT(*) FROM (SELECT client_order_id FROM position_legs WHERE client_order_id IS NOT NULL GROUP BY client_order_id HAVING COUNT(*) > 1)").fetchone()[0])
+        return {
+            "pid": os.getpid(),
+            "env": cfg.PIP_ENV,
+            "rss_mb": rss_mb,
+            "open_fds": open_fds,
+            "db_wal_mb": wal_mb,
+            "ws_clients": len(ws_hub.clients),
+            "last_xau_tick_age_sec": tick_age_sec,
+            "broker_connected": bool(getattr(adapter, "connected", False)) if adapter is not None else False,
+            "reconciled": bool(getattr(adapter, "reconciled", False)) if adapter is not None else False,
+            "oauth_days_remaining": oauth_days,
+            "fred_active": bool(cfg.FRED_API_KEY) or bool(macro.get("fred_active", False)),
+            "orphan_count": orphan_cnt,
+            "duplicate_cids": dup_cids,
+            "ok": orphan_cnt == 0 and dup_cids == 0 and rss_mb < 750.0,
+        }
+
+    @router.get("/readiness")
+    async def get_live_readiness(request: Request, user: Annotated[dict, Depends(require_jwt)]) -> dict[str, Any]:
+        if user.get("role") != "admin":
+            raise HTTPException(status_code=403, detail="Admin privileges required")
+        from scripts.live_readiness_check import evaluate_readiness
+
+        cfg = request.app.state.settings
+        db = request.app.state.db
+        adapter = getattr(request.app.state, "adapter", None)
+        macro = getattr(request.app.state, "macro_snapshot", None) or {}
+        return evaluate_readiness(cfg=cfg, db=db, adapter=adapter, macro_snapshot=macro)
+
+    @router.get("/audit/reconciliation")
+    async def get_reconciliation_audit(request: Request, user: Annotated[dict, Depends(require_jwt)]) -> dict[str, Any]:
+        db = request.app.state.db
+        uid = int(user["user_id"])
+        adapter, _fsm, _pb, _ctrl, sess = _resolve_ctx(request, user)
+        if (sess is not None and sess.connection_id is not None) or user.get("role") != "admin":
+            u_execs = brokers_repo.list_user_executions(db, uid, limit=10_000)
+            orphan_cnt = 0
+            dup_cids = 0
+            total_execs = len(u_execs)
+        else:
+            with db.read() as c:
+                orphan_cnt = int(c.execute("SELECT COUNT(*) FROM executions WHERE is_orphan = 1").fetchone()[0])
+                dup_cids = int(
+                    c.execute(
+                        "SELECT COUNT(*) FROM (SELECT client_order_id FROM position_legs WHERE client_order_id IS NOT NULL GROUP BY client_order_id HAVING COUNT(*) > 1)"
+                    ).fetchone()[0]
+                )
+                total_execs = int(c.execute("SELECT COUNT(*) FROM executions").fetchone()[0])
+        open_cnt = len(adapter.get_open_positions()) if adapter is not None else 0
+        pend_cnt = len(adapter.get_pending_orders()) if adapter is not None and hasattr(adapter, "get_pending_orders") else 0
+        reconciled = bool(getattr(adapter, "reconciled", False)) if adapter is not None else False
+        return {
+            "orphan_count": orphan_cnt,
+            "duplicate_client_order_ids": dup_cids,
+            "total_executions": total_execs,
+            "open_positions_count": open_cnt,
+            "pending_orders_count": pend_cnt,
+            "reconciled": reconciled,
+            "ok": orphan_cnt == 0 and dup_cids == 0,
+        }
+
+    @router.get("/account/profile")
+    async def get_account_profile(request: Request, user: Annotated[dict, Depends(require_jwt)]) -> dict[str, Any]:
+        cfg = request.app.state.settings
+        db = request.app.state.db
+        uid = int(user["user_id"])
+        adapter, fsm, _pb, _ctrl, sess = _resolve_ctx(request, user)
+        effective_env = sess.env if sess is not None else cfg.PIP_ENV
+        if (sess is not None and sess.connection_id is not None) or user.get("role") != "admin":
+            u_execs = brokers_repo.list_user_executions(db, uid, limit=10_000)
+            closed_cnt = sum(1 for r in u_execs if int(r.get("is_closing", 0)) == 1)
+        else:
+            with db.read() as c:
+                closed_cnt = int(c.execute("SELECT COUNT(*) FROM executions WHERE is_closing = 1").fetchone()[0])
+        specs_summary = {}
+        if adapter is not None:
+            for k, sp in getattr(adapter, "symbol_specs", {}).items():
+                specs_summary[k] = {
+                    "symbol_id": getattr(sp, "symbol_id", 0),
+                    "digits": getattr(sp, "digits", 2),
+                    "lot_size": getattr(sp, "lot_size", 10_000),
+                    "min_volume": getattr(sp, "min_volume", 100),
+                    "step_volume": getattr(sp, "step_volume", 100),
+                    "sl_distance": getattr(sp, "sl_distance", 0),
+                }
+        return {
+            "env": effective_env,
+            "account_id": sess.account_id if sess is not None else (cfg.CTRADER_ACCOUNT_ID if user.get("role") == "admin" else ""),
+            "account_mode": sess.account_mode if sess is not None else cfg.CTRADER_ACCOUNT_MODE,
+            "db_path": cfg.DB_PATH if user.get("role") == "admin" else "isolated",
+            "ledger_isolated": True,
+            "closed_trades_count": closed_cnt,
+            "micro_live_cap_active": effective_env == "LIVE" and closed_cnt < cfg.MICRO_LIVE_TRADES_GATE,
+            "micro_live_max_lots": cfg.MICRO_LIVE_MAX_LOTS,
+            "reconciled": bool(getattr(adapter, "reconciled", False)) if adapter is not None else False,
+            "trading_enabled": bool(getattr(fsm, "trading_enabled", False)) if fsm is not None else False,
+            "leverage_in_cents": int(getattr(adapter, "leverage_in_cents", 0)) if adapter is not None else 0,
+            "symbol_specs": specs_summary,
+        }
+
+    @router.post("/orders/pending")
+    async def create_pending_order(request: Request, body: PendingOrderRequest, user: Annotated[dict, Depends(require_jwt)]) -> dict[str, Any]:
+        uid = int(user["user_id"])
+        adapter, fsm, _pb, _ctrl, sess = _resolve_ctx(request, user)
+        if adapter is None:
+            raise HTTPException(status_code=503, detail="Broker adapter not connected")
+        if fsm is not None and not fsm.trading_enabled:
+            raise HTTPException(status_code=503, detail="Trading disabled until Startup Reconciliation completes")
+        cfg = request.app.state.settings
+        db = request.app.state.db
+        effective_env = sess.env if sess is not None else cfg.PIP_ENV
+        if effective_env == "LIVE":
+            closed_cnt = _count_closed_trades(db, uid, sess)
+            if closed_cnt < cfg.MICRO_LIVE_TRADES_GATE and body.lots > cfg.MICRO_LIVE_MAX_LOTS:
+                raise HTTPException(
+                    status_code=403,
+                    detail=f"Micro-Live safety cap: max {cfg.MICRO_LIVE_MAX_LOTS} lot for first {cfg.MICRO_LIVE_TRADES_GATE} live trades",
+                )
+        sym = body.symbol.upper()
+        now_utc = datetime.now(timezone.utc)
+        if not is_crypto_symbol(sym):
+            ro = check_rollover_blackout(now_utc)
+            if not ro.allowed:
+                raise HTTPException(status_code=403, detail=ro.reason)
+        direction = 1 if body.direction == "BUY" else -1
+        if body.sl_price is not None:
+            ok_sl, err_sl = validate_sl_tp(direction, body.target_price, body.sl_price, body.tp_price)
+            if not ok_sl:
+                raise HTTPException(status_code=400, detail=err_sl)
+        elif body.tp_price is not None:
+            if (direction == 1 and body.tp_price <= body.target_price) or (direction == -1 and body.tp_price >= body.target_price):
+                raise HTTPException(status_code=400, detail="Take Profit is on the wrong side of target_price")
+
+        # Hard Anti-Hedge check on pending order creation
+        open_exp_po: list[OpenExposure] = []
+        pend_exp_po: list[OpenExposure] = []
+        for op in adapter.get_open_positions():
+            be_b_po = compute_real_be_buffer(op.symbol)
+            open_exp_po.append(
+                OpenExposure(
+                    op.symbol,
+                    "LIVE",
+                    op.direction,
+                    0.25,
+                    is_risk_free=is_position_risk_free(op.direction, op.entry_price, op.stop_loss, be_b_po),
+                )
+            )
+        if hasattr(adapter, "get_pending_orders"):
+            for po in adapter.get_pending_orders():
+                pend_exp_po.append(
+                    OpenExposure(
+                        str(po.get("symbol") or sym).upper(),
+                        "PENDING",
+                        int(po.get("direction") or 1),
+                        0.0,
+                        order_id=int(po["order_id"]) if po.get("order_id") is not None else None,
+                    )
+                )
+        prm_po = PortfolioRiskManager(
+            max_portfolio_heat_pct=cfg.HARD_MAX_PORTFOLIO_HEAT_PCT,
+            max_symbol_heat_pct=cfg.HARD_MAX_SYMBOL_HEAT_PCT,
+            max_usd_exposure_pct=cfg.HARD_MAX_USD_EXPOSURE_PCT,
+        )
+        po_approval = prm_po.evaluate(
+            Signal("MANUAL_PENDING", sym, direction, "PENDING", body.target_price, body.sl_price or body.target_price, body.tp_price or body.target_price, None, int(now_utc.timestamp() * 1000)),
+            0.25,
+            open_exp_po,
+            pending_orders=pend_exp_po,
+            require_risk_free_for_pyramid=False,
+            allow_cancel_opposite_pending=False,
+        )
+        if not po_approval.approved:
+            raise HTTPException(status_code=403, detail=po_approval.reason)
+
+        meta = get_symbol_meta(sym)
+        spec = getattr(adapter, "symbol_specs", {}).get(sym)
+        lot_size = getattr(spec, "lot_size", meta.lot_size_cents) if spec else meta.lot_size_cents
+        step_vol = getattr(spec, "step_volume", 1 if meta.is_crypto else 100) if spec else (1 if meta.is_crypto else 100)
+        min_vol = getattr(spec, "min_volume", 100) if spec else 100
+        max_vol = getattr(spec, "max_volume", 10_000_000) if spec else 10_000_000
+        vol_cents = max(min_vol, min(max_vol, int(round(body.lots * lot_size / step_vol)) * step_vol))
+        gid = f"PO{int(now_utc.timestamp())}"
+        if hasattr(adapter, "submit_pending_order_rpc"):
+            res = await adapter.submit_pending_order_rpc(
+                gid, "MANUAL_PENDING", sym, direction, body.order_type, vol_cents, body.target_price, body.sl_price, body.tp_price
+            )
+            if not res.get("ok"):
+                raise HTTPException(status_code=400, detail=f"{res.get('error_code')}: {res.get('description')}")
+            cid = str(res.get("client_order_id", ""))
+        else:
+            cid = adapter.submit_pending_order(
+                gid, "MANUAL_PENDING", sym, direction, body.order_type, vol_cents, body.target_price, body.sl_price, body.tp_price
+            )
+        await _broadcast_user_positions(request, uid, adapter, user.get("role") == "admin")
+        orders = adapter.get_pending_orders() if hasattr(adapter, "get_pending_orders") else []
+        return {"ok": True, "status": "PENDING_SUBMITTED", "client_order_id": cid, "order_type": body.order_type, "lots": body.lots, "orders": orders}
+
+    @router.get("/analytics/equity-curve")
+    async def get_equity_curve(request: Request, user: Annotated[dict, Depends(require_jwt)], limit: int = Query(default=200, ge=10, le=1000)) -> dict[str, Any]:
+        db = request.app.state.db
+        cfg = request.app.state.settings
+        _ad, _fsm, _pb, _ctrl, sess = _resolve_ctx(request, user)
+        if sess is not None and sess.connection_id is not None:
+            snaps = brokers_repo.list_user_equity_snapshots(db, int(user["user_id"]), limit=limit)
+            return {"env": sess.env, "snapshots": snaps}
+        if user.get("role") != "admin":
+            return {"env": cfg.PIP_ENV, "snapshots": []}
+        snaps = quant_repo.list_equity_snapshots(db, env=cfg.PIP_ENV, limit=limit)
+        return {"env": cfg.PIP_ENV, "snapshots": snaps}
+
+    @router.get("/analytics/attribution")
+    async def get_strategy_attribution(request: Request, user: Annotated[dict, Depends(require_jwt)]) -> dict[str, Any]:
+        db = request.app.state.db
+        uid = int(user["user_id"])
+        _ad, _fsm, _pb, _ctrl, sess = _resolve_ctx(request, user)
+        buckets: dict[str, dict[str, Any]] = {}
+        if (sess is not None and sess.connection_id is not None) or user.get("role") != "admin":
+            rows = brokers_repo.list_user_executions(db, uid, limit=1000)
+            for r in rows:
+                if int(r.get("is_closing", 0)) != 1:
+                    continue
+                tag = str(r.get("exec_type") or r.get("symbol") or "MANUAL")
+                b = buckets.setdefault(tag, {"tag": tag, "trades": 0, "wins": 0, "net_profit": 0.0, "commission": 0.0})
+                net = float(r.get("net_profit") or 0.0)
+                b["trades"] += 1
+                if net > 0:
+                    b["wins"] += 1
+                b["net_profit"] = round(b["net_profit"] + net, 2)
+                b["commission"] = round(b["commission"] + float(r.get("commission") or 0.0), 2)
+            return {"attribution": list(buckets.values())}
+
+        with db.read() as c:
+            rows = c.execute(
+                "SELECT client_order_id, leg_tag, net_profit, commission FROM executions WHERE is_closing = 1"
+            ).fetchall()
+        for r in rows:
+            cid = str(r["client_order_id"] or "")
+            tag = cid.split("-")[0] if "-" in cid else str(r["leg_tag"] or "MANUAL")
+            b = buckets.setdefault(tag, {"tag": tag, "trades": 0, "wins": 0, "net_profit": 0.0, "commission": 0.0})
+            net = float(r["net_profit"] or 0.0)
+            b["trades"] += 1
+            if net > 0:
+                b["wins"] += 1
+            b["net_profit"] = round(b["net_profit"] + net, 2)
+            b["commission"] = round(b["commission"] + float(r["commission"] or 0.0), 2)
+        return {"attribution": list(buckets.values())}
+
+    @router.get("/journal/export.csv")
+    async def export_journal_csv(request: Request, user: Annotated[dict, Depends(require_jwt)]) -> Response:
+        db = request.app.state.db
+        uid = int(user["user_id"])
+        _ad, _fsm, _pb, _ctrl, sess = _resolve_ctx(request, user)
+        if (sess is not None and sess.connection_id is not None) or user.get("role") != "admin":
+            rows = brokers_repo.list_user_executions(db, uid, limit=1000)
+            lines = ["broker_deal_id,symbol,trade_side,exec_type,exec_price,volume,gross_profit,commission,net_profit,exec_ts_ms"]
+            for r in rows:
+                lines.append(
+                    f"{r.get('broker_deal_id','')},{r.get('symbol','')},{r.get('trade_side','')},"
+                    f"{r.get('exec_type','')},{r.get('exec_price',0)},{r.get('volume',0)},"
+                    f"{r.get('gross_profit',0)},{r.get('commission',0)},{r.get('net_profit',0)},{r.get('exec_ts_ms',0)}"
+                )
+        else:
+            rows = repo.get_recent_executions(db, limit=1000)
+            lines = ["broker_deal_id,client_order_id,trade_side,exec_type,exec_price,volume_cents,gross_profit,commission,swap,net_profit,exec_ts_ms"]
+            for r in rows:
+                lines.append(
+                    f"{r.get('broker_deal_id','')},{r.get('client_order_id','')},{r.get('trade_side','')},"
+                    f"{r.get('exec_type','')},{r.get('exec_price',0)},{r.get('volume_cents',0)},"
+                    f"{r.get('gross_profit',0)},{r.get('commission',0)},{r.get('swap',0)},{r.get('net_profit',0)},{r.get('exec_ts_ms',0)}"
+                )
+        return Response(
+            content="\n".join(lines),
+            media_type="text/csv",
+            headers={"Content-Disposition": 'attachment; filename="pip_core_journal.csv"'},
+        )
+
+    @router.get("/prop-guard")
+    async def get_prop_guard(request: Request, user: Annotated[dict, Depends(require_jwt)]) -> dict[str, Any]:
+        cfg = request.app.state.settings
+        adapter, _fsm, breaker, _ctrl, sess = _resolve_ctx(request, user)
+        cur_eq = float(adapter.get_equity() or 0.0) if adapter is not None else 0.0
+        day_utc = datetime.now(timezone.utc).strftime("%Y-%m-%d")
+        env_lbl = sess.env if sess is not None else cfg.PIP_ENV
+        acct_lbl = sess.account_id if sess is not None else cfg.CTRADER_ACCOUNT_ID
+        if breaker is not None and cur_eq > 0:
+            st = breaker.evaluate(day_utc, cur_eq)
+            return {
+                "env": env_lbl,
+                "account_id": acct_lbl,
+                "day_utc": st.day_utc,
+                "start_equity": st.start_equity,
+                "peak_equity": st.peak_equity,
+                "current_equity": st.current_equity,
+                "daily_loss_pct": st.daily_loss_pct,
+                "max_daily_loss_pct": st.max_daily_loss_pct,
+                "trailing_dd_pct": st.trailing_dd_pct,
+                "max_dd_pct": st.max_dd_pct,
+                "effective_daily_limit_usd": st.effective_daily_limit_usd,
+                "effective_dd_limit_usd": st.effective_dd_limit_usd,
+                "locked": st.locked,
+                "lock_reason": st.lock_reason,
+            }
+        return {
+            "env": env_lbl,
+            "account_id": acct_lbl,
+            "day_utc": day_utc,
+            "start_equity": 0.0,
+            "peak_equity": 0.0,
+            "current_equity": cur_eq,
+            "daily_loss_pct": 0.0,
+            "max_daily_loss_pct": cfg.HARD_MAX_DAILY_LOSS_PCT,
+            "trailing_dd_pct": 0.0,
+            "max_dd_pct": cfg.HARD_MAX_DRAWDOWN_PCT,
+            "effective_daily_limit_usd": cfg.PROP_MIN_DAILY_LOSS_USD if cur_eq < cfg.PROP_SMALL_ACCOUNT_THRESHOLD_USD else 0.0,
+            "effective_dd_limit_usd": cfg.PROP_MIN_MAX_DD_USD if cur_eq < cfg.PROP_SMALL_ACCOUNT_THRESHOLD_USD else 0.0,
+            "locked": False,
+            "lock_reason": None,
+        }
+
+    @router.post("/prop-guard/unlock")
+    async def unlock_prop_guard(request: Request, user: Annotated[dict, Depends(require_jwt)]) -> dict[str, Any]:
+        db = request.app.state.db
+        cfg = request.app.state.settings
+        adapter, fsm, breaker, _ctrl, sess = _resolve_ctx(request, user)
+        cur_eq = float(adapter.get_equity() or 0.0) if adapter is not None else 0.0
+        day_utc = datetime.now(timezone.utc).strftime("%Y-%m-%d")
+        env_lbl = sess.env if sess is not None else cfg.PIP_ENV
+        acct_lbl = sess.account_id if sess is not None else cfg.CTRADER_ACCOUNT_ID
+        if breaker is None:
+            raise HTTPException(status_code=503, detail="PropGuard not initialized")
+        st = breaker.unlock(day_utc, cur_eq)
+        if fsm is not None and (adapter is None or getattr(adapter, "reconciled", True)):
+            fsm.mark_reconciled()
+        if sess is None or sess.connection_id is None:
+            quant_repo.upsert_daily_risk_state(
+                db,
+                {
+                    "day_utc": st.day_utc,
+                    "start_equity": st.start_equity,
+                    "peak_equity": st.peak_equity,
+                    "locked": False,
+                    "lock_reason": None,
+                },
+            )
+        return {
+            "ok": True,
+            "env": env_lbl,
+            "account_id": acct_lbl,
+            "day_utc": st.day_utc,
+            "start_equity": st.start_equity,
+            "peak_equity": st.peak_equity,
+            "current_equity": st.current_equity,
+            "daily_loss_pct": st.daily_loss_pct,
+            "max_daily_loss_pct": st.max_daily_loss_pct,
+            "trailing_dd_pct": st.trailing_dd_pct,
+            "max_dd_pct": st.max_dd_pct,
+            "effective_daily_limit_usd": st.effective_daily_limit_usd,
+            "effective_dd_limit_usd": st.effective_dd_limit_usd,
+            "locked": st.locked,
+            "lock_reason": st.lock_reason,
+        }
+
+    @router.get("/proposals")
+    async def list_proposals(
+        request: Request,
+        user: Annotated[dict, Depends(require_jwt)],
+        status: Optional[str] = Query(default=None),
+        limit: int = Query(default=25, ge=1, le=100),
+    ) -> dict[str, Any]:
+        if user.get("role") != "admin":
+            return {"proposals": []}
+        db = request.app.state.db
+        return {"proposals": quant_repo.list_trade_proposals(db, status=status or None, limit=limit)}
+
+    @router.post("/proposals/{proposal_id}/execute")
+    async def execute_proposal(
+        request: Request,
+        proposal_id: str,
+        user: Annotated[dict, Depends(require_jwt)],
+        body: Optional[ProposalExecuteRequest] = None,
+    ) -> dict[str, Any]:
+        if user.get("role") != "admin":
+            raise HTTPException(status_code=403, detail="Admin privileges required")
+        db = request.app.state.db
+        uid = int(user["user_id"])
+        adapter, fsm, _pb, _ctrl, sess = _resolve_ctx(request, user)
+        hub: WebSocketHub = request.app.state.ws_hub
+
+        props = quant_repo.list_trade_proposals(db, status=None, limit=100)
+        prop = next((p for p in props if p["proposal_id"] == proposal_id), None)
+        if prop is None:
+            raise HTTPException(status_code=404, detail="Proposal not found")
+        if prop["status"] != "PENDING":
+            raise HTTPException(status_code=409, detail=f"Proposal already {prop['status']}")
+
+        lots = float(body.lots) if body is not None else 0.01
+        cfg = request.app.state.settings
+        effective_env = sess.env if sess is not None else cfg.PIP_ENV
+        if effective_env == "LIVE":
+            closed_cnt = _count_closed_trades(db, uid, sess)
+            if closed_cnt < cfg.MICRO_LIVE_TRADES_GATE and lots > cfg.MICRO_LIVE_MAX_LOTS:
+                raise HTTPException(
+                    status_code=403,
+                    detail=f"Micro-Live safety cap: max {cfg.MICRO_LIVE_MAX_LOTS} lot for first {cfg.MICRO_LIVE_TRADES_GATE} live trades",
+                )
+        sym = str(prop["symbol"]).upper()
+        now_utc = datetime.now(timezone.utc)
+        if not is_crypto_symbol(sym):
+            ro = check_rollover_blackout(now_utc)
+            if not ro.allowed:
+                raise HTTPException(status_code=403, detail=ro.reason)
+
+        if adapter is None:
+            raise HTTPException(status_code=503, detail="Broker adapter not connected")
+        if fsm is not None and not fsm.trading_enabled:
+            raise HTTPException(status_code=503, detail="Trading disabled until Startup Reconciliation completes")
+        # Hard Anti-Hedge & Pyramiding check on proposal execution
+        prop_dir = int(prop["direction"])
+        open_exp_pr: list[OpenExposure] = []
+        pend_exp_pr: list[OpenExposure] = []
+        for op in adapter.get_open_positions():
+            be_b_pr = compute_real_be_buffer(op.symbol)
+            open_exp_pr.append(
+                OpenExposure(
+                    op.symbol,
+                    "LIVE",
+                    op.direction,
+                    0.5,
+                    is_risk_free=is_position_risk_free(op.direction, op.entry_price, op.stop_loss, be_b_pr),
+                )
+            )
+        if hasattr(adapter, "get_pending_orders"):
+            for po in adapter.get_pending_orders():
+                pend_exp_pr.append(
+                    OpenExposure(
+                        str(po.get("symbol") or sym).upper(),
+                        "PENDING",
+                        int(po.get("direction") or 1),
+                        0.0,
+                        order_id=int(po["order_id"]) if po.get("order_id") is not None else None,
+                    )
+                )
+        prm_pr = PortfolioRiskManager(
+            max_portfolio_heat_pct=cfg.HARD_MAX_PORTFOLIO_HEAT_PCT,
+            max_symbol_heat_pct=cfg.HARD_MAX_SYMBOL_HEAT_PCT,
+            max_usd_exposure_pct=cfg.HARD_MAX_USD_EXPOSURE_PCT,
+        )
+        pr_approval = prm_pr.evaluate(
+            Signal(str(prop["strategy_id"]), sym, prop_dir, "PROPOSAL", float(prop["entry_price"]), float(prop["sl_price"]), float(prop["tp1_price"]), prop.get("tp2_price"), int(now_utc.timestamp() * 1000)),
+            0.5,
+            open_exp_pr,
+            pending_orders=pend_exp_pr,
+            require_risk_free_for_pyramid=True,
+            allow_cancel_opposite_pending=True,
+        )
+        if not pr_approval.approved:
+            raise HTTPException(status_code=403, detail=pr_approval.reason)
+        for oid in pr_approval.cancel_pending_ids:
+            if hasattr(adapter, "cancel_pending_order_rpc"):
+                await adapter.cancel_pending_order_rpc(int(oid))
+            elif hasattr(adapter, "cancel_pending_order"):
+                adapter.cancel_pending_order(int(oid))
+        meta = get_symbol_meta(sym)
+        spec = getattr(adapter, "symbol_specs", {}).get(sym)
+        lot_size = getattr(spec, "lot_size", meta.lot_size_cents) if spec else meta.lot_size_cents
+        step_vol = getattr(spec, "step_volume", 1 if meta.is_crypto else 100) if spec else (1 if meta.is_crypto else 100)
+        min_vol = getattr(spec, "min_volume", 100) if spec else 100
+        max_vol = getattr(spec, "max_volume", 10_000_000) if spec else 10_000_000
+        vol_cents = max(min_vol, min(max_vol, int(round(lots * lot_size / step_vol)) * step_vol))
+
+        group_id = f"PR{int(now_utc.timestamp())}"
+        tp_target = float(prop.get("tp3_price") or prop.get("tp2_price") or prop["tp1_price"])
+        if hasattr(adapter, "submit_two_leg_entry"):
+            cids = adapter.submit_two_leg_entry(
+                group_id,
+                str(prop["strategy_id"]),
+                sym,
+                int(prop["direction"]),
+                vol_cents,
+                float(prop["sl_price"]),
+                float(prop["tp1_price"]),
+                tp_target,
+            )
+        else:
+            cid = make_client_order_id(group_id, "S1")
+            adapter.submit_order(
+                OrderRequest(
+                    cid,
+                    group_id,
+                    str(prop["strategy_id"]),
+                    sym,
+                    int(prop["direction"]),
+                    vol_cents,
+                    float(prop["sl_price"]),
+                    tp_target,
+                    "SINGLE",
+                )
+            )
+            cids = [cid]
+
+        quant_repo.update_proposal_status(db, proposal_id, "EXECUTED")
+        await hub.broadcast({"type": "proposal_updated", "payload": {"proposal_id": proposal_id, "status": "EXECUTED"}})
+        return {"ok": True, "status": "EXECUTED", "lots": lots, "volume_cents": vol_cents, "client_order_ids": cids}
+
+    @router.post("/proposals/{proposal_id}/dismiss")
+    async def dismiss_proposal(request: Request, proposal_id: str, user: Annotated[dict, Depends(require_jwt)]) -> dict[str, Any]:
+        if user.get("role") != "admin":
+            raise HTTPException(status_code=403, detail="Admin privileges required")
+        db = request.app.state.db
+        hub: WebSocketHub = request.app.state.ws_hub
+        if not quant_repo.update_proposal_status(db, proposal_id, "DISMISSED"):
+            raise HTTPException(status_code=404, detail="Proposal not found")
+        await hub.broadcast({"type": "proposal_updated", "payload": {"proposal_id": proposal_id, "status": "DISMISSED"}})
+        return {"ok": True, "status": "DISMISSED"}
+
+    @router.post("/flatten")
+    async def flatten_all(request: Request, body: FlattenRequest, user: Annotated[dict, Depends(require_jwt)]) -> dict[str, Any]:
+        if body.confirm_token != "CONFIRM_FLATTEN":
+            raise HTTPException(status_code=400, detail="2-step confirmation token mismatch")
+        adapter, fsm, _pb, u_ctrl, u_sess = _resolve_ctx(request, user)
+        db = request.app.state.db
+        if fsm is not None:
+            fsm.halt_trading()
+        closed_cnt = 0
+        if adapter is not None:
+            if hasattr(adapter, "flatten_all"):
+                closed_cnt = int(adapter.flatten_all())
+            else:
+                for p in adapter.get_open_positions():
+                    adapter.close_position(p.broker_position_id, None)
+                    closed_cnt += 1
+        u_ctrl["flatten_requested"] = True
+        if u_sess is not None and u_sess.connection_id is not None:
+            request.app.state.session_manager.set_control_state(int(user["user_id"]), u_ctrl)
+        elif user.get("role") == "admin":
+            repo.set_state(db, "control_state", request.app.state.control_state)
+        return {"ok": True, "closed": closed_cnt, "trading_enabled": False}
+
+    return router

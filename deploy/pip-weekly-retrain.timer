@@ -1,0 +1,9 @@
+[Unit]
+Description=Run PIP Core 5.3 Weekly Quant Brain Retrain every Sunday at 04:00 UTC
+
+[Timer]
+OnCalendar=Sun *-*-* 04:00:00 UTC
+Persistent=true
+
+[Install]
+WantedBy=timers.target

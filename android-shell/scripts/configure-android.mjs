@@ -41,7 +41,7 @@ fs.writeFileSync(mainActivityPath, mainActivitySrc, "utf8");
 let manifest = fs.readFileSync(manifestPath, "utf8");
 if (!manifest.includes("android.permission.USE_BIOMETRIC")) {
   manifest = manifest.replace(
-    "<uses-permission android:name=\"android.permission.INTERNET\" />",
+    /<uses-permission\s+android:name="android\.permission\.INTERNET"\s*\/>/,
     `<uses-permission android:name="android.permission.INTERNET" />\n    <uses-permission android:name="android.permission.USE_BIOMETRIC" />`,
   );
 }
@@ -65,10 +65,10 @@ if (!manifest.includes('android:scheme="zyphron"')) {
 }
 fs.writeFileSync(manifestPath, manifest, "utf8");
 
-// 4. Patch android/app/build.gradle (androidx.biometric, version, env-driven release signing)
+// 4. Patch android/app/build.gradle (supports both 'prop val' and 'prop = val' Groovy syntax)
 let gradle = fs.readFileSync(buildGradlePath, "utf8");
-gradle = gradle.replace(/versionCode\s+\d+/, `versionCode ${versionCode}`);
-gradle = gradle.replace(/versionName\s+"[^"]+"/, `versionName "${versionName}"`);
+gradle = gradle.replace(/versionCode\s*=?\s*\d+/, `versionCode ${versionCode}`);
+gradle = gradle.replace(/versionName\s*=?\s*"[^"]+"/, `versionName "${versionName}"`);
 
 if (!gradle.includes("androidx.biometric:biometric")) {
   gradle = gradle.replace(
@@ -81,7 +81,7 @@ if (!gradle.includes("KEYSTORE_PATH")) {
   // Attach signingConfig to buildTypes.release FIRST so we never match signingConfigs.release.
   gradle = gradle.replace(
     /buildTypes\s*\{\s*release\s*\{/,
-    (m) => `${m}\n            signingConfig System.getenv("KEYSTORE_PATH") ? signingConfigs.release : null`,
+    (m) => `${m}\n            if (System.getenv("KEYSTORE_PATH")) {\n                signingConfig signingConfigs.release\n            }`,
   );
   const signingBlock = `
     signingConfigs {

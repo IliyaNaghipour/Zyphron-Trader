@@ -62,13 +62,15 @@ jobs:
         uses: android-actions/setup-android@v3
 
       - name: Validate signing secrets
+        env:
+          KEYSTORE_B64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
         shell: bash
         run: |
-          if [[ -z "${{ secrets.ANDROID_KEYSTORE_BASE64 }}" || -z "$KEYSTORE_PASSWORD" || -z "$KEY_ALIAS" || -z "$KEY_PASSWORD" ]]; then
+          if [[ -z "$KEYSTORE_B64" || -z "$KEYSTORE_PASSWORD" || -z "$KEY_ALIAS" || -z "$KEY_PASSWORD" ]]; then
             echo "::error::Missing ANDROID_KEYSTORE_BASE64 / ANDROID_KEYSTORE_PASSWORD / ANDROID_KEY_ALIAS / ANDROID_KEY_PASSWORD secrets."
             exit 1
           fi
-          echo "${{ secrets.ANDROID_KEYSTORE_BASE64 }}" | base64 --decode > "$KEYSTORE_PATH"
+          printf '%s' "$KEYSTORE_B64" | tr -d '[:space:]' | base64 --decode > "$KEYSTORE_PATH"
           chmod 600 "$KEYSTORE_PATH"
 
       - name: Install Capacitor dependencies
@@ -100,7 +102,8 @@ jobs:
           APK_NAME="zyphron-trader-v${VER}.apk"
           cp android/app/build/outputs/apk/release/app-release.apk "dist/${APK_NAME}"
           cp "dist/${APK_NAME}" "dist/zyphron-trader-latest.apk"
-          APKSIGNER="$(find "${ANDROID_HOME}/build-tools" -name apksigner | sort -V | tail -n 1)"
+          SDK_DIR="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-}}"
+          APKSIGNER="$(find "${SDK_DIR}/build-tools" -name apksigner | sort -V | tail -n 1)"
           "$APKSIGNER" verify --verbose "dist/${APK_NAME}"
           SHA="$(sha256sum "dist/${APK_NAME}" | awk '{print $1}')"
           SIZE="$(stat -c%s "dist/${APK_NAME}")"
@@ -139,17 +142,25 @@ jobs:
             android-shell/dist/latest.json
 
       - name: Upload APK to Hetzner /download (optional)
-        if: ${{ secrets.HETZNER_SSH_KEY != '' && secrets.HETZNER_HOST != '' }}
+        env:
+          HETZNER_SSH_KEY: ${{ secrets.HETZNER_SSH_KEY }}
+          HETZNER_HOST: ${{ secrets.HETZNER_HOST }}
+          HETZNER_USER: ${{ secrets.HETZNER_USER }}
+          APK_NAME: ${{ steps.pkg.outputs.apk_name }}
         shell: bash
         run: |
+          if [[ -z "$HETZNER_SSH_KEY" || -z "$HETZNER_HOST" ]]; then
+            echo "Skipping optional Hetzner upload (HETZNER_SSH_KEY / HETZNER_HOST not set)."
+            exit 0
+          fi
           mkdir -p ~/.ssh
-          echo "${{ secrets.HETZNER_SSH_KEY }}" > ~/.ssh/id_deploy
+          printf '%s\n' "$HETZNER_SSH_KEY" > ~/.ssh/id_deploy
           chmod 600 ~/.ssh/id_deploy
-          ssh-keyscan -H "${{ secrets.HETZNER_HOST }}" >> ~/.ssh/known_hosts
-          TARGET_USER="${{ secrets.HETZNER_USER || 'root' }}"
-          ssh -i ~/.ssh/id_deploy "${TARGET_USER}@${{ secrets.HETZNER_HOST }}" "mkdir -p /var/www/pip-downloads/downloads"
-          scp -i ~/.ssh/id_deploy dist/${{ steps.pkg.outputs.apk_name }} dist/zyphron-trader-latest.apk dist/SHA256SUMS.txt dist/latest.json "${TARGET_USER}@${{ secrets.HETZNER_HOST }}:/var/www/pip-downloads/downloads/"
-          ssh -i ~/.ssh/id_deploy "${TARGET_USER}@${{ secrets.HETZNER_HOST }}" "chown -R caddy:caddy /var/www/pip-downloads/downloads || true"
+          ssh-keyscan -H "$HETZNER_HOST" >> ~/.ssh/known_hosts
+          TARGET_USER="${HETZNER_USER:-root}"
+          ssh -i ~/.ssh/id_deploy "${TARGET_USER}@${HETZNER_HOST}" "mkdir -p /var/www/pip-downloads/downloads"
+          scp -i ~/.ssh/id_deploy "dist/${APK_NAME}" dist/zyphron-trader-latest.apk dist/SHA256SUMS.txt dist/latest.json "${TARGET_USER}@${HETZNER_HOST}:/var/www/pip-downloads/downloads/"
+          ssh -i ~/.ssh/id_deploy "${TARGET_USER}@${HETZNER_HOST}" "chown -R caddy:caddy /var/www/pip-downloads/downloads || true"
           rm -f ~/.ssh/id_deploy
 
       - name: Cleanup keystore

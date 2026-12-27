@@ -106,11 +106,11 @@ def test_v54_v58_endpoints_sltp_pending_analytics_csv_prop(tmp_path: Path, monke
         assert r_pend.json()["client_order_id"] == "PO-P1"
         assert len(pending_calls) == 1
 
-        # Toggle auto-trade (starts True by default -> False -> True), auto-be, trailing
+        # Toggle auto-trade (starts False by safe default -> True -> False), auto-be, trailing
         r_at = client.post("/api/control/auto-trade", headers=hdr)
-        assert r_at.status_code == 200 and r_at.json()["auto_trade"] is False
+        assert r_at.status_code == 200 and r_at.json()["auto_trade"] is True
         r_at2 = client.post("/api/control/auto-trade", headers=hdr)
-        assert r_at2.status_code == 200 and r_at2.json()["auto_trade"] is True
+        assert r_at2.status_code == 200 and r_at2.json()["auto_trade"] is False
         r_be = client.post("/api/control/auto-be", headers=hdr)
         assert r_be.status_code == 200 and r_be.json()["auto_be"] is False
         r_tr = client.post("/api/control/trailing", headers=hdr)

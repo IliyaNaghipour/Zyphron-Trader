@@ -151,14 +151,20 @@ def test_probe_differential_fx_crypto_jpy_sizing_and_pnl(tmp_path: Path, monkeyp
 
         app.state.adapter = _StubAdapter()
         app.state.fsm.mark_reconciled()
+        app.state.control_state["shadow"] = False
         now_ms = int(datetime.now(timezone.utc).timestamp() * 1000)
         app.state.market_data.on_live_spot("USDJPY", 151.49, 151.51, now_ms)
         app.state.market_data.on_live_spot("BTCUSDT", 95_995.0, 96_005.0, now_ms)
 
+        tok_jpy = client.post(
+            "/api/v2/trade-preview",
+            headers=hdr,
+            json={"symbol": "USDJPY", "direction": "BUY", "sizing_mode": "RISK_PCT", "risk_pct": 1.0, "sl_price": 151.00},
+        ).json()["confirm_token"]
         r_jpy = client.post(
             "/api/v2/quick-order",
             headers=hdr,
-            json={"symbol": "USDJPY", "direction": "BUY", "risk_pct": 1.0, "sl_price": 151.00, "confirm_token": "ok"},
+            json={"symbol": "USDJPY", "direction": "BUY", "risk_pct": 1.0, "sl_price": 151.00, "confirm_token": tok_jpy},
         )
         assert r_jpy.status_code == 200
         # Equity 10,000 * 1% = $100 risk / (0.50 JPY * (1/151.50)) = ~30,300 units = 0.30 lots = 3_000_000 cents

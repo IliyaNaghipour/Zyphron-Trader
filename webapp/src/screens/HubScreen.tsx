@@ -243,8 +243,11 @@ export function HubScreen({
         </div>
         <div className="kpi-card">
           <span className="kpi-label">{t(lang, "hub_broker_conn")}</span>
-          <span className="kpi-value" style={{ fontSize: 14, color: status.broker_connected ? "#34d399" : "#fbbf24" }}>
-            {status.broker_connected ? `● ${t(lang, "live")}` : `○ ${t(lang, "standby")}`} · {wsConnected ? "WS" : "…"}
+          <span className="kpi-value" style={{ fontSize: 13.5, color: status.broker_connected ? "#34d399" : "#fbbf24" }}>
+            {status.broker_connected
+              ? `● ${lang === "fa" ? "متصل" : "Connected"}`
+              : `○ ${t(lang, "standby")}`}{" "}
+            · {String(status.env || "DEMO").toUpperCase()} · {wsConnected ? "WS" : "…"}
           </span>
         </div>
         <div className="kpi-card">
@@ -597,15 +600,34 @@ export function HubScreen({
                     type="button"
                     className="btn btn-primary"
                     style={{ fontSize: 11.5, padding: "4px 10px" }}
-                    onClick={() =>
+                    onClick={() => {
+                      const isMaxDd = String(propGuard.lock_reason ?? "").toUpperCase().includes("MAX_DD");
+                      const promptMsg =
+                        lang === "fa"
+                          ? "دلیل باز کردن قفل PropGuard را بنویسید (حداقل ۳ کاراکتر):"
+                          : "Enter unlock reason for PropGuard (min 3 chars):";
+                      const rawReason = window.prompt(promptMsg, "Manual unlock from Zyphron Hub");
+                      if (rawReason === null) return;
+                      const reason = rawReason.trim();
+                      if (reason.length < 3) {
+                        onNotify(lang === "fa" ? "دلیل باید حداقل ۳ کاراکتر باشد." : "Reason must be at least 3 characters.");
+                        return;
+                      }
+                      const forcePeakReset = isMaxDd
+                        ? window.confirm(
+                            lang === "fa"
+                              ? "قفل به دلیل MAX_DD است. آیا سقف اکوئیتی (Peak) هم ریست شود؟"
+                              : "Locked due to MAX_DD. Reset peak equity as well?",
+                          )
+                        : false;
                       void apiClient
-                        .unlockPropGuard()
+                        .unlockPropGuard(reason, forcePeakReset)
                         .then(() => {
                           onNotify(t(lang, "hub_prop_unlock"));
                           loadAll();
                         })
-                        .catch((e) => onNotify(String(e)))
-                    }
+                        .catch((e) => onNotify(String(e)));
+                    }}
                   >
                     {t(lang, "hub_prop_unlock")}
                   </button>
@@ -945,6 +967,32 @@ export function HubScreen({
                 {lang === "fa" ? "خروج از حساب کاربری" : "Sign Out"}
               </button>
             )}
+
+            <details className="card" style={{ marginTop: 10, padding: 12, fontSize: 11.5, color: "var(--text-2)", lineHeight: 1.65 }}>
+              <summary style={{ cursor: "pointer", fontWeight: 700, color: "var(--text-1)" }}>
+                {lang === "fa" ? "⚖️ افشای ریسک، قوانین و سوالات متداول (Zyphron Trader)" : "⚖️ Risk Disclosure, Terms & FAQ (Zyphron Trader)"}
+              </summary>
+              <div style={{ marginTop: 8, display: "flex", flexDirection: "column", gap: 6 }}>
+                <div>
+                  <strong style={{ color: "var(--warn)" }}>{lang === "fa" ? "هشدار ریسک:" : "Risk Warning:"}</strong>{" "}
+                  {lang === "fa"
+                    ? "معاملات با اهرم در طلا، فارکس و رمزارز دارای ریسک بالای زیان است. بکتست و آمار گذشته تضمینی برای سود آینده نیست."
+                    : "Leveraged trading carries a high risk of loss. Backtests and historical metrics do not guarantee future profits."}
+                </div>
+                <div>
+                  <strong style={{ color: "var(--text-1)" }}>{lang === "fa" ? "حریم خصوصی و قوانین:" : "Privacy & Terms:"}</strong>{" "}
+                  {lang === "fa"
+                    ? "توکن‌های بروکر به‌صورت رمزنگاری‌شده ذخیره می‌شوند. مسئولیت تصمیم‌های معاملاتی و فعال‌سازی معامله خودکار بر عهده کاربر است."
+                    : "Broker tokens are encrypted at rest. Users remain solely responsible for all trading decisions and enabling auto-trading."}
+                </div>
+                <div>
+                  <strong style={{ color: "var(--text-1)" }}>{lang === "fa" ? "پیش‌فرض ایمنی:" : "Safety Defaults:"}</strong>{" "}
+                  {lang === "fa"
+                    ? "معامله خودکار و One-Click به‌صورت پیش‌فرض خاموش هستند و اجرای لایو نیازمند عبور از ۸ گیت Graduation و دوره Shadow است."
+                    : "Auto-trade and One-Click default OFF. Live execution requires passing all 8 Graduation Gates and the Shadow soak period."}
+                </div>
+              </div>
+            </details>
           </div>
         </div>
       )}

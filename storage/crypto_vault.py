@@ -9,9 +9,15 @@ from typing import Any
 from cryptography.fernet import Fernet, InvalidToken
 
 
-def derive_fernet_key(raw_key: str) -> bytes:
-    """Return a valid 32-byte urlsafe-base64 Fernet key from raw config string."""
+def derive_fernet_key(raw_key: str, *, strict: bool = False) -> bytes:
+    """Return a valid 32-byte urlsafe-base64 Fernet key from raw config string.
+
+    When strict=True (production), missing or short (<16 chars) keys raise ValueError
+    instead of falling back to a hardcoded string.
+    """
     cleaned = raw_key.strip()
+    if strict and len(cleaned) < 16:
+        raise ValueError("BROKER_MASTER_KEY must be set (min 16 characters) in strict mode")
     if cleaned:
         try:
             Fernet(cleaned.encode("utf-8"))
@@ -19,7 +25,6 @@ def derive_fernet_key(raw_key: str) -> bytes:
         except Exception:
             digest = hashlib.sha256(cleaned.encode("utf-8")).digest()
             return base64.urlsafe_b64encode(digest)
-    # Dev/test fallback key; production LIVE environments enforce explicit BROKER_MASTER_KEY.
     digest = hashlib.sha256(b"pip-core-53-dev-broker-vault-fallback").digest()
     return base64.urlsafe_b64encode(digest)
 
@@ -36,8 +41,8 @@ def mask_secret(value: str, visible_tail: int = 4) -> str:
 class SecretVault:
     """Encrypts and decrypts JSON credential blobs at rest using Fernet (AES-128-CBC + HMAC-SHA256)."""
 
-    def __init__(self, master_key: str = "") -> None:
-        self._fernet = Fernet(derive_fernet_key(master_key))
+    def __init__(self, master_key: str = "", *, strict: bool = False) -> None:
+        self._fernet = Fernet(derive_fernet_key(master_key, strict=strict))
 
     def encrypt_str(self, plaintext: str) -> str:
         return self._fernet.encrypt(plaintext.encode("utf-8")).decode("utf-8")

@@ -2,6 +2,8 @@
 
 import contextlib
 import dataclasses
+import secrets
+from collections import defaultdict, deque
 from datetime import datetime, timezone
 import time
 from typing import Annotated, Any, Callable, Literal, Optional
@@ -27,6 +29,7 @@ from core.risk_calculator import (
     is_crypto_symbol,
     validate_sl_tp,
 )
+from core.risk_engine import RiskEngine
 from core.sessions import classify as classify_session, weekend_guard_stage
 from fundamental.macro_scorer import evaluate_news_guard
 from fundamental.models import EconomicEvent
@@ -68,12 +71,38 @@ CRYPTO_WATCHLIST_GROUP: dict[str, Any] = {
 }
 
 _DEFAULT_CATALOG: dict[str, dict[str, Any]] = {
-    "PIP_UNIFIED": {"name": "PIP Core Unified Master Ensemble", "family": "UNIFIED", "mode": "LIVE", "wfe": 0.0, "oos_trades": 0, "mc95_dd_pct": 0.0, "timeframes": ["15m", "1H"], "regimes": ["TRENDING", "RANGING", "HIGH_VOL_BREAKOUT"]},
+    "PIP_UNIFIED": {"name": "PIP Core Unified Master Ensemble", "family": "UNIFIED", "mode": "SHADOW", "wfe": 0.0, "oos_trades": 0, "mc95_dd_pct": 0.0, "timeframes": ["15m"], "regimes": ["TRENDING", "RANGING", "HIGH_VOL_BREAKOUT"]},
+    "TREND_PULLBACK_LIMIT": {"name": "Trend Pullback Limit (XAUUSD 15m)", "family": "SINGLE_ENGINE", "mode": "SHADOW", "wfe": 0.0, "oos_trades": 0, "mc95_dd_pct": 0.0, "timeframes": ["15m"], "regimes": ["TRENDING"]},
+    "SESSION_BREAKOUT_RETEST": {"name": "Session Range Breakout-Retest (XAUUSD 15m)", "family": "SINGLE_ENGINE", "mode": "SHADOW", "wfe": 0.0, "oos_trades": 0, "mc95_dd_pct": 0.0, "timeframes": ["15m"], "regimes": ["TRENDING", "HIGH_VOL_BREAKOUT"]},
     "S1": {"name": "PIP 5.3 SMC OB/123", "family": "CORE", "mode": "OFF", "wfe": 0.0, "oos_trades": 0, "mc95_dd_pct": 0.0},
     "S2": {"name": "Asian Range Breakout", "family": "CORE", "mode": "OFF", "wfe": 0.0, "oos_trades": 0, "mc95_dd_pct": 0.0},
     "S3": {"name": "Bollinger/Sweep Mean Reversion", "family": "CORE", "mode": "OFF", "wfe": 0.0, "oos_trades": 0, "mc95_dd_pct": 0.0},
     "S4": {"name": "Trend Pullback Momentum", "family": "CORE", "mode": "OFF", "wfe": 0.0, "oos_trades": 0, "mc95_dd_pct": 0.0},
 }
+
+
+def _enforce_live_graduation_gate(
+    request: Request,
+    *,
+    effective_env: str,
+    adapter: Any,
+    is_shadow: bool = False,
+) -> None:
+    """Enforce server-side Graduation Gate on ALL LIVE orders (auto, manual, pending, proposal)."""
+    if effective_env != "LIVE" or is_shadow:
+        return
+    from scripts.live_readiness_check import evaluate_readiness
+
+    cfg = request.app.state.settings
+    db = request.app.state.db
+    macro = getattr(request.app.state, "macro_snapshot", None) or {}
+    rep = evaluate_readiness(cfg=cfg, db=db, adapter=adapter, macro_snapshot=macro, env_override="LIVE")
+    if not rep.get("ready_for_micro_live"):
+        failed = ", ".join(rep.get("failed_gate_ids") or [g["id"] for g in rep["gates"] if not g["passed"]])
+        raise HTTPException(
+            status_code=403,
+            detail=f"GRADUATION_GATE_LOCKED: {failed}",
+        )
 
 
 class StrategyModePatch(BaseModel):
@@ -92,6 +121,67 @@ class QuickOrderRequest(BaseModel):
     tp1_price: Optional[float] = Field(default=None, gt=0.0)
     tp2_price: Optional[float] = Field(default=None, gt=0.0)
     confirm_token: str = Field(default="", min_length=1)
+
+
+class ConfirmTokenStore:
+    """Single-use, 60-second server-side order confirmation tokens bound to (user_id, symbol, direction, sl_price)."""
+
+    def __init__(self, ttl_sec: float = 60.0) -> None:
+        self.ttl_sec = float(ttl_sec)
+        self._tokens: dict[str, tuple[int, str, str, float, float]] = {}
+
+    def issue(self, user_id: int, symbol: str, direction: str, sl_price: float, now: float | None = None) -> str:
+        t = time.monotonic() if now is None else float(now)
+        self._prune(t)
+        tok = secrets.token_urlsafe(18)
+        self._tokens[tok] = (int(user_id), symbol.upper(), direction.upper(), round(float(sl_price), 6), t + self.ttl_sec)
+        return tok
+
+    def consume(self, token: str, user_id: int, symbol: str, direction: str, sl_price: float, now: float | None = None) -> bool:
+        if not token:
+            return False
+        t = time.monotonic() if now is None else float(now)
+        rec = self._tokens.get(token)
+        if rec is None:
+            return False
+        u_id, sym, d, sl, exp = rec
+        if t > exp:
+            self._tokens.pop(token, None)
+            return False
+        if u_id != int(user_id) or sym != symbol.upper() or d != direction.upper() or abs(sl - round(float(sl_price), 6)) > 1e-4:
+            return False
+        self._tokens.pop(token, None)
+        return True
+
+    def _prune(self, now: float) -> None:
+        expired = [k for k, v in self._tokens.items() if now > v[4]]
+        for k in expired:
+            self._tokens.pop(k, None)
+
+
+class OrderRateLimiter:
+    """Per-user sliding-window rate limiter for order endpoints (max 10 req / 60s)."""
+
+    def __init__(self, max_requests: int = 10, window_sec: float = 60.0) -> None:
+        self.max_requests = int(max_requests)
+        self.window_sec = float(window_sec)
+        self._hits: dict[int, deque[float]] = defaultdict(deque)
+
+    def check(self, user_id: int, now: float | None = None) -> bool:
+        t = time.monotonic() if now is None else float(now)
+        q = self._hits[int(user_id)]
+        cutoff = t - self.window_sec
+        while q and q[0] < cutoff:
+            q.popleft()
+        if len(q) >= self.max_requests:
+            return False
+        q.append(t)
+        return True
+
+
+class PropGuardUnlockRequest(BaseModel):
+    reason: str = Field(default="", max_length=240)
+    force_peak_reset: bool = False
 
 
 class FlattenRequest(BaseModel):
@@ -276,6 +366,46 @@ def _resolve_ctx(request: Request, user: dict[str, Any]) -> tuple[Any, Any, Any,
 
 def create_v2_router(require_jwt: Callable[..., dict]) -> APIRouter:
     router = APIRouter(prefix="/api/v2")
+
+    @router.get("/legal")
+    async def get_legal_and_faq() -> dict[str, Any]:
+        """Public Risk Disclosure, Terms, Privacy & FAQ for Zyphron Trader."""
+        return {
+            "brand": "Zyphron Trader",
+            "version": "2.0.1",
+            "risk_disclosure": {
+                "fa": "معاملات فارکس، طلا و رمزارز با اهرم دارای ریسک بالای از دست رفتن تمام یا بخشی از سرمایه است. عملکرد گذشته و بکتست تضمین‌کننده سود آینده نیست. این سامانه مشاوره سرمایه‌گذاری ارائه نمی‌دهد.",
+                "en": "Leveraged trading in FX, Gold, and Crypto carries a high risk of loss. Past performance and backtests do not guarantee future results. This software does not constitute financial advice.",
+            },
+            "terms": {
+                "fa": "استفاده از Zyphron Trader به معنای پذیرش کامل مسئولیت تصمیم‌های معاملاتی، بررسی صحت اتصال بروکر و رعایت سقف ریسک شخصی است.",
+                "en": "Using Zyphron Trader implies full user responsibility for all trading decisions, broker connectivity verification, and personal risk limits.",
+            },
+            "privacy": {
+                "fa": "کلیدهای API و توکن‌های OAuth با رمزنگاری سمت سرور ذخیره می‌شوند و فقط برای اتصال حساب شخصی کاربر استفاده می‌گردند.",
+                "en": "API keys and OAuth tokens are encrypted at rest and used strictly to connect the authenticated user's own broker account.",
+            },
+            "faq": [
+                {
+                    "q_fa": "چرا معامله خودکار در حالت پیش‌فرض خاموش است؟",
+                    "a_fa": "برای ایمنی سرمایه، پیش‌فرض سامانه auto_trade=False و shadow=True است تا فقط با تأیید آگاهانه کاربر فعال شود.",
+                    "q_en": "Why is auto-trading disabled by default?",
+                    "a_en": "For capital safety, auto_trade defaults to False and shadow to True until explicitly enabled by the user.",
+                },
+                {
+                    "q_fa": "گیت Graduation چه زمانی باز می‌شود؟",
+                    "a_fa": "برای اجرای سفارش لایو، تمام ۸ گیت شامل حداقل ۸ هفته Shadow/Demo، نبود orphan/duplicate و سلامت اتصال باید پاس شوند.",
+                    "q_en": "When does the Live Graduation Gate unlock?",
+                    "a_en": "Live execution requires all 8 gates to pass, including >= 8 weeks of shadow/demo soak, clean reconciliation, and healthy OAuth.",
+                },
+                {
+                    "q_fa": "آیا برای تغییر نسخه بات نیاز به نصب مجدد APK هست؟",
+                    "a_fa": "خیر. تغییرات وب‌اپ و سرور بلافاصله در اپ نمایش داده می‌شوند و آپدیت‌های جدید APK نیز از داخل بخش مرکز کنترل قابل نصب هستند.",
+                    "q_en": "Do server/webapp updates require reinstalling the APK?",
+                    "a_en": "No. Webapp and server updates reflect immediately; new native APK releases can be installed from the Hub.",
+                },
+            ],
+        }
 
     @router.get("/watchlist")
     async def get_watchlist(
@@ -998,6 +1128,10 @@ def create_v2_router(require_jwt: Callable[..., dict]) -> APIRouter:
         out["news_blocked"] = bool(ng.entry_blocked)
         out["news_reason"] = ng.reason
         out["rollover_blocked"] = rollover_blocked
+        confirm_store: ConfirmTokenStore = getattr(request.app.state, "confirm_token_store", None) or ConfirmTokenStore()
+        request.app.state.confirm_token_store = confirm_store
+        if preview.valid:
+            out["confirm_token"] = confirm_store.issue(int(user["user_id"]), sym, body.direction, float(body.sl_price))
         return out
 
     @router.get("/market/guardrails")
@@ -1086,9 +1220,19 @@ def create_v2_router(require_jwt: Callable[..., dict]) -> APIRouter:
         mds = request.app.state.market_data
         drepo: DrawingsRepository = request.app.state.drawings_repo
         uid = int(user["user_id"])
+        order_limiter: OrderRateLimiter = getattr(request.app.state, "order_rate_limiter", None) or OrderRateLimiter()
+        request.app.state.order_rate_limiter = order_limiter
+        if not order_limiter.check(uid):
+            raise HTTPException(status_code=429, detail="RATE_LIMITED: too many order requests")
         adapter, fsm, _pb, ctrl, sess = _resolve_ctx(request, user)
         effective_env = sess.env if sess is not None else cfg.PIP_ENV
         is_shadow = (effective_env == "SHADOW") or bool(ctrl.get("shadow", False)) or (adapter is None)
+        _enforce_live_graduation_gate(request, effective_env=effective_env, adapter=adapter, is_shadow=is_shadow)
+        if not is_shadow:
+            confirm_store: ConfirmTokenStore = getattr(request.app.state, "confirm_token_store", None) or ConfirmTokenStore()
+            request.app.state.confirm_token_store = confirm_store
+            if not confirm_store.consume(body.confirm_token, uid, body.symbol.upper(), body.direction, body.sl_price):
+                raise HTTPException(status_code=400, detail="INVALID_CONFIRM_TOKEN: preview trade first")
         now_utc = datetime.now(timezone.utc)
         now_sec = int(now_utc.timestamp())
         sym = body.symbol.upper()
@@ -1141,6 +1285,30 @@ def create_v2_router(require_jwt: Callable[..., dict]) -> APIRouter:
                 if not ok_tp2:
                     raise HTTPException(status_code=400, detail=err_tp2)
         entry_px = float(ref_px) if (ref_px is not None and float(ref_px) > 0) else body.sl_price
+        if not is_shadow and ref_px is not None and float(ref_px) > 0:
+            q_live = mds.live_quotes.get(sym)
+            spread_v = max(0.0, float(q_live[1]) - float(q_live[0])) if (q_live and len(q_live) >= 2 and q_live[1] >= q_live[0]) else 0.0
+            q_ts_ms = float(q_live[2]) if (q_live and len(q_live) >= 3) else None
+            eq_chk = float(adapter.get_equity() or 0.0) if (adapter is not None and hasattr(adapter, "get_equity")) else 10_000.0
+            risk_chk = RiskEngine(
+                max_auto_risk_pct=float(getattr(cfg, "AUTO_TRADE_MAX_RISK_PCT", 0.5)),
+                micro_live_risk_pct=float(getattr(cfg, "MICRO_LIVE_RISK_PCT", 0.25)),
+            ).evaluate(
+                symbol=sym,
+                direction=direction,
+                entry_price=entry_px,
+                sl_price=body.sl_price,
+                equity=max(1.0, eq_chk),
+                requested_risk_pct=float(body.risk_pct),
+                spread_usd=spread_v,
+                quote_ts_ms=q_ts_ms,
+                now_sec=now_utc.timestamp(),
+                is_micro_live=(effective_env == "LIVE"),
+                enforce_quote_age=(q_ts_ms is not None and q_ts_ms > 0),
+                fx_quote_to_acct=compute_fx_quote_to_acct(sym, entry_px, live_quotes=mds.live_quotes),
+            )
+            if not risk_chk.approved:
+                raise HTTPException(status_code=400, detail=f"RISK_REJECTED: {risk_chk.reason}")
         tp1 = body.tp1_price or (entry_px + abs(entry_px - body.sl_price) * 1.5 * direction)
         sig = Signal(
             strategy_id="MANUAL_ONECLICK",
@@ -1735,6 +1903,10 @@ def create_v2_router(require_jwt: Callable[..., dict]) -> APIRouter:
     @router.post("/orders/pending")
     async def create_pending_order(request: Request, body: PendingOrderRequest, user: Annotated[dict, Depends(require_jwt)]) -> dict[str, Any]:
         uid = int(user["user_id"])
+        order_limiter: OrderRateLimiter = getattr(request.app.state, "order_rate_limiter", None) or OrderRateLimiter()
+        request.app.state.order_rate_limiter = order_limiter
+        if not order_limiter.check(uid):
+            raise HTTPException(status_code=429, detail="RATE_LIMITED: too many order requests")
         adapter, fsm, _pb, _ctrl, sess = _resolve_ctx(request, user)
         if adapter is None:
             raise HTTPException(status_code=503, detail="Broker adapter not connected")
@@ -1743,6 +1915,7 @@ def create_v2_router(require_jwt: Callable[..., dict]) -> APIRouter:
         cfg = request.app.state.settings
         db = request.app.state.db
         effective_env = sess.env if sess is not None else cfg.PIP_ENV
+        _enforce_live_graduation_gate(request, effective_env=effective_env, adapter=adapter, is_shadow=False)
         if effective_env == "LIVE":
             closed_cnt = _count_closed_trades(db, uid, sess)
             if closed_cnt < cfg.MICRO_LIVE_TRADES_GATE and body.lots > cfg.MICRO_LIVE_MAX_LOTS:
@@ -1952,7 +2125,17 @@ def create_v2_router(require_jwt: Callable[..., dict]) -> APIRouter:
         }
 
     @router.post("/prop-guard/unlock")
-    async def unlock_prop_guard(request: Request, user: Annotated[dict, Depends(require_jwt)]) -> dict[str, Any]:
+    async def unlock_prop_guard(
+        request: Request,
+        user: Annotated[dict, Depends(require_jwt)],
+        body: Optional[PropGuardUnlockRequest] = None,
+    ) -> dict[str, Any]:
+        if user.get("role") != "admin":
+            raise HTTPException(status_code=403, detail="Admin privileges required")
+        reason = (body.reason if body is not None else "").strip()
+        if len(reason) < 3:
+            raise HTTPException(status_code=400, detail="Explicit unlock reason is required (min 3 chars)")
+        force_peak_reset = bool(body.force_peak_reset) if body is not None else False
         db = request.app.state.db
         cfg = request.app.state.settings
         adapter, fsm, breaker, _ctrl, sess = _resolve_ctx(request, user)
@@ -1962,7 +2145,19 @@ def create_v2_router(require_jwt: Callable[..., dict]) -> APIRouter:
         acct_lbl = sess.account_id if sess is not None else cfg.CTRADER_ACCOUNT_ID
         if breaker is None:
             raise HTTPException(status_code=503, detail="PropGuard not initialized")
-        st = breaker.unlock(day_utc, cur_eq)
+        prev_reason = breaker.lock_reason
+        st = breaker.unlock(day_utc, cur_eq, reset_peak=force_peak_reset)
+        repo.set_state(
+            db,
+            "last_prop_guard_unlock",
+            {
+                "user_id": int(user["user_id"]),
+                "reason": reason,
+                "prev_lock_reason": prev_reason,
+                "force_peak_reset": force_peak_reset,
+                "ts_utc": int(time.time()),
+            },
+        )
         if fsm is not None and (adapter is None or getattr(adapter, "reconciled", True)):
             fsm.mark_reconciled()
         if sess is None or sess.connection_id is None:
@@ -2017,6 +2212,10 @@ def create_v2_router(require_jwt: Callable[..., dict]) -> APIRouter:
             raise HTTPException(status_code=403, detail="Admin privileges required")
         db = request.app.state.db
         uid = int(user["user_id"])
+        order_limiter: OrderRateLimiter = getattr(request.app.state, "order_rate_limiter", None) or OrderRateLimiter()
+        request.app.state.order_rate_limiter = order_limiter
+        if not order_limiter.check(uid):
+            raise HTTPException(status_code=429, detail="RATE_LIMITED: too many order requests")
         adapter, fsm, _pb, _ctrl, sess = _resolve_ctx(request, user)
         hub: WebSocketHub = request.app.state.ws_hub
 
@@ -2026,10 +2225,15 @@ def create_v2_router(require_jwt: Callable[..., dict]) -> APIRouter:
             raise HTTPException(status_code=404, detail="Proposal not found")
         if prop["status"] != "PENDING":
             raise HTTPException(status_code=409, detail=f"Proposal already {prop['status']}")
+        expires_at = int(prop.get("expires_at_utc") or 0)
+        if expires_at > 0 and expires_at < int(time.time()):
+            quant_repo.update_proposal_status(db, proposal_id, "EXPIRED")
+            raise HTTPException(status_code=410, detail="PROPOSAL_EXPIRED")
 
         lots = float(body.lots) if body is not None else 0.01
         cfg = request.app.state.settings
         effective_env = sess.env if sess is not None else cfg.PIP_ENV
+        _enforce_live_graduation_gate(request, effective_env=effective_env, adapter=adapter, is_shadow=bool((_ctrl or {}).get("shadow", False)))
         if effective_env == "LIVE":
             closed_cnt = _count_closed_trades(db, uid, sess)
             if closed_cnt < cfg.MICRO_LIVE_TRADES_GATE and lots > cfg.MICRO_LIVE_MAX_LOTS:
@@ -2149,6 +2353,10 @@ def create_v2_router(require_jwt: Callable[..., dict]) -> APIRouter:
 
     @router.post("/flatten")
     async def flatten_all(request: Request, body: FlattenRequest, user: Annotated[dict, Depends(require_jwt)]) -> dict[str, Any]:
+        order_limiter: OrderRateLimiter = getattr(request.app.state, "order_rate_limiter", None) or OrderRateLimiter()
+        request.app.state.order_rate_limiter = order_limiter
+        if not order_limiter.check(int(user["user_id"])):
+            raise HTTPException(status_code=429, detail="RATE_LIMITED: too many order requests")
         if body.confirm_token != "CONFIRM_FLATTEN":
             raise HTTPException(status_code=400, detail="2-step confirmation token mismatch")
         adapter, fsm, _pb, u_ctrl, u_sess = _resolve_ctx(request, user)

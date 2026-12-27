@@ -124,14 +124,16 @@ def test_v6_audit_sessions_pending_and_micro_live_cap(tmp_path: Path, monkeypatc
     with TestClient(app) as client:
         app.state.adapter = _LiveMock()
         app.state.fsm.mark_reconciled()
+        app.state.control_state["shadow"] = False
 
-        # Micro-live safety cap blocks 0.05 lot when closed_trades < 30
+        # Graduation Gate + Micro-live safety cap block LIVE quick-order (0.05 lot when closed_trades < 30 / gates unmet)
         r_blk = client.post(
             "/api/v2/quick-order",
             headers=hdr,
             json={"symbol": "XAUUSD", "direction": "BUY", "sizing_mode": "LOTS", "lots": 0.05, "sl_price": 2640.0, "confirm_token": "ok"},
         )
         assert r_blk.status_code == 403
+        assert "GRADUATION_GATE_LOCKED" in r_blk.text
 
         assert client.get("/api/v2/orders/pending", headers=hdr).json()["orders"][0]["order_id"] == 88
         assert client.delete("/api/v2/orders/pending/88", headers=hdr).status_code == 200

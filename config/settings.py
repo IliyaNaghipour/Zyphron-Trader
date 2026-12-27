@@ -33,6 +33,9 @@ class Settings(BaseSettings):
     ALLOW_PUBLIC_USERS: bool = True
     MAX_ACTIVE_BROKER_SESSIONS: int = 25
     BROKER_MASTER_KEY: str = ""
+    JWT_SECRET: str = ""
+    OAUTH_STATE_SECRET: str = ""
+    AUTH_PEPPER: str = ""
     CRYPTO_SYMBOLS: tuple[str, ...] = ("PAXGUSDT", "BTCUSDT", "ETHUSDT", "SOLUSDT")
 
     FRED_API_KEY: str = ""
@@ -51,14 +54,17 @@ class Settings(BaseSettings):
 
     MICRO_LIVE_MAX_LOTS: float = 0.01
     MICRO_LIVE_TRADES_GATE: int = 30
+    MICRO_LIVE_RISK_PCT: float = 0.25
+    SHADOW_SOAK_MIN_WEEKS: int = 8
 
-    AUTO_TRADE_ENABLED: bool = True
+    AUTO_TRADE_ENABLED: bool = False
+    AUTO_TRADE_MAX_RISK_PCT: float = 0.5
     AUTO_TRADE_LOT_SIZE: float = 0.01
     AUTO_TRADE_MAX_POSITIONS: int = 3
     AUTO_TRADE_SYMBOLS: tuple[str, ...] = ("XAUUSD",)
-    AUTO_TRADE_TIMEFRAMES: tuple[str, ...] = ("5m", "15m")
+    AUTO_TRADE_TIMEFRAMES: tuple[str, ...] = ("1m", "5m", "15m", "30m", "1H", "4H")
 
-    SCALP_TRADE_ENABLED: bool = True
+    SCALP_TRADE_ENABLED: bool = False
     SCALP_MAX_CONCURRENT_POSITIONS: int = 2
     SCALP_USE_LIMIT_PULLBACK: bool = True
     SCALP_LIMIT_TTL_SEC: int = 600
@@ -94,6 +100,17 @@ class Settings(BaseSettings):
         if self.PIP_ENV == "DEMO" and "demo" not in name:
             raise ValueError("DEMO requires DB_PATH filename containing 'demo'")
         return self
+
+    def validate_production_secrets(self) -> None:
+        """Fail-fast in production when mandatory cryptographic secrets are missing or weak."""
+        missing: list[str] = []
+        if len(self.BROKER_MASTER_KEY.strip()) < 16:
+            missing.append("BROKER_MASTER_KEY (min 16 chars)")
+        jwt_val = self.JWT_SECRET.strip()
+        if len(jwt_val) < 16:
+            missing.append("JWT_SECRET (min 16 chars)")
+        if missing:
+            raise ValueError(f"Missing or weak required secrets: {', '.join(missing)}")
 
 
 def load_strategies_yaml(path: str | Path = "config/strategies.yaml") -> dict[str, Any]:

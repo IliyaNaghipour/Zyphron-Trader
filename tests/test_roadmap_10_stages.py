@@ -185,10 +185,11 @@ def test_stage6_9_10_endpoints_and_readiness(tmp_path, monkeypatch) -> None:
 
         rr = client.get("/api/v2/readiness", headers=hdrs)
         assert rr.status_code == 200
-        assert len(rr.json()["gates"]) == 7
+        assert len(rr.json()["gates"]) == 8
+        assert any(g["id"] == "shadow_soak_gate" for g in rr.json()["gates"])
 
         rep_cli = evaluate_readiness(cfg, app.state.db)
-        assert len(rep_cli["gates"]) == 7
+        assert len(rep_cli["gates"]) == 8
 
         from storage import repositories as repo
         inserted = repo.insert_execution(

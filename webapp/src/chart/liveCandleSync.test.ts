@@ -38,6 +38,26 @@ describe("liveCandleSync", () => {
     expect(mergedClosed!.close).toBe(2650.1);
   });
 
+  it("distinguishes 1m from 1M and rolls over 1m buckets on 60s boundaries", () => {
+    expect(normalizeChartTf("1m")).toBe("1m");
+    expect(normalizeChartTf("1M")).toBe("1M");
+    expect(normalizeChartTf("1m")).not.toBe(normalizeChartTf("1M"));
+
+    const m1Start = Date.UTC(2026, 11, 17, 10, 37, 0) / 1000;
+    const prev1m = { time: m1Start, open: 2650.0, high: 2650.5, low: 2649.8, close: 2650.2 };
+    // Inside same minute updates existing bar
+    const sameMin = applyLiveTickToBar(prev1m, 2650.9, m1Start + 42, "1m");
+    expect(sameMin).not.toBeNull();
+    expect(sameMin!.time).toBe(m1Start);
+    expect(sameMin!.high).toBe(2650.9);
+    expect(sameMin!.close).toBe(2650.9);
+    // Next minute opens a fresh 1m bucket
+    const nextMin = applyLiveTickToBar(sameMin!, 2651.1, m1Start + 61, "1m");
+    expect(nextMin).not.toBeNull();
+    expect(nextMin!.time).toBe(m1Start + 60);
+    expect(nextMin!.close).toBe(2651.1);
+  });
+
   it("updates all higher timeframes via liveTick and handles small clock skew", () => {
     const h4Start = Date.UTC(2026, 11, 17, 8, 0, 0) / 1000;
     const prev4h = { time: h4Start, open: 2640, high: 2652, low: 2638, close: 2648 };

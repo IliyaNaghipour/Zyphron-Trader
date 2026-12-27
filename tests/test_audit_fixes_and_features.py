@@ -101,8 +101,8 @@ def test_bug01_multiuser_api_isolation_and_ctrader_ledger(tmp_path: Path) -> Non
             },
         )
 
-        # Admin-only endpoints reject non-admin with 403
-        assert client.get("/api/ctrader/auth-url", headers=hdr_user).status_code == 403
+        # Legacy single-admin OAuth endpoint removed (410 Gone); admin-only endpoints reject non-admin with 403
+        assert client.get("/api/ctrader/auth-url", headers=hdr_user).status_code == 410
         assert client.get("/api/v2/readiness", headers=hdr_user).status_code == 403
         assert client.post("/api/v2/proposals/PROP-ADMIN-1/execute", headers=hdr_user).status_code == 403
         assert client.post("/api/v2/proposals/PROP-ADMIN-1/dismiss", headers=hdr_user).status_code == 403
@@ -215,10 +215,15 @@ def test_bug01_quick_order_broadcasts_only_to_caller_user(tmp_path: Path, monkey
         app.state.broadcast_positions = _fake_admin_bc
         app.state.broadcast_positions_for_user = _fake_user_bc
 
+        tok_c = client.post(
+            "/api/v2/trade-preview",
+            headers={"Authorization": f"Bearer {tok_u2}"},
+            json={"symbol": "XAUUSD", "direction": "BUY", "sizing_mode": "RISK_PCT", "risk_pct": 0.5, "entry_price": 2650.0, "sl_price": 2640.0},
+        ).json()["confirm_token"]
         r = client.post(
             "/api/v2/quick-order",
             headers={"Authorization": f"Bearer {tok_u2}"},
-            json={"symbol": "XAUUSD", "direction": "BUY", "risk_pct": 0.5, "sl_price": 2640.0, "confirm_token": "ok"},
+            json={"symbol": "XAUUSD", "direction": "BUY", "risk_pct": 0.5, "sl_price": 2640.0, "confirm_token": tok_c},
         )
         assert r.status_code == 200
         assert called_user == [222333444]
@@ -337,22 +342,33 @@ def test_bug03_usdjpy_crypto_sizing_sl_validation_and_pnl(tmp_path: Path, monkey
 
         app.state.adapter = _StubAdapter()
         app.state.fsm.mark_reconciled()
+        app.state.control_state["shadow"] = False
         app.state.market_data.on_live_spot("BTCUSDT", 94_995.0, 95_005.0, int(datetime.now(timezone.utc).timestamp() * 1000))
         app.state.market_data.on_live_spot("USDJPY", 149.99, 150.01, int(datetime.now(timezone.utc).timestamp() * 1000))
 
         # Crypto exempt from rollover blackout! Invalid SL side rejected with 400!
+        tok_btc_bad = client.post(
+            "/api/v2/trade-preview",
+            headers=hdr,
+            json={"symbol": "BTCUSDT", "direction": "BUY", "sizing_mode": "RISK_PCT", "risk_pct": 1.0, "entry_price": 95000.0, "sl_price": 96000.0},
+        ).json().get("confirm_token", "bad")
         r_bad_sl = client.post(
             "/api/v2/quick-order",
             headers=hdr,
-            json={"symbol": "BTCUSDT", "direction": "BUY", "risk_pct": 1.0, "sl_price": 96_000.0, "confirm_token": "ok"},
+            json={"symbol": "BTCUSDT", "direction": "BUY", "risk_pct": 1.0, "sl_price": 96_000.0, "confirm_token": tok_btc_bad},
         )
         assert r_bad_sl.status_code == 400
 
         # Valid Crypto quick order even during FX rollover blackout
+        tok_btc_ok = client.post(
+            "/api/v2/trade-preview",
+            headers=hdr,
+            json={"symbol": "BTCUSDT", "direction": "BUY", "sizing_mode": "RISK_PCT", "risk_pct": 1.0, "sl_price": 94000.0},
+        ).json()["confirm_token"]
         r_btc = client.post(
             "/api/v2/quick-order",
             headers=hdr,
-            json={"symbol": "BTCUSDT", "direction": "BUY", "risk_pct": 1.0, "sl_price": 94_000.0, "confirm_token": "ok"},
+            json={"symbol": "BTCUSDT", "direction": "BUY", "risk_pct": 1.0, "sl_price": 94_000.0, "confirm_token": tok_btc_ok},
         )
         assert r_btc.status_code == 200
         # Equity 10,000 * 1% = $100 risk / $1000 SL = 0.1 BTC = 1000 volume_cents

@@ -58,7 +58,9 @@ portfolio_guard:
   max_usd_net_exposure_pct: 2.0
 
 catalog_v2:
-  PIP_UNIFIED: {name: "PIP Core Unified Master Ensemble", family: "UNIFIED", timeframes: ["15m", "1h"], regimes: ["TRENDING", "RANGING", "HIGH_VOL_BREAKOUT"], mode: "LIVE", weight: 1.0}
+  PIP_UNIFIED: {name: "PIP Core Unified Master Ensemble", family: "UNIFIED", timeframes: ["1m", "5m", "15m", "30m", "1H", "4H", "1D"], regimes: ["TRENDING", "RANGING", "HIGH_VOL_BREAKOUT"], mode: "SHADOW", weight: 1.0}
+  TREND_PULLBACK_LIMIT: {name: "Trend Pullback Limit (Dynamic All-TF)", family: "SINGLE_ENGINE", timeframes: ["1m", "5m", "15m", "30m", "1H", "4H", "1D"], regimes: ["TRENDING"], mode: "SHADOW", weight: 0.0}
+  SESSION_BREAKOUT_RETEST: {name: "Session Range Breakout-Retest (Dynamic All-TF)", family: "SINGLE_ENGINE", timeframes: ["1m", "5m", "15m", "30m", "1H", "4H", "1D"], regimes: ["TRENDING", "HIGH_VOL_BREAKOUT"], mode: "SHADOW", weight: 0.0}
   S1: {name: "PIP 5.3 SMC OB/123", family: "CORE", timeframes: ["15m", "1h"], regimes: ["TRENDING", "HIGH_VOL_BREAKOUT"], mode: "OFF", weight: 0.35}
   S2: {name: "Asian Range Breakout", family: "CORE", timeframes: ["5m"], regimes: ["TRENDING", "HIGH_VOL_BREAKOUT"], mode: "OFF", weight: 0.25}
   S3: {name: "Bollinger/Sweep Mean Reversion", family: "CORE", timeframes: ["15m"], regimes: ["RANGING"], mode: "OFF", weight: 0.15}

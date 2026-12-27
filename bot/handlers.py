@@ -148,7 +148,7 @@ def build_main_reply_keyboard(webapp_url: str) -> ReplyKeyboardMarkup:
     brokers_url = f"{webapp_url}{sep}tab=brokers"
     return ReplyKeyboardMarkup(
         keyboard=[
-            [KeyboardButton(text="🚀 ترمینال PIP", web_app=WebAppInfo(url=webapp_url))],
+            [KeyboardButton(text="🚀 ترمینال Zyphron Trader", web_app=WebAppInfo(url=webapp_url))],
             [KeyboardButton(text=BTN_STATUS), KeyboardButton(text=BTN_RISK), KeyboardButton(text=BTN_CHART)],
             [KeyboardButton(text=BTN_BACKTEST), KeyboardButton(text="🔗 بروکر", web_app=WebAppInfo(url=brokers_url)), KeyboardButton(text=BTN_HELP)],
         ],
@@ -193,16 +193,17 @@ async def configure_bot_ui(bot: Any, webapp_url: str) -> None:
         await bot.set_my_commands(commands=get_bot_commands())
     if hasattr(bot, "set_my_short_description"):
         await bot.set_my_short_description(
-            short_description="ترمینال ترید الگوریتمی PIP Core 5.3 · قفل ضد-هج · هیت‌مپ واقعی 2021→الان"
+            short_description="ترمینال ترید الگوریتمی Zyphron Trader · مدیریت ریسک سخت · هیت‌مپ و بروکر زنده"
         )
     if hasattr(bot, "set_my_description"):
         await bot.set_my_description(
             description=(
-                "PIP Core 5.3 — دستیار و ترمینال ترید هوشمند\n"
+                "Zyphron Trader — دستیار و ترمینال ترید هوشمند\n"
                 "• قفل سخت ضد-هج و ریسک‌فری واقعی (پوشش اسپرد و کمیسیون)\n"
                 "• بکتست ۶ ساله واقعی (2021→الان) و گیتینگ خودکار سشن‌ها\n"
                 "• هیت‌مپ احتمالی دوطرفه بدون دیتای ساختگی\n"
-                "• مدیریت کامل بروکرها، نمادهای فارکس، نفت و شاخص‌ها"
+                "• مدیریت کامل بروکرها، نمادهای فارکس، نفت، شاخص‌ها و کریپتو\n"
+                "⚠️ هشدار ریسک: معاملات مالی با اهرم دارای ریسک بالای از دست رفتن سرمایه است."
             )
         )
 
@@ -318,7 +319,7 @@ def build_dispatcher(
         strat_url = f"{webapp_url}{sep}tab=strategies"
         inline_kb = InlineKeyboardMarkup(
             inline_keyboard=[
-                [InlineKeyboardButton(text="🚀 باز کردن ترمینال PIP 5.3", web_app=WebAppInfo(url=webapp_url))],
+                [InlineKeyboardButton(text="🚀 باز کردن ترمینال Zyphron Trader", web_app=WebAppInfo(url=webapp_url))],
                 [
                     InlineKeyboardButton(text="📂 معاملات و تاریخچه", web_app=WebAppInfo(url=orders_url)),
                     InlineKeyboardButton(text="🧠 هوش و هیت‌مپ", web_app=WebAppInfo(url=strat_url)),
@@ -327,13 +328,14 @@ def build_dispatcher(
             ]
         )
         welcome = (
-            "👋 به <b>PIP Core 5.3</b> خوش آمدید!\n\n"
+            "👋 به <b>Zyphron Trader</b> خوش آمدید!\n\n"
             "ترمینال معاملاتی الگوریتمی شما آماده است:\n"
             "• 🛡 <b>قفل سخت ضد-هج</b> (حداکثر ۱ جهت فعال در هر نماد)\n"
             "• 🔒 <b>ریسک‌فری واقعی</b> (پوشش کامل اسپرد و کمیسیون)\n"
             "• 🎯 <b>هیت‌مپ واقعی 2021→الان</b> (دوطرفه و بدون دیتای ماک)\n"
-            "• 🌍 <b>پشتیبانی از نمادهای بروکر</b> (طلا، جفت‌ارزها، نفت، داوجونز، نزدک…)\n\n"
-            "دکمه <b>«ترمینال PIP»</b> همیشه در کنار کادر تایپ و زیر همین چت فعال است — دیگر نیازی به ارسال /start ندارید."
+            "• 🌍 <b>پشتیبانی از نمادهای بروکر</b> (طلا، فارکس، نفت، شاخص‌ها و کریپتو)\n\n"
+            "⚠️ <b>هشدار ریسک مالی:</b> معاملات فارکس/طلا/کریپتو با اهرم دارای ریسک بالای زیان است؛ مسئولیت تصمیم‌های معاملاتی با کاربر است.\n\n"
+            "دکمه <b>«ترمینال Zyphron Trader»</b> همیشه در پایین چت فعال است."
         )
         try:
             await msg.answer(welcome, parse_mode="HTML", reply_markup=build_main_reply_keyboard(webapp_url))
@@ -344,7 +346,7 @@ def build_dispatcher(
     @router.message(Command("help"))
     async def cmd_help(msg: Message) -> None:
         lines = [
-            "📖 راهنمای دستورات PIP Core 5.3:",
+            "📖 راهنمای دستورات Zyphron Trader:",
             "/status — وضعیت زنده اتصال بروکر و حساب",
             "/risk — خلاصه ریسک، Prop-Guard و سشن فعال",
             "/stats — آمار واقعی معاملات ثبت‌شده در بروکر",
@@ -352,10 +354,12 @@ def build_dispatcher(
             "/mtf — ماتریس روند ۷ تایم‌فریم",
             "/backtest — نتایج بکتست ۶ ساله واقعی (2021→الان)",
             "/brokers — لیست و مدیریت بروکرهای متصل",
-            "/connect — اتصال سریع بروکر جدید",
+            "/connect — اتصال سریع بروکر جدید (cTrader / Binance / Bybit)",
             "/autotrade — روشن/خاموش کردن معامله خودکار",
             "/scalp — روشن/خاموش کردن اسکلپ ۵دقیقه",
             "/pause · /shadow · /unlock · /flatten — دستورات کنترلی (تایید ۲مرحله‌ای)",
+            "",
+            "⚠️ هشدار ریسک: این ابزار مشاوره سرمایه‌گذاری نیست و معاملات دارای ریسک بالای از دست رفتن سرمایه است.",
         ]
         await msg.answer("\n".join(lines), reply_markup=build_main_reply_keyboard(webapp_url))
 
@@ -496,7 +500,7 @@ def build_dispatcher(
         eq = u_ad.get_equity() if u_ad is not None else 0.0
         feed = getattr(u_ad, "feed_source", "CTRADER" if u_ad is not None else "NOT_CONNECTED")
         await msg.answer(
-            f"PIP Core 5.3 [{u_env}] · {feed}\n"
+            f"Zyphron Trader [{u_env}] · {feed}\n"
             f"XAUUSD: {px} | Regime: {reg}\n"
             f"Feed: {'UP' if brk else 'OFF'} | Reconciled: {rec} | Trading: {trd}\n"
             f"Equity: ${eq:.2f} | Open Positions: {pos_cnt}\n"
@@ -564,7 +568,7 @@ def build_dispatcher(
         if not bars:
             await msg.answer("No candles loaded yet.")
             return
-        png = await anyio.to_thread.run_sync(render_chart_snapshot_png, bars, "XAUUSD 15m (PIP 5.3)", zones)
+        png = await anyio.to_thread.run_sync(render_chart_snapshot_png, bars, "XAUUSD 15m (Zyphron Trader)", zones)
         await msg.answer_photo(
             photo=BufferedInputFile(png, filename="xauusd_15m.png"),
             caption=f"XAUUSD 15m | Regime: {market_data.regime_name} | Last: {market_data.last_price()}",
@@ -784,6 +788,21 @@ def build_dispatcher(
         await cb.answer("Proposal dismissed.", show_alert=False)
         if cb.message:
             await cb.message.edit_reply_markup(reply_markup=None)
+
+    @router.message(F.text.startswith("/"))
+    async def cmd_unknown_fallback(msg: Message) -> None:
+        await msg.answer(
+            "دستور ناشناخته است در Zyphron Trader.\n"
+            "برای دیدن لیست دستورات /help را بزنید یا از دکمه‌های منوی پایین استفاده کنید.",
+            reply_markup=build_main_reply_keyboard(webapp_url),
+        )
+
+    @router.message(F.text)
+    async def msg_unknown_text_fallback(msg: Message) -> None:
+        await msg.answer(
+            "سلام! در Zyphron Trader برای دریافت وضعیت، ریسک، چارت یا راهنما از دکمه‌های پایین صفحه یا دستور /help استفاده کنید.",
+            reply_markup=build_main_reply_keyboard(webapp_url),
+        )
 
     dp.include_router(router)
     return dp

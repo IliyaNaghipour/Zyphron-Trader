@@ -67,7 +67,7 @@ def test_real_api_endpoints_and_persistent_control(tmp_path):
         assert len(body["bars"]) == 100 and body["symbol"] == "XAUUSD" and len(body["equity_curve"]) == 100
 
         r_m = client.get("/api/mtf", headers=hdr)
-        assert r_m.status_code == 200 and len(r_m.json()["rows"]) == 7
+        assert r_m.status_code == 200 and len(r_m.json()["rows"]) == 9
 
         r_s = client.get("/api/stats", headers=hdr)
         assert r_s.status_code == 200 and "net_profit" in r_s.json()

@@ -454,6 +454,7 @@ export interface TradePreviewResponse {
   news_blocked: boolean;
   news_reason: string | null;
   rollover_blocked: boolean;
+  confirm_token?: string;
 }
 
 export interface MarketGuardrailsResponse {
@@ -1045,9 +1046,10 @@ export const apiClient = {
       locked: boolean;
       lock_reason: string | null;
     }>("/api/v2/prop-guard"),
-  unlockPropGuard: () =>
+  unlockPropGuard: (reason = "Manual admin review", forcePeakReset = false) =>
     apiFetch<{ ok: boolean; locked: boolean; start_equity: number }>("/api/v2/prop-guard/unlock", {
       method: "POST",
+      body: JSON.stringify({ reason, force_peak_reset: forcePeakReset }),
     }),
   getPendingOrders: () => apiFetch<{ orders: Record<string, unknown>[] }>("/api/v2/orders/pending"),
   cancelPendingOrder: (orderId: number) =>

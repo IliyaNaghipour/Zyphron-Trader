@@ -53,25 +53,18 @@ class PropFirmCircuitBreaker:
         self.lock_reason = lock_reason
 
     def _effective_limits_usd(self) -> tuple[float, float]:
-        daily_pct_usd = (self.start_equity * self.max_daily_loss_pct) / 100.0 if self.start_equity > 0 else 0.0
-        dd_pct_usd = (self.peak_equity * self.max_dd_pct) / 100.0 if self.peak_equity > 0 else 0.0
-        if 0 < self.start_equity < self.small_account_threshold_usd and self.min_daily_loss_usd > 0:
-            daily_usd = max(daily_pct_usd, self.min_daily_loss_usd)
-        else:
-            daily_usd = daily_pct_usd
-        if 0 < self.peak_equity < self.small_account_threshold_usd and self.min_max_dd_usd > 0:
-            dd_usd = max(dd_pct_usd, self.min_max_dd_usd)
-        else:
-            dd_usd = dd_pct_usd
+        # Strictly percentage-based limits (no small-account USD floor override).
+        daily_usd = (self.start_equity * self.max_daily_loss_pct) / 100.0 if self.start_equity > 0 else 0.0
+        dd_usd = (self.peak_equity * self.max_dd_pct) / 100.0 if self.peak_equity > 0 else 0.0
         return daily_usd, dd_usd
 
-    def unlock(self, day_utc: str, current_equity: float) -> PropGuardStatus:
-        """Reset daily lock & re-anchor baseline to current_equity so trading can resume cleanly."""
+    def unlock(self, day_utc: str, current_equity: float, *, reset_peak: bool = False) -> PropGuardStatus:
+        """Reset daily lock cleanly; preserve peak_equity on MAX_DD unless reset_peak=True."""
         eq = float(current_equity)
         self.day_utc = day_utc
         if eq > 0:
             self.start_equity = eq
-            if self.lock_reason and "MAX_DD" in self.lock_reason:
+            if reset_peak:
                 self.peak_equity = eq
             elif self.peak_equity < eq:
                 self.peak_equity = eq

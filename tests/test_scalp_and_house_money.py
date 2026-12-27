@@ -148,9 +148,11 @@ def test_scalp_endpoint_house_money_api_and_e2e_execution(tmp_path: Path, monkey
         TELEGRAM_ADMIN_ID="805602761",
         TELEGRAM_BOT_TOKEN="",
         TELEGRAM_WEBHOOK_SECRET="z" * 32,
+        BROKER_MASTER_KEY="test-master-key-32-bytes-minimum!",
+        JWT_SECRET="test-jwt-secret-32-bytes-minimum!",
         SCALP_TRADE_ENABLED=True,
     )
-    tok = create_session_jwt(805602761, "z" * 32, ttl_sec=600)
+    tok = create_session_jwt(805602761, cfg.JWT_SECRET, ttl_sec=600)
     hdr = {"Authorization": f"Bearer {tok}"}
     app = create_app(cfg, csv_path=str(tmp_path / "missing.csv"), enable_live_feed=False)
 
@@ -177,6 +179,7 @@ def test_scalp_endpoint_house_money_api_and_e2e_execution(tmp_path: Path, monkey
     with TestClient(app) as client:
         app.state.adapter = _MockAd()
         app.state.fsm.mark_reconciled()
+        app.state.control_state["shadow"] = False
         app.state.market_data.load_bars_batch("XAUUSD", "5m", bars_5m)
 
         r_hm = client.get("/api/v2/house-money", headers=hdr)
@@ -184,11 +187,14 @@ def test_scalp_endpoint_house_money_api_and_e2e_execution(tmp_path: Path, monkey
         assert r_hm.json()["principal_floor_usd"] == 250.0
         assert r_hm.json()["lots"] == 0.01
 
+        # Safe default: scalp_trade starts False -> toggles True -> False -> True
         r_tog = client.post("/api/control/scalp-trade", headers=hdr)
         assert r_tog.status_code == 200
-        assert r_tog.json()["scalp_trade"] is False
+        assert r_tog.json()["scalp_trade"] is True
         r_tog2 = client.post("/api/control/scalp-trade", headers=hdr)
-        assert r_tog2.json()["scalp_trade"] is True
+        assert r_tog2.json()["scalp_trade"] is False
+        r_tog3 = client.post("/api/control/scalp-trade", headers=hdr)
+        assert r_tog3.json()["scalp_trade"] is True
 
         # Trigger scalp evaluation directly via patched GoldScalpStrategy
         orig_eval = GoldScalpStrategy.evaluate

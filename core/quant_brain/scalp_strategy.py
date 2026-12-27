@@ -137,9 +137,12 @@ class GoldScalpStrategy:
                 conf = 78.0 + (4.0 if feat.is_killzone else 0.0)
                 reasons.append("Bearish M5 EMA20 Pullback + 1H/4H HTF")
 
-        # Liquid window + minimum ATR volatility check (avoid illiquid chop & fee drag)
+        # Liquid window + TF-scaled minimum ATR volatility check (1m & 5m supported!)
+        tf_raw = (timeframe or "5m").strip()
+        tf_norm = "1M" if tf_raw == "1M" else tf_raw.lower()
         in_liquid_window = 7 <= feat.utc_hour <= 20
-        low_atr = sym_u.startswith("XAU") and 0.0 < feat.atr14 < 1.5
+        xau_min_atr = 0.30 if tf_norm == "1m" else 1.5
+        low_atr = sym_u.startswith("XAU") and 0.0 < feat.atr14 < xau_min_atr
         filter_reason: str | None = None
         final_dir = cand_dir
 
@@ -186,7 +189,7 @@ class GoldScalpStrategy:
 
         digits = 2 if sym_u.startswith("XAU") else (3 if sym_u.startswith("XAG") or "JPY" in sym_u else 5)
         entry = round(feat.close, digits)
-        min_sl = 2.0 if sym_u.startswith("XAU") else 0.0010
+        min_sl = (0.80 if tf_norm == "1m" else 2.0) if sym_u.startswith("XAU") else 0.0010
         sl_dist = max(min_sl, atr_safe * 2.2) if sym_u.startswith("XAU") else max(min_sl, atr_safe * 2.0)
         sl_dir = final_dir if final_dir != 0 else (cand_dir if cand_dir != 0 else 1)
 

@@ -166,7 +166,7 @@ def test_android_otp_endpoints_and_telegram_non_regression(tmp_path):
         msg_normal = _FakeMessage("/start", admin_id, first_name="Boss")
         asyncio.run(cmd_start(msg_normal))
         assert len(msg_normal.replies) == 2
-        assert "PIP Core 5.3" in msg_normal.replies[0]["text"]
+        assert "Zyphron Trader" in msg_normal.replies[0]["text"]
         assert msg_normal.replies[0].get("reply_markup") is not None
 
         # B. Telegram bot /start with invalid login challenge never crashes

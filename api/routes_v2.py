@@ -367,6 +367,46 @@ def _resolve_ctx(request: Request, user: dict[str, Any]) -> tuple[Any, Any, Any,
 def create_v2_router(require_jwt: Callable[..., dict]) -> APIRouter:
     router = APIRouter(prefix="/api/v2")
 
+    @router.get("/legal")
+    async def get_legal_and_faq() -> dict[str, Any]:
+        """Public Risk Disclosure, Terms, Privacy & FAQ for Zyphron Trader."""
+        return {
+            "brand": "Zyphron Trader",
+            "version": "2.0.1",
+            "risk_disclosure": {
+                "fa": "معاملات فارکس، طلا و رمزارز با اهرم دارای ریسک بالای از دست رفتن تمام یا بخشی از سرمایه است. عملکرد گذشته و بکتست تضمین‌کننده سود آینده نیست. این سامانه مشاوره سرمایه‌گذاری ارائه نمی‌دهد.",
+                "en": "Leveraged trading in FX, Gold, and Crypto carries a high risk of loss. Past performance and backtests do not guarantee future results. This software does not constitute financial advice.",
+            },
+            "terms": {
+                "fa": "استفاده از Zyphron Trader به معنای پذیرش کامل مسئولیت تصمیم‌های معاملاتی، بررسی صحت اتصال بروکر و رعایت سقف ریسک شخصی است.",
+                "en": "Using Zyphron Trader implies full user responsibility for all trading decisions, broker connectivity verification, and personal risk limits.",
+            },
+            "privacy": {
+                "fa": "کلیدهای API و توکن‌های OAuth با رمزنگاری سمت سرور ذخیره می‌شوند و فقط برای اتصال حساب شخصی کاربر استفاده می‌گردند.",
+                "en": "API keys and OAuth tokens are encrypted at rest and used strictly to connect the authenticated user's own broker account.",
+            },
+            "faq": [
+                {
+                    "q_fa": "چرا معامله خودکار در حالت پیش‌فرض خاموش است؟",
+                    "a_fa": "برای ایمنی سرمایه، پیش‌فرض سامانه auto_trade=False و shadow=True است تا فقط با تأیید آگاهانه کاربر فعال شود.",
+                    "q_en": "Why is auto-trading disabled by default?",
+                    "a_en": "For capital safety, auto_trade defaults to False and shadow to True until explicitly enabled by the user.",
+                },
+                {
+                    "q_fa": "گیت Graduation چه زمانی باز می‌شود؟",
+                    "a_fa": "برای اجرای سفارش لایو، تمام ۸ گیت شامل حداقل ۸ هفته Shadow/Demo، نبود orphan/duplicate و سلامت اتصال باید پاس شوند.",
+                    "q_en": "When does the Live Graduation Gate unlock?",
+                    "a_en": "Live execution requires all 8 gates to pass, including >= 8 weeks of shadow/demo soak, clean reconciliation, and healthy OAuth.",
+                },
+                {
+                    "q_fa": "آیا برای تغییر نسخه بات نیاز به نصب مجدد APK هست؟",
+                    "a_fa": "خیر. تغییرات وب‌اپ و سرور بلافاصله در اپ نمایش داده می‌شوند و آپدیت‌های جدید APK نیز از داخل بخش مرکز کنترل قابل نصب هستند.",
+                    "q_en": "Do server/webapp updates require reinstalling the APK?",
+                    "a_en": "No. Webapp and server updates reflect immediately; new native APK releases can be installed from the Hub.",
+                },
+            ],
+        }
+
     @router.get("/watchlist")
     async def get_watchlist(
         request: Request,

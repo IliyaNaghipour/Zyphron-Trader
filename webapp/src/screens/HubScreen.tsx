@@ -948,6 +948,32 @@ export function HubScreen({
                 {lang === "fa" ? "خروج از حساب کاربری" : "Sign Out"}
               </button>
             )}
+
+            <details className="card" style={{ marginTop: 10, padding: 12, fontSize: 11.5, color: "var(--text-2)", lineHeight: 1.65 }}>
+              <summary style={{ cursor: "pointer", fontWeight: 700, color: "var(--text-1)" }}>
+                {lang === "fa" ? "⚖️ افشای ریسک، قوانین و سوالات متداول (Zyphron Trader)" : "⚖️ Risk Disclosure, Terms & FAQ (Zyphron Trader)"}
+              </summary>
+              <div style={{ marginTop: 8, display: "flex", flexDirection: "column", gap: 6 }}>
+                <div>
+                  <strong style={{ color: "var(--warn)" }}>{lang === "fa" ? "هشدار ریسک:" : "Risk Warning:"}</strong>{" "}
+                  {lang === "fa"
+                    ? "معاملات با اهرم در طلا، فارکس و رمزارز دارای ریسک بالای زیان است. بکتست و آمار گذشته تضمینی برای سود آینده نیست."
+                    : "Leveraged trading carries a high risk of loss. Backtests and historical metrics do not guarantee future profits."}
+                </div>
+                <div>
+                  <strong style={{ color: "var(--text-1)" }}>{lang === "fa" ? "حریم خصوصی و قوانین:" : "Privacy & Terms:"}</strong>{" "}
+                  {lang === "fa"
+                    ? "توکن‌های بروکر به‌صورت رمزنگاری‌شده ذخیره می‌شوند. مسئولیت تصمیم‌های معاملاتی و فعال‌سازی معامله خودکار بر عهده کاربر است."
+                    : "Broker tokens are encrypted at rest. Users remain solely responsible for all trading decisions and enabling auto-trading."}
+                </div>
+                <div>
+                  <strong style={{ color: "var(--text-1)" }}>{lang === "fa" ? "پیش‌فرض ایمنی:" : "Safety Defaults:"}</strong>{" "}
+                  {lang === "fa"
+                    ? "معامله خودکار و One-Click به‌صورت پیش‌فرض خاموش هستند و اجرای لایو نیازمند عبور از ۸ گیت Graduation و دوره Shadow است."
+                    : "Auto-trade and One-Click default OFF. Live execution requires passing all 8 Graduation Gates and the Shadow soak period."}
+                </div>
+              </div>
+            </details>
           </div>
         </div>
       )}

@@ -1,6 +1,8 @@
 """Phase A+B tests: Quant Brain purity, zero-lookahead features, synthesizer, online learner, all-TF, & API."""
 from __future__ import annotations
 
+import time
+
 import ast
 import math
 from pathlib import Path
@@ -212,8 +214,8 @@ def test_learning_status_market_status_and_phase_c_proposals(tmp_path: Path, mon
                 "news_guard_ok": True,
                 "reasons": ["Trigger=BB_MEAN_REVERSION"],
                 "status": "PENDING",
-                "created_at_utc": 1700000000,
-                "expires_at_utc": 1700001800,
+                "created_at_utc": int(time.time()),
+                "expires_at_utc": int(time.time()) + 1800,
             },
         )
         r_list = client.get("/api/v2/proposals?status=PENDING", headers=hdr)

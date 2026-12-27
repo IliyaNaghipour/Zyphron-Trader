@@ -33,8 +33,9 @@ def run_nightly_maintenance(
     db = Database(db_path)
     db.init_schema()
     try:
-        db.checkpoint_truncate()
         auth_cleanup = auth_sessions_repo.cleanup_expired_auth_rows(db)
+        pruned = quant_repo.prune_old_telemetry(db)
+        db.checkpoint_truncate()
         bdir = Path(backup_dir)
         bdir.mkdir(parents=True, exist_ok=True)
         dst = bdir / f"{Path(db_path).stem}_{stamp}.db"
@@ -52,23 +53,46 @@ def run_nightly_maintenance(
             ).fetchone()
             trades = int(row["cnt"]) if row else 0
             net_pl = round(float(row["net"]), 2) if row else 0.0
+            eq_rows = c.execute(
+                "SELECT equity FROM account_equity_snapshots ORDER BY ts_utc ASC, id ASC"
+            ).fetchall()
+
+        peak_eq = 0.0
+        max_dd_pct = 0.0
+        for r in eq_rows:
+            eq_val = float(r["equity"] or 0.0)
+            if eq_val > peak_eq:
+                peak_eq = eq_val
+            if peak_eq > 0:
+                dd_pct = ((peak_eq - eq_val) / peak_eq) * 100.0
+                if dd_pct > max_dd_pct:
+                    max_dd_pct = dd_pct
+        max_dd_pct = round(max_dd_pct, 2)
 
         rep = {
             "day_utc": day_utc,
             "trades": trades,
             "net_pl": net_pl,
-            "max_dd_pct": 0.0,
+            "max_dd_pct": max_dd_pct,
             "backup_path": str(dst),
             "sent_at_utc": int(time.time()),
             "auth_cleanup": auth_cleanup,
+            "pruned": pruned,
         }
         quant_repo.upsert_nightly_report(db, rep)
 
         if bot_token and chat_id:
             try:
+                pruned_total = sum(pruned.values())
                 httpx.post(
                     f"https://api.telegram.org/bot{bot_token}/sendMessage",
-                    json={"chat_id": int(chat_id), "text": f"Nightly Maintenance ({day_utc}): trades={trades}, net_pl=${net_pl}, backup={dst.name}"},
+                    json={
+                        "chat_id": int(chat_id),
+                        "text": (
+                            f"Nightly Maintenance ({day_utc}): trades={trades}, net_pl=${net_pl}, "
+                            f"max_dd={max_dd_pct}%, pruned={pruned_total}, backup={dst.name}"
+                        ),
+                    },
                     timeout=10.0,
                 )
             except Exception:

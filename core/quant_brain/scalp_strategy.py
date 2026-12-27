@@ -50,6 +50,17 @@ class GoldScalpStrategy:
     STRATEGY_ID = "PIP_SCALP"
     NAME = "XAUUSD M5 Early-RF Scalper"
 
+    def __init__(
+        self,
+        allowed_sessions: tuple[str, ...] = SCALP_ACTIVE_SESSIONS,
+        max_spread_atr_ratio: float = 0.12,
+        block_trending_london: bool = True,
+    ) -> None:
+        norm_sessions = tuple(s.strip().upper() for s in allowed_sessions if s and s.strip())
+        self.allowed_sessions = norm_sessions or SCALP_ACTIVE_SESSIONS
+        self.max_spread_atr_ratio = max(0.0, float(max_spread_atr_ratio))
+        self.block_trending_london = bool(block_trending_london)
+
     def evaluate(
         self,
         feat: QuantFeatureBar,
@@ -58,6 +69,7 @@ class GoldScalpStrategy:
         news_reason: str | None = None,
         timeframe: str = "5m",
         symbol: str = "XAUUSD",
+        spread_pts: float | None = None,
     ) -> ScalpEvaluation:
         sym_u = symbol.upper()
         atr_safe = max(0.30, feat.atr14) if feat.atr14 > 0 else 1.5
@@ -131,12 +143,28 @@ class GoldScalpStrategy:
         filter_reason: str | None = None
         final_dir = cand_dir
 
+        sess_u = (feat.session or "").strip().upper()
+        max_spread = self.max_spread_atr_ratio * feat.atr14
+        wide_spread = (
+            spread_pts is not None
+            and spread_pts > 0
+            and self.max_spread_atr_ratio > 0
+            and feat.atr14 > 0
+            and spread_pts > max_spread
+        )
+
         if not in_liquid_window:
             final_dir = 0
             filter_reason = f"SCALP_ILLIQUID_HOUR:{feat.utc_hour:02d}UTC"
+        elif sess_u not in self.allowed_sessions:
+            final_dir = 0
+            filter_reason = f"SCALP_OFF_SESSION:{feat.session}"
         elif low_atr:
             final_dir = 0
             filter_reason = f"SCALP_LOW_ATR:{feat.atr14:.2f}"
+        elif wide_spread:
+            final_dir = 0
+            filter_reason = f"SCALP_WIDE_SPREAD:{spread_pts:.2f}>{max_spread:.2f}"
         elif news_blocked:
             final_dir = 0
             filter_reason = news_reason or "NEWS_BLOCKED"
@@ -152,6 +180,9 @@ class GoldScalpStrategy:
         elif feat.htf_d1_warm and setup_name == "SCALP_BB_MR" and feat.htf_d1_trend == -cand_dir:
             final_dir = 0
             filter_reason = f"MTF_D1_COUNTER_TREND(d1={feat.htf_d1_trend:+d})"
+        elif self.block_trending_london and sess_u == "LONDON" and feat.regime == "TRENDING":
+            final_dir = 0
+            filter_reason = "SCALP_GATED_LONDON_TRENDING"
 
         digits = 2 if sym_u.startswith("XAU") else (3 if sym_u.startswith("XAG") or "JPY" in sym_u else 5)
         entry = round(feat.close, digits)

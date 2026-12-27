@@ -6,21 +6,29 @@
     <meta name="theme-color" content="#0b0e11" />
     <title>PIP Core 5.3 — ترمینال هوشمند</title>
     <link rel="manifest" href="/manifest.json" />
-    <link rel="preconnect" href="https://fonts.googleapis.com" />
-    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
-    <link href="https://fonts.googleapis.com/css2?family=Vazirmatn:wght@400;500;600;700;800&display=swap" rel="stylesheet" />
+    <link rel="preload" href="/fonts/vazirmatn-arabic-wght.woff2" as="font" type="font/woff2" crossorigin />
+    <link rel="preload" href="/fonts/vazirmatn-latin-wght.woff2" as="font" type="font/woff2" crossorigin />
     <script>
       (function () {
         var isCapNative = Boolean(window.Capacitor && typeof window.Capacitor.isNativePlatform === "function" && window.Capacitor.isNativePlatform());
-        var isZyphronApk = navigator.userAgent.indexOf("ZyphronTraderAndroid") !== -1;
+        var isZyphronApk = (navigator.userAgent || "").indexOf("ZyphronTraderAndroid") !== -1;
         if (!isCapNative && !isZyphronApk) {
-          document.write('<script src="https://telegram.org/js/telegram-web-app.js"><\/script>');
+          var s = document.createElement("script");
+          s.src = "https://telegram.org/js/telegram-web-app.js";
+          s.async = true;
+          s.defer = true;
+          s.onerror = function () {};
+          document.head.appendChild(s);
         }
       })();
     </script>
   </head>
   <body style="margin:0;padding:0;background:#070a0f;color:#eef2f7;overflow:hidden;">
-    <div id="root"></div>
+    <div id="root">
+      <div style="min-height:100dvh;display:flex;align-items:center;justify-content:center;color:#94a3b8;font-family:system-ui,-apple-system,Tahoma,sans-serif;font-size:13px;">
+        در حال بارگذاری Zyphron Trader…
+      </div>
+    </div>
     <script type="module" src="/src/main.tsx"></script>
   </body>
 </html>

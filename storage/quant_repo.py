@@ -466,3 +466,27 @@ def get_predictive_shadow_summary(db: Database, symbol: Optional[str] = None) ->
         "opposing_win_rate_pct": wr_opp,
         "opposing_pf": pf_opp,
     }
+
+
+def prune_old_telemetry(
+    db: Database,
+    macro_retain_days: int = 30,
+    shadow_retain_days: int = 90,
+    eq_retain_days: int = 90,
+    now: Optional[int] = None,
+) -> dict[str, int]:
+    """Prune high-growth telemetry tables under the single-writer lock to protect the 2 GB VPS."""
+    now_sec = int(time.time()) if now is None else int(now)
+    macro_cutoff = now_sec - max(1, int(macro_retain_days)) * 86_400
+    shadow_cutoff = now_sec - max(1, int(shadow_retain_days)) * 86_400
+    eq_cutoff = now_sec - max(1, int(eq_retain_days)) * 86_400
+    with db.write() as c:
+        macro_del = c.execute("DELETE FROM macro_snapshots WHERE ts_utc < ?", (macro_cutoff,)).rowcount
+        shadow_del = c.execute("DELETE FROM predictive_shadow_logs WHERE created_at_utc < ?", (shadow_cutoff,)).rowcount
+        eq_del = c.execute("DELETE FROM account_equity_snapshots WHERE ts_utc < ?", (eq_cutoff,)).rowcount
+        c.execute("PRAGMA optimize;")
+    return {
+        "macro_snapshots": max(0, int(macro_del or 0)),
+        "predictive_shadow_logs": max(0, int(shadow_del or 0)),
+        "account_equity_snapshots": max(0, int(eq_del or 0)),
+    }

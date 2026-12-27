@@ -1,0 +1,64 @@
+name: CI
+
+on:
+  push:
+    branches: [main, master]
+  pull_request:
+    branches: [main, master]
+
+jobs:
+  backend:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: astral-sh/setup-uv@v5
+      - name: Install Python 3.12 and dependencies
+        run: |
+          uv python install 3.12
+          uv sync --frozen || uv sync
+      - name: Enforce LF line endings and core purity
+        run: |
+          python3 - <<'PY'
+          import ast, sys
+          from pathlib import Path
+          bad_crlf = []
+          for pat in ("core/**/*.py", "fundamental/**/*.py", "api/**/*.py", "storage/**/*.py", "storage/**/*.sql", "scripts/*.sh"):
+              for p in Path(".").glob(pat):
+                  if b"\r" in p.read_bytes():
+                      bad_crlf.append(str(p))
+          if bad_crlf:
+              print("CRLF detected:", bad_crlf)
+              sys.exit(1)
+          forbidden = {"ctrader_open_api", "fastapi", "aiogram", "pandas", "talib"}
+          for d in ("core", "fundamental"):
+              for p in Path(d).rglob("*.py"):
+                  tree = ast.parse(p.read_text(encoding="utf-8"))
+                  for n in ast.walk(tree):
+                      if isinstance(n, ast.Import):
+                          for a in n.names:
+                              if a.name.split(".")[0] in forbidden:
+                                  print(f"Forbidden import {a.name} in {p}")
+                                  sys.exit(1)
+                      elif isinstance(n, ast.ImportFrom) and n.module and n.module.split(".")[0] in forbidden:
+                          print(f"Forbidden import {n.module} in {p}")
+                          sys.exit(1)
+          print("LF + AST purity OK")
+          PY
+      - name: Run pytest suite
+        run: uv run pytest -q -k "not test_mplfinance_memory_stability"
+
+  webapp:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: webapp
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: npm
+          cache-dependency-path: webapp/package-lock.json
+      - run: npm ci --no-audit --no-fund
+      - run: npm run build
+      - run: npm test

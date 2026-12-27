@@ -118,8 +118,12 @@ export function OrderTicketSheet({
 
   const warnings: string[] = [];
   if (preview?.error) warnings.push(preview.error);
-  if (preview?.news_blocked && preview.news_reason) warnings.push(`News Guard: ${preview.news_reason}`);
-  if (preview?.rollover_blocked) warnings.push("FX Rollover Blackout active");
+  if (preview?.news_blocked && preview.news_reason) {
+    warnings.push(lang === "fa" ? `محافظ خبر: ${preview.news_reason}` : `News Guard: ${preview.news_reason}`);
+  }
+  if (preview?.rollover_blocked) {
+    warnings.push(lang === "fa" ? "بازه خاموشی رول‌اوور فعال است" : "FX Rollover Blackout active");
+  }
   if (preview?.warnings?.length) {
     for (const w of preview.warnings) {
       if (!warnings.includes(w)) warnings.push(w);
@@ -143,8 +147,11 @@ export function OrderTicketSheet({
           tp1_price: tpNum > 0 ? tpNum : undefined,
           confirm_token: `tk_${Date.now()}`,
         });
+        const sideLbl = lang === "fa" ? (direction === "BUY" ? "خرید" : "فروش") : direction;
         onNotify(
-          `${direction} ${sizingMode === "LOTS" ? `${lots.toFixed(2)} lot` : `${riskPct}%`} ${symbol}: ${res.status}`,
+          lang === "fa"
+            ? `${sideLbl} ${sizingMode === "LOTS" ? `${lots.toFixed(2)} لات` : `${riskPct}%`} ${symbol}: ${res.status}`
+            : `${direction} ${sizingMode === "LOTS" ? `${lots.toFixed(2)} lot` : `${riskPct}%`} ${symbol}: ${res.status}`,
         );
         onOrderSubmitted?.(res.positions, res.equity);
       } else {
@@ -158,12 +165,18 @@ export function OrderTicketSheet({
           sl_price: slNum,
           tp_price: tpNum > 0 ? tpNum : undefined,
         });
-        onNotify(`${orderType} ${direction} ${pendingLots.toFixed(2)} ${symbol}: ${res.status}`);
+        const sideLbl = lang === "fa" ? (direction === "BUY" ? "خرید" : "فروش") : direction;
+        onNotify(
+          lang === "fa"
+            ? `سفارش ${orderType} ${sideLbl} ${pendingLots.toFixed(2)} ${symbol}: ${res.status}`
+            : `${orderType} ${direction} ${pendingLots.toFixed(2)} ${symbol}: ${res.status}`,
+        );
         onOrderSubmitted?.();
       }
       onClose();
     } catch (err) {
-      onNotify(`Order error: ${err instanceof Error ? err.message : String(err)}`);
+      const msg = err instanceof Error ? err.message : String(err);
+      onNotify(lang === "fa" ? `خطای ثبت سفارش: ${msg}` : `Order error: ${msg}`);
     }
   };
 

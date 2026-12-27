@@ -8,6 +8,7 @@ from core.mtf_context import compute_mtf_vote
 from core.quant_brain.feature_engine import QuantFeatureBar
 
 VALID_SESSIONS: tuple[str, ...] = ("ASIA", "LONDON", "NEWYORK")
+DEFAULT_ALLOWED_SESSIONS: tuple[str, ...] = ("LONDON", "NEWYORK")
 
 
 @dataclass(slots=True)
@@ -78,6 +79,7 @@ class UnifiedConfluenceStrategy:
         module_weights: dict[str, float] | None = None,
         min_confluence_score: float = 70.0,
         mtf_mode: str = "STRICT",
+        allowed_sessions: tuple[str, ...] = DEFAULT_ALLOWED_SESSIONS,
     ) -> None:
         self.module_weights = dict(self.DEFAULT_WEIGHTS)
         if module_weights:
@@ -87,6 +89,8 @@ class UnifiedConfluenceStrategy:
         self.min_confluence_score = float(min_confluence_score)
         m_u = (mtf_mode or "STRICT").upper()
         self.mtf_mode = m_u if m_u in ("STRICT", "SOFT_VOTE", "LEGACY") else "STRICT"
+        norm_sessions = tuple(s.strip().upper() for s in allowed_sessions if s and s.strip())
+        self.allowed_sessions = norm_sessions or DEFAULT_ALLOWED_SESSIONS
 
     def _w(self, module: str) -> float:
         return self.module_weights.get(module, self.DEFAULT_WEIGHTS[module])
@@ -295,6 +299,9 @@ class UnifiedConfluenceStrategy:
         if feat.session not in VALID_SESSIONS:
             final_dir = 0
             filter_reason = f"OFF_SESSION:{feat.session}"
+        elif feat.session not in self.allowed_sessions:
+            final_dir = 0
+            filter_reason = f"SESSION_BLOCKED:{feat.session}"
         elif news_blocked:
             final_dir = 0
             filter_reason = news_reason or "NEWS_BLOCKED"

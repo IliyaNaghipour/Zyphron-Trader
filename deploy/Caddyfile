@@ -1,6 +1,12 @@
 zafroon.zyphron.ir {
     encode zstd gzip
 
+    handle /health {
+        reverse_proxy 127.0.0.1:8000
+    }
+    handle /ready {
+        reverse_proxy 127.0.0.1:8000
+    }
     handle /api/* {
         reverse_proxy 127.0.0.1:8000
     }
@@ -37,6 +43,10 @@ zafroon.zyphron.ir {
     }
     handle {
         root * /var/www/pip-webapp
+        @html path / /index.html
+        header @html Cache-Control "no-cache, no-store, must-revalidate"
+        header @html Pragma "no-cache"
+        header @html Expires "0"
         try_files {path} /index.html
         file_server
     }

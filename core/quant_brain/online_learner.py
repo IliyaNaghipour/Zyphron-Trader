@@ -14,6 +14,7 @@ DEFAULT_MODULES: tuple[str, ...] = (
     "SESSION_BREAKOUT",
     "MACRO_BIAS",
 )
+IGNORED_SESSIONS: frozenset[str] = frozenset({"OFF", "NONE", "UNKNOWN", ""})
 
 
 @dataclass(slots=True)
@@ -85,27 +86,35 @@ class OnlineAdaptiveLearner:
         if isinstance(outcomes, dict):
             for k, v in outcomes.items():
                 if isinstance(v, list):
-                    self._outcomes[str(k)] = [tuple(x) for x in v if isinstance(x, (list, tuple)) and len(x) == 5]  # type: ignore[misc]
+                    self._outcomes[str(k)] = [
+                        tuple(x)
+                        for x in v
+                        if isinstance(x, (list, tuple))
+                        and len(x) == 5
+                        and str(x[1]).strip().upper() not in IGNORED_SESSIONS
+                    ]  # type: ignore[misc]
         mod_r = data.get("module_r")
         if isinstance(mod_r, dict):
             for m, arr in mod_r.items():
                 if m in self._module_r and isinstance(arr, list):
                     self._module_r[m] = [float(x) for x in arr[-200:]]
 
-    def record_outcome(
+    def _build_health_report(
         self,
         strategy_id: str,
-        utc_hour: int,
-        session: str,
-        regime: str,
-        macro_bias: float,
-        r_multiple: float,
+        hist: list[tuple[int, str, str, float, float]],
+        drifted: bool = False,
     ) -> StrategyHealthReport:
-        ph = self._ph.setdefault(strategy_id, PageHinkleyDown(delta=self._ph_delta, threshold=self._ph_threshold))
-        drifted = ph.update(r_multiple)
-        hist = self._outcomes.setdefault(strategy_id, [])
-        hist.append((utc_hour, session, regime, macro_bias, r_multiple))
-
+        if not hist:
+            return StrategyHealthReport(
+                strategy_id=strategy_id,
+                trades=0,
+                mean_r=0.0,
+                drift_status="OK",
+                worst_session=None,
+                worst_regime=None,
+                lessons=[],
+            )
         mean_r = sum(x[4] for x in hist) / len(hist)
         sess_pnl: dict[str, float] = {}
         reg_pnl: dict[str, float] = {}
@@ -137,3 +146,21 @@ class OnlineAdaptiveLearner:
             worst_regime=worst_reg,
             lessons=lessons,
         )
+
+    def record_outcome(
+        self,
+        strategy_id: str,
+        utc_hour: int,
+        session: str,
+        regime: str,
+        macro_bias: float,
+        r_multiple: float,
+    ) -> StrategyHealthReport:
+        sess_u = (session or "").strip().upper()
+        if sess_u in IGNORED_SESSIONS:
+            return self._build_health_report(strategy_id, self._outcomes.get(strategy_id, []), drifted=False)
+        ph = self._ph.setdefault(strategy_id, PageHinkleyDown(delta=self._ph_delta, threshold=self._ph_threshold))
+        drifted = ph.update(r_multiple)
+        hist = self._outcomes.setdefault(strategy_id, [])
+        hist.append((utc_hour, sess_u, regime, macro_bias, r_multiple))
+        return self._build_health_report(strategy_id, hist, drifted=drifted)

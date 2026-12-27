@@ -36,6 +36,10 @@ class Database:
             cols = {r[1] for r in self._conn.execute("PRAGMA table_info(trade_proposals)").fetchall()}
             if "tp3_price" not in cols:
                 self._conn.execute("ALTER TABLE trade_proposals ADD COLUMN tp3_price REAL")
+            drw_cols = {r[1] for r in self._conn.execute("PRAGMA table_info(chart_drawings)").fetchall()}
+            if "owner_user_id" not in drw_cols:
+                self._conn.execute("ALTER TABLE chart_drawings ADD COLUMN owner_user_id TEXT NOT NULL DEFAULT 'admin'")
+                self._conn.execute("CREATE INDEX IF NOT EXISTS idx_drawings_owner_sym ON chart_drawings(owner_user_id, symbol)")
 
     @contextmanager
     def write(self) -> Iterator[sqlite3.Connection]:

@@ -105,8 +105,10 @@ def atr_volatility_scale(atr_14: float, atr_avg_60: float) -> float:
 
 
 def usd_directional_sign(symbol: str, direction: int) -> int:
-    """Returns +1 if trade is net LONG USD, -1 if net SHORT USD, 0 if USD not involved."""
+    """Returns +1 if trade is net LONG USD, -1 if net SHORT USD, 0 if USD/USDT/USDC not involved."""
     s = symbol.upper()
+    if s.endswith("USDT") or s.endswith("USDC"):
+        return -direction
     if len(s) < 6:
         return 0
     base, quote = s[:3], s[3:6]
@@ -115,6 +117,34 @@ def usd_directional_sign(symbol: str, direction: int) -> int:
     if base == "USD":
         return direction   # +USDJPY => long USD (+1)
     return 0
+
+
+def compute_usd_exposure_pct(open_positions: Sequence[OpenExposure]) -> float:
+    """Signed net USD directional exposure across open metals, FX, and USD-quoted crypto."""
+    return round(sum(usd_directional_sign(p.symbol, p.direction) * p.risk_pct for p in open_positions), 4)
+
+
+def compute_portfolio_risk_summary(
+    open_positions: Sequence[OpenExposure],
+    max_portfolio_heat_pct: float = 3.0,
+    max_usd_exposure_pct: float = 2.0,
+) -> dict[str, float | int | bool]:
+    total_heat = round(sum(max(0.0, float(p.risk_pct)) for p in open_positions), 4)
+    net_usd = compute_usd_exposure_pct(open_positions)
+    by_sym: dict[str, float] = {}
+    for p in open_positions:
+        k = p.symbol.upper()
+        by_sym[k] = round(by_sym.get(k, 0.0) + max(0.0, float(p.risk_pct)), 4)
+    return {
+        "open_count": len(open_positions),
+        "unique_symbols": len(by_sym),
+        "total_heat_pct": total_heat,
+        "max_portfolio_heat_pct": float(max_portfolio_heat_pct),
+        "net_usd_exposure_pct": net_usd,
+        "max_usd_exposure_pct": float(max_usd_exposure_pct),
+        "usd_cap_breached": abs(net_usd) > float(max_usd_exposure_pct) + 1e-9,
+        "heat_cap_breached": total_heat > float(max_portfolio_heat_pct) + 1e-9,
+    }
 
 
 def pearson_corr(xs: list[float], ys: list[float]) -> float:
@@ -224,7 +254,7 @@ class PortfolioRiskManager:
         if cur_s_heat + risk > self.max_symbol_heat_pct + 1e-9:
             return RiskApproval(False, 0.0, "MAX_SYMBOL_HEAT_EXCEEDED")
 
-        cur_usd_net = sum(usd_directional_sign(p.symbol, p.direction) * p.risk_pct for p in open_positions)
+        cur_usd_net = compute_usd_exposure_pct(open_positions)
         new_usd_net = cur_usd_net + usd_directional_sign(sig_sym, signal.direction) * risk
         if abs(new_usd_net) > self.max_usd_exposure_pct + 1e-9:
             return RiskApproval(False, 0.0, "MAX_USD_EXPOSURE_EXCEEDED")

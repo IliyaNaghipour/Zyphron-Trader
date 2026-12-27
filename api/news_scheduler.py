@@ -264,14 +264,16 @@ class NewsMacroScheduler:
                 logger.warning("GDELT tone fetch failed: %s", exc)
                 self._last_errors["gdelt"] = str(exc)
 
-        # 3. Fed Press RSS every 60 seconds
+        # 3. Fed Press RSS every 60 seconds (with fallback URLs & exponential backoff on failure)
         try:
             rss = await asyncio.to_thread(self._fed_rss.poll)
-            if not rss.not_modified and rss.titles:
-                self._latest_headlines = rss.titles[:5]
-            self._last_errors.pop("fed_rss", None)
+            if not getattr(rss, "in_backoff", False):
+                if not getattr(rss, "not_modified", False) and getattr(rss, "titles", None):
+                    self._latest_headlines = rss.titles[:5]
+                self._last_errors.pop("fed_rss", None)
         except Exception as exc:
-            logger.warning("Fed RSS poll failed: %s", exc)
+            wait_s = getattr(self._fed_rss, "backoff_seconds_remaining", 60.0)
+            logger.warning("Fed RSS poll failed (backing off %.0fs): %s", wait_s, exc)
             self._last_errors["fed_rss"] = str(exc)
 
         fed_tone = _score_fed_headlines(self._latest_headlines)

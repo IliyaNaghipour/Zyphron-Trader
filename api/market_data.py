@@ -11,6 +11,8 @@ from core.models import Bar
 from core.regime_engine import RegimeClassifier
 from core.strategies.s1_pip_smc import S1BacktestResult, S1Config, run_s1_backtest
 
+MAX_CACHED_BARS: int = 15_000
+
 _TF_ALIASES: dict[str, str] = {
     "1m": "1m",
     "5m": "5m",
@@ -129,8 +131,8 @@ def _update_htf_incremental(sym_map: dict[str, list[Bar]], bar_15m: Bar) -> None
             last.volume += bar_15m.volume
         elif b_ms > last.ts_ms:
             bucket.append(Bar(b_ms, bar_15m.open, bar_15m.high, bar_15m.low, bar_15m.close, bar_15m.volume, htf))
-            if len(bucket) > 50_000:
-                del bucket[:-50_000]
+            if len(bucket) > MAX_CACHED_BARS:
+                del bucket[:-MAX_CACHED_BARS]
 
 
 def _symbol_digits(symbol: str) -> int:
@@ -182,8 +184,8 @@ class MarketDataService:
         if not src.exists():
             return
         bars_15m = load_ohlcv_csv(src, tf="15m")
-        if len(bars_15m) > 50_000:
-            bars_15m = bars_15m[-50_000:]
+        if len(bars_15m) > MAX_CACHED_BARS:
+            bars_15m = bars_15m[-MAX_CACHED_BARS:]
         if bars_15m:
             self.load_bars_15m(bars_15m, symbol=self.symbol)
 
@@ -353,7 +355,7 @@ class MarketDataService:
         by_ts = {b.ts_ms: b for b in sym_map.get(tf, [])}
         for b in bars:
             by_ts[b.ts_ms] = b
-        merged = [by_ts[k] for k in sorted(by_ts)][-50_000:]
+        merged = [by_ts[k] for k in sorted(by_ts)][-MAX_CACHED_BARS:]
         sym_map[tf] = merged
         if tf == "15m" and len(merged) >= 2:
             agg = _aggregate_from_15m(merged)
@@ -362,7 +364,7 @@ class MarketDataService:
                     existing_htf = sym_map.get(k, [])
                     first_agg_ts = v[0].ts_ms
                     older_native = [b for b in existing_htf if b.ts_ms < first_agg_ts]
-                    sym_map[k] = (older_native + v)[-50_000:] if older_native else v
+                    sym_map[k] = (older_native + v)[-MAX_CACHED_BARS:] if older_native else v
             h1 = sym_map.get("1H", [])
             if len(h1) >= 30:
                 rc = RegimeClassifier()
@@ -441,8 +443,8 @@ class MarketDataService:
             return
         else:
             bucket.append(norm_bar)
-            if len(bucket) > 50_000:
-                del bucket[:-50_000]
+            if len(bucket) > MAX_CACHED_BARS:
+                del bucket[:-MAX_CACHED_BARS]
         fmap = self.forming_bars.get(sym)
         if fmap is not None and tf in fmap and fmap[tf].ts_ms <= norm_bar.ts_ms:
             del fmap[tf]

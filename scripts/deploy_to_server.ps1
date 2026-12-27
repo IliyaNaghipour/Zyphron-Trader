@@ -31,4 +31,4 @@ Write-Host "3. Uploading archive to ${ServerHost}:/root/ ..."
 scp $archive "${ServerHost}:/root/pip_core_53_v2_deploy.tar.gz"
 
 Write-Host "4. Extracting, syncing uv, deploying /var/www/pip-webapp, and restarting pip-core.service..."
-ssh $ServerHost "mkdir -p /root/pip-core-53 && tar -xzf /root/pip_core_53_v2_deploy.tar.gz -C /root/pip-core-53 && rm -f /root/pip_core_53_v2_deploy.tar.gz && bash /root/pip-core-53/scripts/deploy_to_server.sh"
+ssh $ServerHost "mkdir -p /root/pip-core-53 && rm -rf /root/pip-core-53/webapp/dist/assets/* /var/www/pip-webapp/assets/* && tar -xzf /root/pip_core_53_v2_deploy.tar.gz -C /root/pip-core-53 && rm -f /root/pip_core_53_v2_deploy.tar.gz && bash /root/pip-core-53/scripts/deploy_to_server.sh"

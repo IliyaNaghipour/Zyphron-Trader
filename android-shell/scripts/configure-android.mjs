@@ -45,11 +45,14 @@ if (!manifest.includes("android.permission.USE_BIOMETRIC")) {
     `<uses-permission android:name="android.permission.INTERNET" />\n    <uses-permission android:name="android.permission.USE_BIOMETRIC" />`,
   );
 }
-if (!manifest.includes('android:usesCleartextTraffic="false"')) {
+if (/android:usesCleartextTraffic="[^"]*"/.test(manifest)) {
+  manifest = manifest.replace(/android:usesCleartextTraffic="[^"]*"/g, 'android:usesCleartextTraffic="false"');
+} else {
   manifest = manifest.replace("<application", `<application\n        android:usesCleartextTraffic="false"`);
 }
-manifest = manifest.replace(/android:allowBackup="true"/g, 'android:allowBackup="false"');
-if (!manifest.includes('android:allowBackup="false"')) {
+if (/android:allowBackup="[^"]*"/.test(manifest)) {
+  manifest = manifest.replace(/android:allowBackup="[^"]*"/g, 'android:allowBackup="false"');
+} else {
   manifest = manifest.replace("<application", `<application\n        android:allowBackup="false"`);
 }
 manifest = manifest.replace(/android:launchMode="[^"]*"/g, 'android:launchMode="singleTask"');

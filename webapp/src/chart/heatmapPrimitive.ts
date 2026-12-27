@@ -113,7 +113,11 @@ function drawPillTag(
   ctx.lineWidth = Math.max(1, dprV);
   ctx.setLineDash([]);
   ctx.beginPath();
-  ctx.roundRect(bx, by, boxW, boxH, 4 * dprV);
+  if (typeof ctx.roundRect === "function") {
+    ctx.roundRect(bx, by, boxW, boxH, 4 * dprV);
+  } else {
+    ctx.rect(bx, by, boxW, boxH);
+  }
   ctx.fill();
   ctx.stroke();
 

@@ -43,6 +43,24 @@ WEIGHT_PROFILES: dict[str, dict[str, float]] = {
 }
 
 
+def estimate_trade_cost_pts(
+    base_cost_pts: float,
+    session: str = "NEWYORK",
+    atr14: float = 0.0,
+) -> float:
+    """Dynamic execution cost model penalizing off-session liquidity and high-volatility spikes."""
+    base = max(0.0, float(base_cost_pts))
+    sess_u = (session or "").strip().upper()
+    if sess_u in ("OFF", "NONE", "UNKNOWN", ""):
+        mult = 2.2
+    elif sess_u == "ASIA":
+        mult = 1.35
+    else:
+        mult = 1.0
+    vol_slip = min(0.80, max(0.0, float(atr14) - 6.0) * 0.10) if atr14 > 0 else 0.0
+    return round(base * mult + vol_slip, 4)
+
+
 def _simulate_trade_r(
     bars: list[Bar],
     idx: int,
@@ -54,6 +72,8 @@ def _simulate_trade_r(
     tp1: float | None = None,
     tp3: float | None = None,
     spread_cost_pts: float = 0.30,
+    session: str = "NEWYORK",
+    atr14: float = 0.0,
 ) -> float:
     sl_dist = abs(entry - sl)
     if sl_dist <= 0:
@@ -65,7 +85,8 @@ def _simulate_trade_r(
     tp1_hit = False
     tp2_hit = False
     be_buf = 0.25 if entry > 100 else 0.0002
-    cost_r = spread_cost_pts / sl_dist if entry > 100 else 0.05
+    eff_cost = estimate_trade_cost_pts(spread_cost_pts, session=session, atr14=atr14)
+    cost_r = eff_cost / sl_dist if entry > 100 else 0.05
     end = min(len(bars), idx + 1 + max_hold)
     for j in range(idx + 1, end):
         b = bars[j]
@@ -156,28 +177,43 @@ def calibrate_unified_strategy(
             "updated_at_utc": int(time.time()),
         }
 
-    # Build bar index lookup for fast O(1) simulation
-    # Note: feats[i] corresponds to bars[feat.idx]
+    # Expanding purged walk-forward windows with purge + embargo gaps (4 windows on long history)
     n_f = len(feats)
     purge = 24
-    fold_size = n_f // 4
-    splits = [
-        (0, 2 * fold_size, 2 * fold_size + purge, 3 * fold_size),
-        (fold_size // 2, 3 * fold_size, 3 * fold_size + purge, n_f),
-    ]
+    embargo = 12
+    if n_f >= 1000:
+        seg = n_f // 6
+        splits: list[tuple[int, int, int, int]] = []
+        for w in range(4):
+            tr_s = 0
+            tr_e = (2 + w) * seg
+            te_s = tr_e + purge + embargo
+            te_e = n_f if w == 3 else (3 + w) * seg
+            if te_e - te_s >= 40:
+                splits.append((tr_s, tr_e, te_s, te_e))
+    else:
+        fold_size = n_f // 4
+        splits = [
+            (0, 2 * fold_size, 2 * fold_size + purge, 3 * fold_size),
+            (fold_size // 2, 3 * fold_size, 3 * fold_size + purge, n_f),
+        ]
 
     best_score = -1e9
     best_cfg: tuple[str, float] = ("BALANCED", 70.0)
     best_oos_r: list[float] = []
     best_is_r: list[float] = []
+    best_windows: list[dict[str, Any]] = []
 
     for prof_name, weights in WEIGHT_PROFILES.items():
         for thresh in (65.0, 70.0, 75.0):
             strat = UnifiedConfluenceStrategy(module_weights=weights, min_confluence_score=thresh)
             all_is: list[float] = []
             all_oos: list[float] = []
+            win_stats: list[dict[str, Any]] = []
 
-            for tr_s, tr_e, te_s, te_e in splits:
+            for w_idx, (tr_s, tr_e, te_s, te_e) in enumerate(splits, start=1):
+                w_is: list[float] = []
+                w_oos: list[float] = []
                 last_idx = -10
                 for k in range(max(1, tr_s), min(tr_e, n_f - 10)):
                     if k - last_idx < 4:
@@ -185,12 +221,20 @@ def calibrate_unified_strategy(
                     ev = strat.evaluate(feats[k], feats[k - 1], timeframe="15m", symbol="XAUUSD")
                     if ev.direction != 0:
                         last_idx = k
-                        all_is.append(
-                            _simulate_trade_r(
-                                bars, feats[k].idx, ev.direction, ev.entry_price, ev.sl_price, ev.tp2_price,
-                                tp1=ev.tp1_price, tp3=ev.tp3_price,
-                            )
+                        r_val = _simulate_trade_r(
+                            bars,
+                            feats[k].idx,
+                            ev.direction,
+                            ev.entry_price,
+                            ev.sl_price,
+                            ev.tp2_price,
+                            tp1=ev.tp1_price,
+                            tp3=ev.tp3_price,
+                            session=ev.session,
+                            atr14=feats[k].atr14,
                         )
+                        w_is.append(r_val)
+                        all_is.append(r_val)
 
                 last_idx = -10
                 for k in range(max(1, te_s), min(te_e, n_f - 10)):
@@ -199,12 +243,30 @@ def calibrate_unified_strategy(
                     ev = strat.evaluate(feats[k], feats[k - 1], timeframe="15m", symbol="XAUUSD")
                     if ev.direction != 0:
                         last_idx = k
-                        all_oos.append(
-                            _simulate_trade_r(
-                                bars, feats[k].idx, ev.direction, ev.entry_price, ev.sl_price, ev.tp2_price,
-                                tp1=ev.tp1_price, tp3=ev.tp3_price,
-                            )
+                        r_val = _simulate_trade_r(
+                            bars,
+                            feats[k].idx,
+                            ev.direction,
+                            ev.entry_price,
+                            ev.sl_price,
+                            ev.tp2_price,
+                            tp1=ev.tp1_price,
+                            tp3=ev.tp3_price,
+                            session=ev.session,
+                            atr14=feats[k].atr14,
                         )
+                        w_oos.append(r_val)
+                        all_oos.append(r_val)
+
+                w_pf, w_wr, w_net = _score_r(w_oos)
+                win_stats.append({
+                    "window": w_idx,
+                    "is_trades": len(w_is),
+                    "oos_trades": len(w_oos),
+                    "oos_pf": w_pf,
+                    "oos_wr": w_wr,
+                    "oos_net_r": w_net,
+                })
 
             oos_pf, _oos_wr, oos_net_r = _score_r(all_oos)
             obj = oos_net_r + (oos_pf - 1.0) * 10.0 if len(all_oos) >= 10 else -999.0
@@ -213,6 +275,7 @@ def calibrate_unified_strategy(
                 best_cfg = (prof_name, thresh)
                 best_oos_r = all_oos
                 best_is_r = all_is
+                best_windows = win_stats
 
     is_pf, _is_wr, is_net_r = _score_r(best_is_r)
     oos_pf, oos_wr, oos_net_r = _score_r(best_oos_r)
@@ -220,6 +283,7 @@ def calibrate_unified_strategy(
     oos_avg = oos_net_r / max(1, len(best_oos_r))
     wfe = round(max(0.0, min(2.0, oos_avg / is_avg)), 3) if is_avg > 1e-6 else (1.0 if oos_pf >= 1.1 else 0.0)
     mc95 = _bootstrap_mc95_dd(best_oos_r)
+    pos_wins = sum(1 for ws in best_windows if ws["oos_trades"] > 0 and ws["oos_net_r"] > 0)
 
     report: dict[str, Any] = {
         "status": "COMPLETED",
@@ -234,6 +298,10 @@ def calibrate_unified_strategy(
         "oos_net_r": oos_net_r,
         "is_pf": is_pf,
         "mc95_dd_pct": mc95,
+        "wf_window_count": len(best_windows),
+        "positive_windows": pos_wins,
+        "dynamic_cost_model": True,
+        "wf_windows": best_windows,
         "updated_at_utc": int(time.time()),
     }
     if db is not None:

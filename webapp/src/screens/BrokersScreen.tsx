@@ -82,17 +82,23 @@ export function BrokersScreen({
       const res = await apiClient.getCtraderAccounts(connId);
       setAccountOptions(res.accounts);
       if (res.accounts.length === 0) {
-        onNotify("No trading accounts returned for this cTrader profile.");
+        onNotify(
+          lang === "fa"
+            ? "هیچ حساب معاملاتی برای این پروفایل cTrader برگردانده نشد."
+            : "No trading accounts returned for this cTrader profile.",
+        );
       }
     } catch (err) {
       setError(err instanceof Error ? err.message : String(err));
     } finally {
       setAccountsLoading(false);
     }
-  }, [onNotify]);
+  }, [onNotify, lang]);
 
   const onNotifyRef = useRef(onNotify);
   onNotifyRef.current = onNotify;
+  const langRef = useRef<AppLanguage>(lang);
+  langRef.current = lang;
   const loadAccountsRef = useRef(handleLoadCtraderAccounts);
   loadAccountsRef.current = handleLoadCtraderAccounts;
 
@@ -109,7 +115,11 @@ export function BrokersScreen({
           const target = res.connections.find((c) => c.id === pendingConnId);
           if (target?.has_tokens) {
             setAwaitingOAuth(false);
-            onNotifyRef.current("cTrader OAuth authorized! Select your account below.");
+            onNotifyRef.current(
+              langRef.current === "fa"
+                ? "احراز هویت cTrader انجام شد! حساب خود را پایین انتخاب کنید."
+                : "cTrader OAuth authorized! Select your account below.",
+            );
             void loadAccountsRef.current(pendingConnId);
           }
         })
@@ -125,7 +135,7 @@ export function BrokersScreen({
     if (!redirectUri) return;
     try {
       await navigator.clipboard.writeText(redirectUri);
-      onNotify("Redirect URI copied to clipboard");
+      onNotify(lang === "fa" ? "آدرس Redirect URI کپی شد" : "Redirect URI copied to clipboard");
     } catch {
       onNotify(redirectUri);
     }
@@ -133,7 +143,11 @@ export function BrokersScreen({
 
   const handleStartCtraderOAuth = async () => {
     if (!ctClientId.trim() || !ctClientSecret.trim()) {
-      setError("Please enter both your cTrader Client ID and Client Secret.");
+      setError(
+        lang === "fa"
+          ? "لطفاً هم Client ID و هم Client Secret خود در cTrader را وارد کنید."
+          : "Please enter both your cTrader Client ID and Client Secret.",
+      );
       return;
     }
     setBusy(true);
@@ -152,7 +166,11 @@ export function BrokersScreen({
       setAwaitingOAuth(true);
       await loadBrokers();
       openExternalUrl(res.authorize_url);
-      onNotify("Complete cTrader login in the opened page, then return here.");
+      onNotify(
+        lang === "fa"
+          ? "ورود cTrader را در صفحه بازشده تکمیل کنید و سپس اینجا برگردید."
+          : "Complete cTrader login in the opened page, then return here.",
+      );
     } catch (err) {
       setError(err instanceof Error ? err.message : String(err));
     } finally {
@@ -182,8 +200,12 @@ export function BrokersScreen({
       onBrokerChanged?.();
       onNotify(
         res.activated
-          ? `Connected to cTrader #${acct.trader_login || acct.ctid_trader_account_id} (${targetEnv})`
-          : "Account saved",
+          ? lang === "fa"
+            ? `اتصال به cTrader #${acct.trader_login || acct.ctid_trader_account_id} (${targetEnv}) برقرار شد`
+            : `Connected to cTrader #${acct.trader_login || acct.ctid_trader_account_id} (${targetEnv})`
+          : lang === "fa"
+            ? "حساب ذخیره شد"
+            : "Account saved",
       );
     } catch (err) {
       setError(err instanceof Error ? err.message : String(err));
@@ -200,8 +222,12 @@ export function BrokersScreen({
       setProbeResults((prev) => ({ ...prev, [conn.id]: res }));
       onNotify(
         res.ok
-          ? `Probe OK (${res.broker_type} ${res.env}) · ${res.latency_ms}ms`
-          : `Probe failed: ${res.detail}`,
+          ? lang === "fa"
+            ? `تست موفق (${res.broker_type} ${res.env}) · ${res.latency_ms}ms`
+            : `Probe OK (${res.broker_type} ${res.env}) · ${res.latency_ms}ms`
+          : lang === "fa"
+            ? `تست ناموفق: ${res.detail}`
+            : `Probe failed: ${res.detail}`,
       );
     } catch (err) {
       const msg = err instanceof Error ? err.message : String(err);
@@ -216,7 +242,7 @@ export function BrokersScreen({
           detail: msg,
         },
       }));
-      onNotify(`Probe failed: ${msg}`);
+      onNotify(lang === "fa" ? `تست ناموفق: ${msg}` : `Probe failed: ${msg}`);
     } finally {
       setProbingId((cur) => (cur === conn.id ? null : cur));
     }
@@ -231,7 +257,7 @@ export function BrokersScreen({
       setPendingAuthUrl(res.authorize_url);
       setAwaitingOAuth(true);
       openExternalUrl(res.authorize_url);
-      onNotify("Opened cTrader OAuth authorization");
+      onNotify(lang === "fa" ? "صفحه احراز هویت cTrader باز شد" : "Opened cTrader OAuth authorization");
     } catch (err) {
       setError(err instanceof Error ? err.message : String(err));
     } finally {
@@ -242,7 +268,11 @@ export function BrokersScreen({
   const handleConnectCrypto = async () => {
     if (addTab === "CTRADER") return;
     if (!crApiKey.trim() || !crApiSecret.trim()) {
-      setError("Please enter both API Key and API Secret.");
+      setError(
+        lang === "fa"
+          ? "لطفاً هم API Key و هم API Secret را وارد کنید."
+          : "Please enter both API Key and API Secret.",
+      );
       return;
     }
     setBusy(true);
@@ -263,7 +293,11 @@ export function BrokersScreen({
       await loadBrokers();
       onBrokerChanged?.();
       const bal = Number((res.verification as { balance?: number }).balance ?? 0);
-      onNotify(`Connected ${addTab} (${crEnv}) · Balance: $${bal.toFixed(2)}`);
+      onNotify(
+        lang === "fa"
+          ? `${addTab} (${crEnv}) متصل شد · موجودی: $${bal.toFixed(2)}`
+          : `Connected ${addTab} (${crEnv}) · Balance: $${bal.toFixed(2)}`,
+      );
     } catch (err) {
       setError(err instanceof Error ? err.message : String(err));
     } finally {
@@ -278,7 +312,11 @@ export function BrokersScreen({
       const res = await apiClient.activateBroker(connId);
       await loadBrokers();
       onBrokerChanged?.();
-      onNotify(`Activated ${res.broker_type} (${res.env})`);
+      onNotify(
+        lang === "fa"
+          ? `${res.broker_type} (${res.env}) فعال شد`
+          : `Activated ${res.broker_type} (${res.env})`,
+      );
     } catch (err) {
       setError(err instanceof Error ? err.message : String(err));
     } finally {
@@ -292,7 +330,7 @@ export function BrokersScreen({
       await apiClient.disconnectBroker(connId);
       await loadBrokers();
       onBrokerChanged?.();
-      onNotify("Broker disconnected");
+      onNotify(lang === "fa" ? "اتصال بروکر قطع شد" : "Broker disconnected");
     } catch (err) {
       setError(err instanceof Error ? err.message : String(err));
     } finally {
@@ -312,7 +350,7 @@ export function BrokersScreen({
       await apiClient.deleteBroker(connId);
       await loadBrokers();
       onBrokerChanged?.();
-      onNotify("Broker profile deleted");
+      onNotify(lang === "fa" ? "پروفایل بروکر حذف شد" : "Broker profile deleted");
     } catch (err) {
       setError(err instanceof Error ? err.message : String(err));
     } finally {
@@ -519,8 +557,8 @@ export function BrokersScreen({
                   <span>
                     {c.broker_type} · {c.account_mode}
                     {c.account_id ? ` · #${c.account_id}` : ""}
-                    {c.masked_creds.client_id ? ` · App ${c.masked_creds.client_id}` : ""}
-                    {c.masked_creds.api_key ? ` · Key ${c.masked_creds.api_key}` : ""}
+                    {c.masked_creds?.client_id ? ` · App ${c.masked_creds.client_id}` : ""}
+                    {c.masked_creds?.api_key ? ` · Key ${c.masked_creds.api_key}` : ""}
                   </span>
                   <span className={`pill ${c.env === "LIVE" || c.env === "MAINNET" ? "pill-bear" : "pill-bull"}`}>
                     {c.env}

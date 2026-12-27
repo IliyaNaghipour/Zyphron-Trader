@@ -2,6 +2,14 @@ import { useEffect, useState } from "react";
 import { apiClient, type DeepHealthResponse, type MacroSnapshotResponse, type ReadinessResponse, type StatusResponse } from "../api/client";
 import { ShieldAlertIcon } from "../components/Icons";
 import { t, type AppLanguage } from "../i18n";
+import {
+  getNativeAppVersion,
+  isNativeAlertsEnabled,
+  isPureNativeAndroid,
+  setNativeAlertsEnabled,
+  startNativeInAppUpdate,
+  triggerNativeUpdateCheck,
+} from "../platform/capacitorBridge";
 
 export function HubScreen({
   lang = "fa",
@@ -9,6 +17,7 @@ export function HubScreen({
   wsConnected = false,
   onNotify,
   onGoBrokers,
+  onGoWatchlist,
   showSecurityCard = false,
   showBiometricOption = false,
   biometricEnabled = false,
@@ -20,6 +29,7 @@ export function HubScreen({
   wsConnected?: boolean;
   onNotify: (msg: string) => void;
   onGoBrokers?: () => void;
+  onGoWatchlist?: () => void;
   showSecurityCard?: boolean;
   showBiometricOption?: boolean;
   biometricEnabled?: boolean;
@@ -44,6 +54,21 @@ export function HubScreen({
   const [deepHealth, setDeepHealth] = useState<DeepHealthResponse | null>(null);
   const [confirmKill, setConfirmKill] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [activeSessions, setActiveSessions] = useState<
+    { id: string; device_label: string; client_type: string; last_used_utc: number; expires_at_utc: number }[]
+  >([]);
+  const [latestApk, setLatestApk] = useState<{ version_name: string; version_code: number; filename?: string; sha256?: string } | null>(null);
+  const [apkChecked, setApkChecked] = useState(false);
+  const [appVer] = useState(() => getNativeAppVersion());
+  const [nativeAlerts, setNativeAlerts] = useState<boolean>(() => isNativeAlertsEnabled());
+  const pureNative = isPureNativeAndroid();
+  const [hideOnboarding, setHideOnboarding] = useState<boolean>(() => {
+    try {
+      return window.localStorage.getItem("pip_hide_onboarding_v1") === "1";
+    } catch {
+      return false;
+    }
+  });
 
   const loadAll = () => {
     setError(null);
@@ -73,6 +98,9 @@ export function HubScreen({
     void apiClient.getJournal().then((r) => setJournal(r.trades.slice(0, 8))).catch(() => {});
     void apiClient.getCalendar().then((r) => setEvents(r.events.slice(0, 10))).catch(() => {});
     void apiClient.getDeepHealth().then(setDeepHealth).catch(() => {});
+    if (showSecurityCard) {
+      void apiClient.getSessions().then((r) => setActiveSessions(r.sessions)).catch(() => {});
+    }
   };
 
   useEffect(() => {
@@ -111,6 +139,17 @@ export function HubScreen({
 
   const netPl = Number(stats.net_profit ?? 0);
   const bt = realBacktest?.report?.status === "COMPLETED" ? realBacktest.report : null;
+  const totalTrades = Number(stats.total_trades ?? 0);
+  const showOnboarding = !hideOnboarding && (!status.broker_connected || totalTrades === 0);
+
+  const dismissOnboarding = () => {
+    setHideOnboarding(true);
+    try {
+      window.localStorage.setItem("pip_hide_onboarding_v1", "1");
+    } catch {
+      // ignore storage errors
+    }
+  };
 
   return (
     <div className="screen-scroll">
@@ -140,7 +179,55 @@ export function HubScreen({
         </div>
       )}
 
-      {/* 1. Executive 2x2 KPI Strip — 2-Second Clarity */}
+      {/* 1. First-Run Onboarding Checklist (only until broker connected + first trade, or dismissed) */}
+      {showOnboarding && (
+        <div className="card" style={{ marginBottom: 12, borderColor: "var(--accent)" }}>
+          <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginBottom: 8 }}>
+            <span className="section-label" style={{ marginBottom: 0, color: "#60a5fa" }}>
+              {lang === "fa" ? "راهنمای شروع سریع" : "Quick-Start Checklist"}
+            </span>
+            <button
+              type="button"
+              style={{ fontSize: 11, color: "var(--text-3)" }}
+              onClick={dismissOnboarding}
+            >
+              {lang === "fa" ? "بستن" : "Dismiss"}
+            </button>
+          </div>
+          <div style={{ display: "flex", flexDirection: "column", gap: 6, fontSize: 12.5 }}>
+            <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center" }}>
+              <span style={{ color: status.broker_connected ? "#34d399" : "var(--text-1)" }}>
+                {status.broker_connected ? "✓" : "1."} {lang === "fa" ? "اتصال حساب بروکر (DEMO/LIVE)" : "Connect broker account (DEMO/LIVE)"}
+              </span>
+              {!status.broker_connected && onGoBrokers && (
+                <button type="button" className="pill pill-accent" onClick={onGoBrokers}>
+                  {lang === "fa" ? "اتصال" : "Connect"}
+                </button>
+              )}
+            </div>
+            <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center" }}>
+              <span style={{ color: wsConnected && ctrl.auto_be !== false ? "#34d399" : "var(--text-1)" }}>
+                {wsConnected && ctrl.auto_be !== false ? "✓" : "2."} {lang === "fa" ? "بررسی فید زنده و ریسک‌فری خودکار" : "Verify live feed & Auto-BE"}
+              </span>
+              <span className="ltr-val" style={{ fontSize: 11, color: "var(--text-3)" }}>
+                {wsConnected ? "WS OK" : "WS…"} · BE {ctrl.auto_be !== false ? "ON" : "OFF"}
+              </span>
+            </div>
+            <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center" }}>
+              <span style={{ color: totalTrades > 0 ? "#34d399" : "var(--text-1)" }}>
+                {totalTrades > 0 ? "✓" : "3."} {lang === "fa" ? "بررسی نمادها و ثبت اولین معامله دمو" : "Review watchlist & place first demo trade"}
+              </span>
+              {totalTrades === 0 && onGoWatchlist && (
+                <button type="button" className="pill" onClick={onGoWatchlist}>
+                  {lang === "fa" ? "بازار" : "Watch"}
+                </button>
+              )}
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* 2. Executive 2x2 KPI Strip — 2-Second Clarity */}
       <div className="kpi-strip">
         <div className="kpi-card">
           <span className="kpi-label">{t(lang, "hub_equity")}</span>
@@ -254,7 +341,7 @@ export function HubScreen({
       <details className="ux-accordion">
         <summary>
           📊 {lang === "fa" ? "بکتست ۶ ساله و عملکرد واقعی" : "6-Year Backtest & Performance"}
-          {bt && (
+          {bt?.combined && (
             <span className="pill pill-bull ltr-val" style={{ marginInlineStart: "auto", fontSize: 11 }}>
               PF {bt.combined.profit_factor}
             </span>
@@ -281,7 +368,7 @@ export function HubScreen({
               {realBacktest?.running ? t(lang, "hub_running") : t(lang, "hub_run_backtest")}
             </button>
           </div>
-          {bt ? (
+          {bt?.combined ? (
             <>
               <div style={{ fontSize: 11.5, color: "var(--text-2)", marginBottom: 8 }} className="ltr-val">
                 {bt.date_from} → {bt.date_to} · {bt.trading_weekdays}d · Cost ${bt.spread_commission_usd}
@@ -318,7 +405,7 @@ export function HubScreen({
                   </div>
                 </div>
               </div>
-              {bt.equity_curve.length >= 2 && (
+              {Array.isArray(bt.equity_curve) && bt.equity_curve.length >= 2 && (
                 <svg viewBox="0 0 300 50" style={{ width: "100%", height: 50, display: "block", marginBottom: 10 }}>
                   {(() => {
                     const vals = bt.equity_curve.map((p) => p.equity);
@@ -402,14 +489,14 @@ export function HubScreen({
           ) : null}
         </summary>
         <div className="ux-accordion-body">
-          {macro && (
+          {macro?.snapshot && (
             <div style={{ marginBottom: 12, paddingBottom: 10, borderBottom: "1px solid var(--border)" }}>
               <div className="section-label">{t(lang, "hub_macro")}</div>
               <div style={{ display: "grid", gridTemplateColumns: "repeat(3, 1fr)", gap: 8 }}>
                 <div>
                   <div className="kpi-label">{t(lang, "hub_macro_bias")}</div>
-                  <div className="tabular-nums ltr-val" style={{ fontSize: 15, fontWeight: 800, color: macro.snapshot.macro_score >= 0 ? "#34d399" : "#fb7185" }}>
-                    {macro.snapshot.macro_score >= 0 ? "+" : ""}{macro.snapshot.macro_score.toFixed(1)}
+                  <div className="tabular-nums ltr-val" style={{ fontSize: 15, fontWeight: 800, color: Number(macro.snapshot.macro_score ?? 0) >= 0 ? "#34d399" : "#fb7185" }}>
+                    {Number(macro.snapshot.macro_score ?? 0) >= 0 ? "+" : ""}{Number(macro.snapshot.macro_score ?? 0).toFixed(1)}
                   </div>
                 </div>
                 <div>
@@ -528,19 +615,19 @@ export function HubScreen({
                 <div>
                   <div style={{ display: "flex", justifyContent: "space-between", fontSize: 11.5, color: "var(--text-2)", marginBottom: 4 }}>
                     <span>{t(lang, "hub_daily_loss")}</span>
-                    <span className="ltr-val">{propGuard.daily_loss_pct.toFixed(2)}% / {propGuard.max_daily_loss_pct}%</span>
+                    <span className="ltr-val">{Number(propGuard.daily_loss_pct ?? 0).toFixed(2)}% / {Number(propGuard.max_daily_loss_pct ?? 0)}%</span>
                   </div>
                   <div style={{ height: 7, borderRadius: 4, background: "var(--bg-3)", overflow: "hidden" }}>
-                    <div style={{ width: `${Math.min(100, (propGuard.daily_loss_pct / Math.max(0.1, propGuard.max_daily_loss_pct)) * 100)}%`, height: "100%", background: "var(--warn)" }} />
+                    <div style={{ width: `${Math.min(100, (Number(propGuard.daily_loss_pct ?? 0) / Math.max(0.1, Number(propGuard.max_daily_loss_pct ?? 0))) * 100)}%`, height: "100%", background: "var(--warn)" }} />
                   </div>
                 </div>
                 <div>
                   <div style={{ display: "flex", justifyContent: "space-between", fontSize: 11.5, color: "var(--text-2)", marginBottom: 4 }}>
                     <span>{t(lang, "hub_trailing_dd")}</span>
-                    <span className="ltr-val">{propGuard.trailing_dd_pct.toFixed(2)}% / {propGuard.max_dd_pct}%</span>
+                    <span className="ltr-val">{Number(propGuard.trailing_dd_pct ?? 0).toFixed(2)}% / {Number(propGuard.max_dd_pct ?? 0)}%</span>
                   </div>
                   <div style={{ height: 7, borderRadius: 4, background: "var(--bg-3)", overflow: "hidden" }}>
-                    <div style={{ width: `${Math.min(100, (propGuard.trailing_dd_pct / Math.max(0.1, propGuard.max_dd_pct)) * 100)}%`, height: "100%", background: "var(--bear)" }} />
+                    <div style={{ width: `${Math.min(100, (Number(propGuard.trailing_dd_pct ?? 0) / Math.max(0.1, Number(propGuard.max_dd_pct ?? 0))) * 100)}%`, height: "100%", background: "var(--bear)" }} />
                   </div>
                 </div>
               </div>
@@ -552,18 +639,18 @@ export function HubScreen({
               <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginBottom: 8 }}>
                 <span className="section-label" style={{ marginBottom: 0 }}>{t(lang, "hub_house_money")}</span>
                 <span className={`pill ltr-val ${houseMoney.brake_active ? "pill-bear" : "pill-accent"}`}>
-                  {houseMoney.lots.toFixed(2)} LOT
+                  {Number(houseMoney.lots ?? 0).toFixed(2)} LOT
                 </span>
               </div>
               <div className="kpi-strip" style={{ marginBottom: 6 }}>
                 <div style={{ background: "var(--bg-2)", borderRadius: 8, padding: 10 }}>
                   <div className="kpi-label">{lang === "fa" ? "کف سرمایه قفل‌شده" : "Locked Floor"}</div>
-                  <div className="tabular-nums ltr-val" style={{ fontSize: 14, fontWeight: 800 }}>${houseMoney.principal_floor_usd.toFixed(2)}</div>
+                  <div className="tabular-nums ltr-val" style={{ fontSize: 14, fontWeight: 800 }}>${Number(houseMoney.principal_floor_usd ?? 0).toFixed(2)}</div>
                 </div>
                 <div style={{ background: "var(--bg-2)", borderRadius: 8, padding: 10 }}>
                   <div className="kpi-label">{lang === "fa" ? "حاشیه سود آزاد" : "Free Cushion"}</div>
-                  <div className="tabular-nums ltr-val" style={{ fontSize: 14, fontWeight: 800, color: houseMoney.free_cushion_usd > 0 ? "#34d399" : "var(--text-1)" }}>
-                    ${houseMoney.free_cushion_usd.toFixed(2)}
+                  <div className="tabular-nums ltr-val" style={{ fontSize: 14, fontWeight: 800, color: Number(houseMoney.free_cushion_usd ?? 0) > 0 ? "#34d399" : "var(--text-1)" }}>
+                    ${Number(houseMoney.free_cushion_usd ?? 0).toFixed(2)}
                   </div>
                 </div>
               </div>
@@ -617,7 +704,7 @@ export function HubScreen({
                 </span>
               </div>
               <div style={{ fontSize: 12, color: "var(--text-2)" }} className="tabular-nums ltr-val">
-                MAE {sessionStats ? sessionStats.avg_mae_r.toFixed(2) : "0.00"}R · MFE {sessionStats ? sessionStats.avg_mfe_r.toFixed(2) : "0.00"}R · Slip {sessionStats ? sessionStats.avg_slippage_pts.toFixed(2) : "0.00"} · {audit.total_executions} execs
+                MAE {sessionStats ? Number(sessionStats.avg_mae_r ?? 0).toFixed(2) : "0.00"}R · MFE {sessionStats ? Number(sessionStats.avg_mfe_r ?? 0).toFixed(2) : "0.00"}R · Slip {sessionStats ? Number(sessionStats.avg_slippage_pts ?? 0).toFixed(2) : "0.00"} · {audit.total_executions} execs
               </div>
             </div>
           )}
@@ -667,7 +754,7 @@ export function HubScreen({
 
       {showSecurityCard && (
         <div className="card" style={{ marginTop: 12 }}>
-          <div className="section-label">{lang === "fa" ? "امنیت و حساب کاربری" : "Security & Account"}</div>
+          <div className="section-label">{lang === "fa" ? "امنیت، دستگاه‌های فعال و آپدیت" : "Security, Devices & Updates"}</div>
           <div style={{ display: "flex", flexDirection: "column", gap: 8 }}>
             {showBiometricOption && onToggleBiometric && (
               <button
@@ -684,6 +771,170 @@ export function HubScreen({
                 </span>
               </button>
             )}
+
+            <div style={{ background: "var(--bg-2)", borderRadius: 10, padding: 10 }}>
+              <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginBottom: 6 }}>
+                <span style={{ fontSize: 12, fontWeight: 700, color: "var(--text-2)" }}>
+                  {lang === "fa" ? `دستگاه‌های فعال (${activeSessions.length})` : `Active Devices (${activeSessions.length})`}
+                </span>
+                {activeSessions.length > 1 && (
+                  <button
+                    type="button"
+                    style={{ fontSize: 11, color: "#fb7185", fontWeight: 600 }}
+                    onClick={() =>
+                      void apiClient
+                        .revokeAllSessions()
+                        .then((r) => {
+                          setActiveSessions([]);
+                          onNotify(
+                            lang === "fa"
+                              ? `${r.revoked_count} نشست لغو شد`
+                              : `Revoked ${r.revoked_count} sessions`,
+                          );
+                        })
+                        .catch((e) => onNotify(String(e)))
+                    }
+                  >
+                    {lang === "fa" ? "لغو همه" : "Revoke All"}
+                  </button>
+                )}
+              </div>
+              {activeSessions.length === 0 ? (
+                <div style={{ fontSize: 11.5, color: "var(--text-3)" }}>
+                  {lang === "fa" ? "نشست ذخیره‌شده‌ای یافت نشد." : "No saved device sessions."}
+                </div>
+              ) : (
+                <div style={{ display: "flex", flexDirection: "column", gap: 6 }}>
+                  {activeSessions.slice(0, 6).map((s) => (
+                    <div key={s.id} style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: 8, fontSize: 12 }}>
+                      <div style={{ minWidth: 0 }}>
+                        <div style={{ fontWeight: 600, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>
+                          {s.device_label || s.client_type}
+                        </div>
+                        <div className="ltr-val" style={{ fontSize: 10.5, color: "var(--text-3)" }}>
+                          {s.client_type.toUpperCase()} · {new Date(s.last_used_utc * 1000).toISOString().slice(0, 10)}
+                        </div>
+                      </div>
+                      <button
+                        type="button"
+                        className="pill pill-bear"
+                        style={{ cursor: "pointer", flexShrink: 0 }}
+                        onClick={() =>
+                          void apiClient
+                            .revokeSession(s.id)
+                            .then(() => {
+                              setActiveSessions((prev) => prev.filter((x) => x.id !== s.id));
+                              onNotify(lang === "fa" ? "دستگاه لغو دسترسی شد" : "Device session revoked");
+                            })
+                            .catch((e) => onNotify(String(e)))
+                        }
+                      >
+                        {lang === "fa" ? "لغو" : "Revoke"}
+                      </button>
+                    </div>
+                  ))}
+                </div>
+              )}
+            </div>
+
+            {pureNative && (
+              <button
+                type="button"
+                className={`control-tile ${nativeAlerts ? "on-accent" : ""}`}
+                style={{ width: "100%", flexDirection: "row", justifyContent: "space-between", alignItems: "center", padding: "12px 14px" }}
+                onClick={() => {
+                  const next = !nativeAlerts;
+                  if (setNativeAlertsEnabled(next)) {
+                    setNativeAlerts(next);
+                    onNotify(
+                      lang === "fa"
+                        ? next
+                          ? "هشدار زنده اندروید فعال شد"
+                          : "هشدار زنده اندروید غیرفعال شد"
+                        : next
+                          ? "Native Android live alerts enabled"
+                          : "Native Android live alerts disabled",
+                    );
+                  }
+                }}
+              >
+                <span className="control-tile-title">
+                  {lang === "fa" ? "هشدار زنده اندروید (نوتیفیکیشن پس‌زمینه)" : "Android Live Alerts (Background Push)"}
+                </span>
+                <span className="control-tile-state" style={{ color: nativeAlerts ? "#60a5fa" : "var(--text-3)" }}>
+                  {nativeAlerts ? `● ${t(lang, "on")}` : `○ ${t(lang, "off")}`}
+                </span>
+              </button>
+            )}
+
+            <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: 8, background: "var(--bg-2)", borderRadius: 10, padding: "9px 12px", fontSize: 12 }}>
+              <div>
+                <div style={{ fontWeight: 600 }}>
+                  {lang === "fa" ? `نسخه فعلی اپ: v${appVer.versionName}` : `App Version: v${appVer.versionName}`}
+                </div>
+                {apkChecked && latestApk && (
+                  <div style={{ fontSize: 11, color: latestApk.version_code > appVer.versionCode ? "#fbbf24" : "#34d399" }}>
+                    {latestApk.version_code > appVer.versionCode
+                      ? lang === "fa"
+                        ? `نسخه جدید موجود است: v${latestApk.version_name}`
+                        : `Update available: v${latestApk.version_name}`
+                      : lang === "fa"
+                        ? "به‌روز هستید ✓"
+                        : "Up to date ✓"}
+                  </div>
+                )}
+              </div>
+              {apkChecked && latestApk && latestApk.version_code > appVer.versionCode ? (
+                pureNative ? (
+                  <button
+                    type="button"
+                    className="pill pill-accent"
+                    style={{ cursor: "pointer" }}
+                    onClick={() => {
+                      const file = latestApk.filename || "zyphron-trader-latest.apk";
+                      const url = `${window.location.origin}/downloads/${encodeURIComponent(file)}`;
+                      startNativeInAppUpdate(url, latestApk.sha256 || "", latestApk.version_name);
+                    }}
+                  >
+                    {lang === "fa" ? "دانلود و نصب" : "Install Update"}
+                  </button>
+                ) : (
+                  <a href="/download" className="pill pill-accent" style={{ textDecoration: "none" }}>
+                    {lang === "fa" ? "دانلود" : "Download"}
+                  </a>
+                )
+              ) : (
+                <button
+                  type="button"
+                  className="pill"
+                  style={{ cursor: "pointer" }}
+                  onClick={() => {
+                    if (pureNative) {
+                      triggerNativeUpdateCheck();
+                    }
+                    void apiClient.checkLatestApk().then((info) => {
+                      setApkChecked(true);
+                      setLatestApk(
+                        info
+                          ? {
+                              version_name: info.version_name,
+                              version_code: info.version_code,
+                              filename: info.filename,
+                              sha256: info.sha256,
+                            }
+                          : null,
+                      );
+                      if (!info) {
+                        onNotify(lang === "fa" ? "بررسی آپدیت در دسترس نیست." : "Update check unavailable.");
+                      }
+                    });
+                  }}
+                >
+                  {lang === "fa" ? "بررسی آپدیت" : "Check Update"}
+                </button>
+              )}
+            </div>
+
             {onLogout && (
               <button
                 type="button"

@@ -67,14 +67,14 @@ def apply_predictive_gate(
         )
 
     probs = heatmap.get("probabilities") or {}
-    p_bull = float(probs.get("bull", 0.34))
-    p_bear = float(probs.get("bear", 0.34))
+    p_bull = float(probs["bull"]) if isinstance(probs.get("bull"), (int, float)) else 0.34
+    p_bear = float(probs["bear"]) if isinstance(probs.get("bear"), (int, float)) else 0.34
     path_a = heatmap.get("path_a") or {}
-    path_a_dir = int(path_a.get("direction", 0))
-    path_a_prob = float(path_a.get("prob", 0.5))
-    path_a_lbl = str(path_a.get("label", "NEUTRAL"))
+    path_a_dir = int(path_a["direction"]) if isinstance(path_a.get("direction"), (int, float)) else 0
+    path_a_prob = float(path_a["prob"]) if isinstance(path_a.get("prob"), (int, float)) else 0.5
+    path_a_lbl = str(path_a.get("label") or "NEUTRAL")
     metrics = heatmap.get("metrics") or {}
-    brier = float(metrics.get("oos_brier", 0.25))
+    brier = float(metrics["oos_brier"]) if isinstance(metrics.get("oos_brier"), (int, float)) else 0.25
     model_ready = bool(heatmap.get("model_ready", False))
     news_damped = bool(heatmap.get("news_damped", False))
 

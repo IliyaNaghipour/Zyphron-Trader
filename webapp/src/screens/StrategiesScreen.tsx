@@ -45,8 +45,13 @@ export function StrategiesScreen({ lang = "fa", onNotify }: { lang?: AppLanguage
           window.clearInterval(pollRef.current);
           pollRef.current = null;
           load();
-          if (st.stage === "COMPLETED") onNotify(st.message || "Learning completed!");
-          if (st.stage === "FAILED") onNotify(`Learning failed: ${st.last_error ?? st.message}`);
+          if (st.stage === "COMPLETED") {
+            onNotify(st.message || (lang === "fa" ? "یادگیری کوانت تکمیل شد!" : "Learning completed!"));
+          }
+          if (st.stage === "FAILED") {
+            const detail = st.last_error ?? st.message;
+            onNotify(lang === "fa" ? `یادگیری ناموفق: ${detail}` : `Learning failed: ${detail}`);
+          }
         }
       })
       .catch(() => {});
@@ -62,9 +67,10 @@ export function StrategiesScreen({ lang = "fa", onNotify }: { lang?: AppLanguage
           predPollRef.current = null;
           load();
           if (st.stage === "COMPLETED" || st.stage === "REJECTED") {
-            onNotify(st.message || `Predictive Learn: ${st.stage}`);
+            onNotify(st.message || (lang === "fa" ? `آموزش پیش‌بینی: ${st.stage}` : `Predictive Learn: ${st.stage}`));
           } else if (st.stage === "FAILED") {
-            onNotify(`Predictive Learn failed: ${st.last_error ?? st.message}`);
+            const detail = st.last_error ?? st.message;
+            onNotify(lang === "fa" ? `آموزش پیش‌بینی ناموفق: ${detail}` : `Predictive Learn failed: ${detail}`);
           }
         }
       })
@@ -104,33 +110,36 @@ export function StrategiesScreen({ lang = "fa", onNotify }: { lang?: AppLanguage
       onNotify(`${id} -> ${mode}`);
       load();
     } catch (err) {
-      onNotify(`Switch error: ${err instanceof Error ? err.message : String(err)}`);
+      const msg = err instanceof Error ? err.message : String(err);
+      onNotify(lang === "fa" ? `خطای تغییر حالت: ${msg}` : `Switch error: ${msg}`);
     }
   };
 
   const runLearning = async () => {
     try {
       const res = await apiClient.triggerLearningRun();
-      onNotify(`Quant Brain: ${res.status}`);
+      onNotify(lang === "fa" ? `مغز کوانت: ${res.status}` : `Quant Brain: ${res.status}`);
       pollStatus();
       if (pollRef.current === null) {
         pollRef.current = window.setInterval(pollStatus, 2000);
       }
     } catch (err) {
-      onNotify(`Learning error: ${err instanceof Error ? err.message : String(err)}`);
+      const msg = err instanceof Error ? err.message : String(err);
+      onNotify(lang === "fa" ? `خطای یادگیری: ${msg}` : `Learning error: ${msg}`);
     }
   };
 
   const runPredictiveLearning = async () => {
     try {
       const res = await apiClient.triggerPredictiveTrain(uniSym, 100);
-      onNotify(`Predictive Engine: ${res.status}`);
+      onNotify(lang === "fa" ? `موتور پیش‌بینی: ${res.status}` : `Predictive Engine: ${res.status}`);
       pollPredStatus();
       if (predPollRef.current === null) {
         predPollRef.current = window.setInterval(pollPredStatus, 2000);
       }
     } catch (err) {
-      onNotify(`Predictive error: ${err instanceof Error ? err.message : String(err)}`);
+      const msg = err instanceof Error ? err.message : String(err);
+      onNotify(lang === "fa" ? `خطای موتور پیش‌بینی: ${msg}` : `Predictive error: ${msg}`);
     }
   };
 
@@ -239,7 +248,7 @@ export function StrategiesScreen({ lang = "fa", onNotify }: { lang?: AppLanguage
             </div>
             <div style={{ fontSize: 11, color: "var(--text-3)", marginTop: 3, lineHeight: 1.45 }} className="tabular-nums">
               {predStatus?.metadata
-                ? `${predStatus.metadata.date_from ?? "2021"}→${predStatus.metadata.date_to ?? "Now"} · ${predStatus.metadata.usable_samples.toLocaleString()} samples · Brier ${predStatus.metadata.oos_brier.toFixed(4)} (Base ${predStatus.metadata.baseline_brier.toFixed(4)}) · Acc ${(predStatus.metadata.oos_accuracy * 100).toFixed(1)}%`
+                ? `${predStatus.metadata.date_from ?? "2021"}→${predStatus.metadata.date_to ?? "Now"} · ${Number(predStatus.metadata.usable_samples ?? 0).toLocaleString()} samples · Brier ${Number(predStatus.metadata.oos_brier ?? 0).toFixed(4)} (Base ${Number(predStatus.metadata.baseline_brier ?? 0).toFixed(4)}) · Acc ${(Number(predStatus.metadata.oos_accuracy ?? 0) * 100).toFixed(1)}%`
                 : "100-Ep Purged Walk-Forward · 2021→Now · Zero Mock"}
             </div>
             {predStatus?.metadata && typeof predStatus.metadata.pred_bull_share === "number" && (
@@ -362,7 +371,7 @@ export function StrategiesScreen({ lang = "fa", onNotify }: { lang?: AppLanguage
             ))}
           </div>
           <div style={{ marginTop: 8, fontSize: 11, color: "var(--text-3)", display: "flex", justifyContent: "space-between", flexWrap: "wrap", gap: 4 }} className="tabular-nums">
-            <span>{t(lang, "strat_adr_info")}: <span className="ltr-val">{(unified.mtf_snapshot.adr_range_pct * 100).toFixed(0)}% (ATR {unified.mtf_snapshot.adr14.toFixed(1)})</span></span>
+            <span>{t(lang, "strat_adr_info")}: <span className="ltr-val">{(Number(unified.mtf_snapshot.adr_range_pct ?? 0) * 100).toFixed(0)}% (ATR {Number(unified.mtf_snapshot.adr14 ?? 0).toFixed(1)})</span></span>
             <span>Mode: {unified.mtf_mode ?? "STRICT"}</span>
           </div>
         </div>
@@ -441,7 +450,7 @@ export function StrategiesScreen({ lang = "fa", onNotify }: { lang?: AppLanguage
                 void apiClient
                   .triggerUnifiedCalibration()
                   .then((r) => {
-                    onNotify(`Calibration: ${r.status}`);
+                    onNotify(lang === "fa" ? `کالیبراسیون: ${r.status}` : `Calibration: ${r.status}`);
                     window.setTimeout(() => {
                       setCalibrating(false);
                       load();
@@ -588,8 +597,8 @@ export function StrategiesScreen({ lang = "fa", onNotify }: { lang?: AppLanguage
                       <span className={`pill ${pf >= 1.2 ? "pill-bull" : "pill-warn"}`}>PF {pf.toFixed(2)}</span>
                     )}
                     {surv !== undefined && <span className="pill">Surv {surv.toFixed(0)}%</span>}
-                    <span className="pill">WFE {s.wfe.toFixed(2)}</span>
-                    <span className="pill">DD {s.mc95_dd_pct.toFixed(1)}%</span>
+                    <span className="pill">WFE {Number(s.wfe ?? 0).toFixed(2)}</span>
+                    <span className="pill">DD {Number(s.mc95_dd_pct ?? 0).toFixed(1)}%</span>
                   </>
                 ) : (
                   <span className="pill">{t(lang, "strat_not_eval")}</span>

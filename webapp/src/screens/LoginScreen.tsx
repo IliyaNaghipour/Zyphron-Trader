@@ -15,10 +15,11 @@ const PENDING_STORAGE_KEY = "pip_pending_otp_v1";
 
 function loadPendingChallenge(): PendingOtpChallenge | null {
   try {
-    const raw = window.sessionStorage.getItem(PENDING_STORAGE_KEY);
+    const raw = window.localStorage.getItem(PENDING_STORAGE_KEY) || window.sessionStorage.getItem(PENDING_STORAGE_KEY);
     if (!raw) return null;
     const parsed = JSON.parse(raw) as PendingOtpChallenge;
-    if (!parsed.challenge_id || !parsed.poll_secret || parsed.expires_at_ms <= Date.now()) {
+    if (!parsed.challenge_id || !parsed.poll_secret || !Number.isFinite(parsed.expires_at_ms) || parsed.expires_at_ms <= Date.now()) {
+      window.localStorage.removeItem(PENDING_STORAGE_KEY);
       window.sessionStorage.removeItem(PENDING_STORAGE_KEY);
       return null;
     }
@@ -31,9 +32,10 @@ function loadPendingChallenge(): PendingOtpChallenge | null {
 function savePendingChallenge(c: PendingOtpChallenge | null): void {
   try {
     if (!c) {
+      window.localStorage.removeItem(PENDING_STORAGE_KEY);
       window.sessionStorage.removeItem(PENDING_STORAGE_KEY);
     } else {
-      window.sessionStorage.setItem(PENDING_STORAGE_KEY, JSON.stringify(c));
+      window.localStorage.setItem(PENDING_STORAGE_KEY, JSON.stringify(c));
     }
   } catch {
     // ignore storage errors
@@ -42,12 +44,14 @@ function savePendingChallenge(c: PendingOtpChallenge | null): void {
 
 export function LoginScreen({
   lang = "fa",
+  onChangeLang,
   initialError = null,
   deepLinkAuth = null,
   onClearDeepLink,
   onAuthenticated,
 }: {
   lang?: AppLanguage;
+  onChangeLang?: (next: AppLanguage) => void;
   initialError?: string | null;
   deepLinkAuth?: { challenge: string; code: string } | null;
   onClearDeepLink?: () => void;
@@ -212,8 +216,21 @@ export function LoginScreen({
           gap: 14,
           textAlign: "center",
           borderColor: "var(--border-strong)",
+          position: "relative",
         }}
       >
+        {onChangeLang && (
+          <div style={{ display: "flex", justifyContent: "flex-end", marginBottom: -8 }}>
+            <div className="lang-toggle" role="group" aria-label={isFa ? "انتخاب زبان" : "Language"}>
+              <button type="button" className={isFa ? "active" : ""} onClick={() => onChangeLang("fa")}>
+                فا
+              </button>
+              <button type="button" className={!isFa ? "active" : ""} onClick={() => onChangeLang("en")}>
+                EN
+              </button>
+            </div>
+          </div>
+        )}
         <div>
           <div
             style={{

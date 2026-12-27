@@ -116,6 +116,7 @@ class DrawingRecord(BaseModel):
     alert_condition: AlertCondition
     alert_triggered: bool
     alert_triggered_at_utc: Optional[str] = None
+    owner_user_id: str = "admin"
     created_at_utc: str
     updated_at_utc: str
 
@@ -167,6 +168,7 @@ def _row_to_drawing(row: Any) -> DrawingRecord:
         alert_condition=row["alert_condition"],
         alert_triggered=bool(row["alert_triggered"]),
         alert_triggered_at_utc=row["alert_triggered_at_utc"],
+        owner_user_id=str(row["owner_user_id"]) if "owner_user_id" in row.keys() and row["owner_user_id"] else "admin",
         created_at_utc=row["created_at_utc"],
         updated_at_utc=row["updated_at_utc"],
     )
@@ -176,10 +178,18 @@ class DrawingsRepository:
     def __init__(self, db: Database) -> None:
         self.db = db
 
-    def list_by_symbol(self, symbol: Optional[str] = None, include_hidden: bool = True) -> list[DrawingRecord]:
+    def list_by_symbol(
+        self,
+        symbol: Optional[str] = None,
+        include_hidden: bool = True,
+        owner_user_id: Optional[str] = None,
+    ) -> list[DrawingRecord]:
         sql = "SELECT * FROM chart_drawings"
         clauses: list[str] = []
         params: list[Any] = []
+        if owner_user_id is not None:
+            clauses.append("owner_user_id = ?")
+            params.append(str(owner_user_id))
         if symbol:
             clauses.append("symbol = ?")
             params.append(symbol.upper())
@@ -197,21 +207,27 @@ class DrawingsRepository:
             row = c.execute("SELECT * FROM chart_drawings WHERE id = ?", (drawing_id,)).fetchone()
         return _row_to_drawing(row) if row else None
 
-    def upsert(self, payload: DrawingCreate) -> DrawingRecord:
+    def upsert(self, payload: DrawingCreate, owner_user_id: str = "admin") -> DrawingRecord:
         now = _utc_iso()
         drawing_id = payload.id or f"drw_{uuid.uuid4().hex[:12]}"
         pts_json = json.dumps([p.model_dump() for p in payload.points])
         style_json = json.dumps(payload.style.model_dump(exclude_none=True))
+        owner = str(owner_user_id or "admin")
         with self.db.write() as c:
-            existing = c.execute("SELECT created_at_utc FROM chart_drawings WHERE id = ?", (drawing_id,)).fetchone()
-            created_at = existing["created_at_utc"] if existing else now
+            existing = c.execute(
+                "SELECT created_at_utc, owner_user_id FROM chart_drawings WHERE id = ?",
+                (drawing_id,),
+            ).fetchone()
+            created_at = existing[0] if existing else now
+            if existing is not None and str(existing[1] or "admin") != owner:
+                raise PermissionError("Drawing belongs to another user")
             c.execute(
                 """
                 INSERT INTO chart_drawings (
                     id, symbol, timeframe, tool_type, label, points_json, style_json,
                     visible, locked, alert_enabled, alert_condition, alert_triggered,
-                    alert_triggered_at_utc, created_at_utc, updated_at_utc
-                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, NULL, ?, ?)
+                    alert_triggered_at_utc, owner_user_id, created_at_utc, updated_at_utc
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, NULL, ?, ?, ?)
                 ON CONFLICT(id) DO UPDATE SET
                     symbol = excluded.symbol,
                     timeframe = excluded.timeframe,
@@ -237,6 +253,7 @@ class DrawingsRepository:
                     int(payload.locked),
                     int(payload.alert_enabled),
                     payload.alert_condition,
+                    owner,
                     created_at,
                     now,
                 ),
@@ -285,10 +302,46 @@ class DrawingsRepository:
             cur = c.execute("DELETE FROM chart_drawings WHERE id = ?", (drawing_id,))
             return cur.rowcount > 0
 
-    def delete_by_symbol(self, symbol: str) -> int:
+    def delete_by_symbol(self, symbol: str, owner_user_id: Optional[str] = None) -> int:
         with self.db.write() as c:
-            cur = c.execute("DELETE FROM chart_drawings WHERE symbol = ?", (symbol.upper(),))
+            if owner_user_id is not None:
+                cur = c.execute(
+                    "DELETE FROM chart_drawings WHERE symbol = ? AND owner_user_id = ?",
+                    (symbol.upper(), str(owner_user_id)),
+                )
+            else:
+                cur = c.execute("DELETE FROM chart_drawings WHERE symbol = ?", (symbol.upper(),))
             return int(cur.rowcount)
+
+    def list_user_watchlist(self, user_id: str) -> list[str]:
+        uid = str(user_id or "admin")
+        with self.db.read() as c:
+            rows = c.execute(
+                "SELECT symbol FROM user_watchlist_symbols WHERE user_id = ? ORDER BY added_at_utc ASC, symbol ASC",
+                (uid,),
+            ).fetchall()
+        return [str(r[0]).upper() for r in rows]
+
+    def add_user_watchlist_symbol(self, user_id: str, symbol: str) -> list[str]:
+        uid = str(user_id or "admin")
+        sym_u = symbol.strip().upper()
+        now_sec = int(datetime.now(timezone.utc).timestamp())
+        with self.db.write() as c:
+            c.execute(
+                "INSERT OR IGNORE INTO user_watchlist_symbols(user_id, symbol, added_at_utc) VALUES (?,?,?)",
+                (uid, sym_u, now_sec),
+            )
+        return self.list_user_watchlist(uid)
+
+    def remove_user_watchlist_symbol(self, user_id: str, symbol: str) -> list[str]:
+        uid = str(user_id or "admin")
+        sym_u = symbol.strip().upper()
+        with self.db.write() as c:
+            c.execute(
+                "DELETE FROM user_watchlist_symbols WHERE user_id = ? AND symbol = ?",
+                (uid, sym_u),
+            )
+        return self.list_user_watchlist(uid)
 
     def reset_alert(self, drawing_id: str) -> Optional[DrawingRecord]:
         return self.patch(drawing_id, DrawingPatch(alert_enabled=True, alert_triggered=False))

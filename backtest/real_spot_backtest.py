@@ -8,7 +8,7 @@ from pathlib import Path
 from typing import Any, Sequence
 
 from backtest.parity_check import load_ohlcv_csv
-from backtest.unified_calibrator import _score_r
+from backtest.unified_calibrator import _score_r, estimate_trade_cost_pts
 from core.house_money import HouseMoneyManager
 from core.models import Bar
 from core.portfolio_risk import compute_real_be_buffer, is_position_risk_free
@@ -40,6 +40,7 @@ class _SimPos:
     tp1_hit: bool = False
     tp2_hit: bool = False
     lots: float = 0.01
+    atr14: float = 0.0
 
 
 @dataclass(slots=True)
@@ -58,6 +59,7 @@ class _SimPending:
     session: str
     regime: str
     setup: str
+    atr14: float = 0.0
 
 
 def _sim_bar_trade(
@@ -241,6 +243,7 @@ def _simulate_combined_causal(
     limit_ttl_ms: int = 600_000,
     symbol: str = "XAUUSD",
     mtf_mode: str = "STRICT",
+    use_dynamic_cost: bool = True,
 ) -> tuple[list[dict[str, Any]], dict[str, Any]]:
     """Run strictly chronological event-driven simulation on a single shared account."""
     uni = UnifiedConfluenceStrategy(min_confluence_score=65.0, mtf_mode=mtf_mode)
@@ -252,6 +255,7 @@ def _simulate_combined_causal(
     max_dd_pct = 0.0
     max_dd_usd = 0.0
     eq_points: list[dict[str, Any]] = []
+    total_cost_pts = 0.0
 
     feat15_by_ts: dict[int, int] = {bars_15m[f.idx].ts_ms: k for k, f in enumerate(feats_15m) if k >= 1}
     feat5_by_ts: dict[int, int] = {bars_5m[f.idx].ts_ms: k for k, f in enumerate(feats_5m) if k >= 1}
@@ -267,8 +271,14 @@ def _simulate_combined_causal(
     real_be_buf = compute_real_be_buffer(symbol, live_spread=spread_comm_usd * 0.65, commission_usd_per_lot_rt=7.0)
 
     def _close_pos(p: _SimPos, exit_px: float, tag: str, ts_ms: int) -> None:
-        nonlocal eq, peak_eq, max_dd_pct, max_dd_usd
-        cost_r = spread_comm_usd / max(1e-6, p.sl_dist)
+        nonlocal eq, peak_eq, max_dd_pct, max_dd_usd, total_cost_pts
+        eff_cost = (
+            estimate_trade_cost_pts(spread_comm_usd, session=p.session, atr14=p.atr14)
+            if use_dynamic_cost
+            else spread_comm_usd
+        )
+        total_cost_pts += eff_cost
+        cost_r = eff_cost / max(1e-6, p.sl_dist)
         r_val = ((exit_px - p.entry) * p.direction) / max(1e-6, p.sl_dist) - cost_r
         pnl_usd = round(r_val * p.sl_dist * (p.lots * 100.0), 2)
         eq = round(eq + pnl_usd, 2)
@@ -393,6 +403,7 @@ def _simulate_combined_causal(
                         regime=po.regime,
                         setup=po.setup,
                         max_hold_ts_ms=ts_ms + 48 * 300_000,
+                        atr14=po.atr14,
                     ),
                     ts_ms,
                 )
@@ -428,6 +439,7 @@ def _simulate_combined_causal(
                         regime=ev.regime,
                         setup="PIP_UNIFIED 15m",
                         max_hold_ts_ms=ts_ms + 96 * 900_000,
+                        atr14=f15.atr14,
                     ),
                     ts_ms,
                 )
@@ -457,6 +469,7 @@ def _simulate_combined_causal(
                                 session=sc.session,
                                 regime=sc.regime,
                                 setup=sc.setup_name,
+                                atr14=f5.atr14,
                             )
                         )
                     else:
@@ -479,6 +492,7 @@ def _simulate_combined_causal(
                             regime=sc.regime,
                             setup=sc.setup_name,
                             max_hold_ts_ms=ts_ms + 48 * 300_000,
+                            atr14=f5.atr14,
                         ),
                         ts_ms,
                     )
@@ -499,6 +513,7 @@ def _simulate_combined_causal(
         "opposite_overlaps": opposite_overlaps,
         "cancelled_pending": cancelled_pending,
         "real_be_buffer": real_be_buf,
+        "avg_cost_usd": round(total_cost_pts / max(1, len(events)), 4),
         "eq_points": eq_points,
         "hm": hm,
     }
@@ -512,6 +527,7 @@ def run_real_spot_backtest(
     spread_comm_usd: float = 0.36,
     db: Database | None = None,
     persist_gating: bool = True,
+    use_dynamic_cost: bool = True,
 ) -> dict[str, Any]:
     """Run strict causal 2021->Now combined backtest with Before/After Anti-Hedge comparison & empirical gating."""
     p15 = Path(csv_15m) if csv_15m else resolve_historical_csv()
@@ -535,6 +551,7 @@ def run_real_spot_backtest(
         start_equity=start_equity,
         spread_comm_usd=spread_comm_usd,
         mtf_mode="STRICT",
+        use_dynamic_cost=use_dynamic_cost,
     )
 
     # 2. BEFORE (Legacy Baseline): No Anti-Hedge / No Pyramiding Guard / Legacy MTF
@@ -548,6 +565,7 @@ def run_real_spot_backtest(
         start_equity=start_equity,
         spread_comm_usd=spread_comm_usd,
         mtf_mode="LEGACY",
+        use_dynamic_cost=use_dynamic_cost,
     )
 
     eq_points = meta_after["eq_points"]
@@ -604,6 +622,8 @@ def run_real_spot_backtest(
         "date_to": datetime.datetime.fromtimestamp(bars_5m[-1].ts_ms / 1000, datetime.timezone.utc).strftime("%Y-%m-%d"),
         "trading_weekdays": weekdays,
         "spread_commission_usd": spread_comm_usd,
+        "dynamic_cost_model": use_dynamic_cost,
+        "avg_cost_usd": meta_after["avg_cost_usd"],
         "real_be_buffer": meta_after["real_be_buffer"],
         "start_equity": round(start_equity, 2),
         "end_equity": meta_after["end_equity"],

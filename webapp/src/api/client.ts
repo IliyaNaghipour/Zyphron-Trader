@@ -1,5 +1,11 @@
 import type { DrawingObject } from "../chart/drawing/types";
-import { openInExternalBrowser, secureGet, secureRemove, secureSet } from "../platform/capacitorBridge";
+import {
+  openInExternalBrowser,
+  secureGet,
+  secureRemove,
+  secureSet,
+  shareNativeCsv,
+} from "../platform/capacitorBridge";
 
 export interface WatchlistItem {
   symbol: string;
@@ -540,15 +546,49 @@ export async function clearStoredRefreshToken(): Promise<void> {
   await secureRemove(REFRESH_TOKEN_KEY);
 }
 
+async function fetchWithTimeout(url: string, init: RequestInit = {}, timeoutMs = 20_000): Promise<Response> {
+  if (typeof AbortController === "undefined") {
+    return fetch(url, init);
+  }
+  const controller = new AbortController();
+  const timer = globalThis.setTimeout(() => controller.abort(), timeoutMs);
+  const callerSignal = init.signal;
+  const onCallerAbort = () => controller.abort();
+  if (callerSignal) {
+    if (callerSignal.aborted) {
+      controller.abort();
+    } else {
+      callerSignal.addEventListener("abort", onCallerAbort, { once: true });
+    }
+  }
+  try {
+    return await fetch(url, { ...init, signal: controller.signal });
+  } catch (err) {
+    if (err instanceof Error && err.name === "AbortError") {
+      throw new Error("اتصال به سرور بیش از حد طول کشید (Timeout). اینترنت خود را بررسی و دوباره تلاش کنید.");
+    }
+    throw err;
+  } finally {
+    globalThis.clearTimeout(timer);
+    if (callerSignal) {
+      callerSignal.removeEventListener("abort", onCallerAbort);
+    }
+  }
+}
+
 async function rotateStoredSession(): Promise<string | null> {
   const stored = await getStoredRefreshToken();
   if (!stored) return null;
   try {
-    const res = await fetch("/api/auth/session/refresh", {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ refresh_token: stored }),
-    });
+    const res = await fetchWithTimeout(
+      "/api/auth/session/refresh",
+      {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ refresh_token: stored }),
+      },
+      12_000,
+    );
     if (!res.ok) {
       if (res.status === 401 || res.status === 403) {
         await clearStoredRefreshToken();
@@ -579,15 +619,23 @@ export async function authenticateTma(): Promise<string | null> {
 
   // Priority 2: Telegram Mini App (100% preserved, never interfered with by standalone session)
   const tg = (window as unknown as { Telegram?: { WebApp?: { initData?: string; ready?: () => void; expand?: () => void; openLink?: (u: string) => void } } }).Telegram?.WebApp;
-  tg?.ready?.();
-  tg?.expand?.();
+  try {
+    tg?.ready?.();
+    tg?.expand?.();
+  } catch {
+    // ignore Telegram WebApp bridge glitches
+  }
   const initData = tg?.initData || "";
   if (initData) {
-    const res = await fetch("/api/auth/tma", {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ init_data: initData }),
-    });
+    const res = await fetchWithTimeout(
+      "/api/auth/tma",
+      {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ init_data: initData }),
+      },
+      12_000,
+    );
     if (!res.ok) return null;
     const data = (await res.json()) as { access_token?: string };
     if (data.access_token) {
@@ -612,10 +660,14 @@ export async function refreshAuthToken(): Promise<string | null> {
     }
     if (cachedToken) {
       try {
-        const res = await fetch("/api/auth/refresh", {
-          method: "POST",
-          headers: { Authorization: `Bearer ${cachedToken}` },
-        });
+        const res = await fetchWithTimeout(
+          "/api/auth/refresh",
+          {
+            method: "POST",
+            headers: { Authorization: `Bearer ${cachedToken}` },
+          },
+          10_000,
+        );
         if (res.ok) {
           const data = (await res.json()) as { access_token?: string };
           if (data.access_token) {
@@ -643,7 +695,7 @@ async function apiFetch<T>(url: string, init: RequestInit = {}, retried = false)
   if (cachedToken) {
     headers["Authorization"] = `Bearer ${cachedToken}`;
   }
-  const res = await fetch(url, { ...init, headers });
+  const res = await fetchWithTimeout(url, { ...init, headers }, 20_000);
   if (res.status === 401 && !retried && !url.startsWith("/api/auth/")) {
     const nextTok = await refreshAuthToken();
     if (nextTok) {
@@ -695,6 +747,46 @@ export const apiClient = {
       method: "POST",
       body: JSON.stringify({ refresh_token }),
     }),
+  getSessions: () =>
+    apiFetch<{
+      sessions: {
+        id: string;
+        family_id: string;
+        device_label: string;
+        client_type: string;
+        last_used_utc: number;
+        expires_at_utc: number;
+        created_at_utc: number;
+      }[];
+    }>("/api/auth/sessions"),
+  revokeSession: (sessionId: string) =>
+    apiFetch<{ ok: boolean; revoked_id: string }>(`/api/auth/sessions/${encodeURIComponent(sessionId)}`, {
+      method: "DELETE",
+    }),
+  revokeAllSessions: () =>
+    apiFetch<{ ok: boolean; revoked_count: number }>("/api/auth/sessions/revoke-all", {
+      method: "POST",
+    }),
+  checkLatestApk: async (): Promise<{
+    version_name: string;
+    version_code: number;
+    size_bytes?: number;
+    filename?: string;
+    sha256?: string;
+    built_at_utc?: string;
+  } | null> => {
+    try {
+      const res = await fetchWithTimeout("/downloads/latest.json", { cache: "no-store" }, 8_000);
+      if (!res.ok) return null;
+      const data = await res.json();
+      if (typeof data?.version_code === "number" && typeof data?.version_name === "string") {
+        return data;
+      }
+      return null;
+    } catch {
+      return null;
+    }
+  },
   getWatchlist: () => apiFetch<{ groups: WatchlistGroup[] }>("/api/v2/watchlist"),
   getCandles: (tf: string, limit = 500, symbol = "XAUUSD", before?: number) =>
     apiFetch<{
@@ -1006,7 +1098,11 @@ export const apiClient = {
     if (cachedToken) hdrs["Authorization"] = `Bearer ${cachedToken}`;
     const res = await fetch("/api/v2/journal/export.csv", { headers: hdrs });
     if (!res.ok) throw new Error(`HTTP ${res.status}`);
-    const blob = await res.blob();
+    const csvText = await res.text();
+    if (shareNativeCsv("pip_core_journal.csv", csvText)) {
+      return;
+    }
+    const blob = new Blob([csvText], { type: "text/csv;charset=utf-8;" });
     const url = URL.createObjectURL(blob);
     const a = document.createElement("a");
     a.href = url;

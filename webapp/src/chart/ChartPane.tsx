@@ -154,13 +154,19 @@ export function ChartPane({
   const [hoverBar, setHoverBar] = useState<OhlcBar | null>(null);
   const [liveHudBar, setLiveHudBar] = useState<OhlcBar | null>(null);
   const [heatmapHelpOpen, setHeatmapHelpOpen] = useState(false);
+  const [chartError, setChartError] = useState<string | null>(null);
   const [, setChartMountTick] = useState(0);
 
   useEffect(() => {
     const el = containerRef.current;
     if (!el) return;
+    setChartError(null);
+    let chart: IChartApi | null = null;
+    let chHandler: ((param: { time?: Time }) => void) | null = null;
+    let visHandler: ((range: { from: number; to: number } | null) => void) | null = null;
 
-    const chart = createChart(el, {
+    try {
+    chart = createChart(el, {
       layout: {
         attributionLogo: true,
         background: { type: ColorType.Solid, color: "#000000" },
@@ -288,7 +294,7 @@ export function ChartPane({
       drawingManager.attach(chart, series, el);
     }
 
-    const chHandler = (param: { time?: Time }) => {
+    chHandler = (param: { time?: Time }) => {
       onCrosshairMove?.(param.time ?? null);
       if (param.time !== undefined) {
         const t = Number(param.time);
@@ -300,19 +306,46 @@ export function ChartPane({
     };
     chart.subscribeCrosshairMove(chHandler);
 
-    const visHandler = (range: { from: number; to: number } | null) => {
+    visHandler = (range: { from: number; to: number } | null) => {
       if (range && barsRef.current.length >= 20 && range.from < 25) {
         onLoadMoreRef.current?.();
       }
     };
     chart.timeScale().subscribeVisibleLogicalRangeChange(visHandler);
     setChartMountTick((n) => n + 1);
+    } catch (err) {
+      setChartError(err instanceof Error ? err.message : String(err));
+      try {
+        drawingManager?.detach();
+        chart?.remove();
+      } catch {
+        // ignore cleanup failure
+      }
+      chart = null;
+      chartRef.current = null;
+      seriesRef.current = null;
+      return;
+    }
 
     return () => {
-      chart.timeScale().unsubscribeVisibleLogicalRangeChange(visHandler);
-      chart.unsubscribeCrosshairMove(chHandler);
-      drawingManager?.detach();
-      chart.remove();
+      if (chart) {
+        try {
+          if (visHandler) chart.timeScale().unsubscribeVisibleLogicalRangeChange(visHandler);
+          if (chHandler) chart.unsubscribeCrosshairMove(chHandler);
+        } catch {
+          // ignore
+        }
+      }
+      try {
+        drawingManager?.detach();
+      } catch {
+        // ignore
+      }
+      try {
+        chart?.remove();
+      } catch {
+        // ignore
+      }
       chartRef.current = null;
       seriesRef.current = null;
       ema50Ref.current = null;
@@ -864,7 +897,30 @@ export function ChartPane({
         )}
       </div>
 
-      {bars.length === 0 && (
+      {chartError && (
+        <div
+          style={{
+            position: "absolute",
+            inset: 0,
+            display: "flex",
+            flexDirection: "column",
+            alignItems: "center",
+            justifyContent: "center",
+            gap: 8,
+            padding: 16,
+            textAlign: "center",
+            color: "#fb7185",
+            fontSize: 12,
+            background: "#070a0f",
+            zIndex: 6,
+          }}
+        >
+          <span>{lang === "fa" ? "خطا در راه‌اندازی چارت" : "Chart initialization error"}</span>
+          <span style={{ color: "var(--text-3)", fontSize: 11, direction: "ltr" }}>{chartError}</span>
+        </div>
+      )}
+
+      {!chartError && bars.length === 0 && (
         <div
           style={{
             position: "absolute",

@@ -108,7 +108,8 @@ export function WatchlistScreen({
       />
 
       {groups.map((grp) => {
-        const filtered = grp.items.filter((it) => !q || it.symbol.includes(q) || it.description.toUpperCase().includes(q));
+        const items = Array.isArray(grp?.items) ? grp.items : [];
+        const filtered = items.filter((it) => !q || String(it.symbol ?? "").includes(q) || String(it.description ?? "").toUpperCase().includes(q));
         if (filtered.length === 0) return null;
         const isClosed = Boolean(collapsed[grp.name]) && !q;
 

@@ -469,8 +469,13 @@ class CTraderAdapter(BrokerAdapter):
             ord_id = int(getattr(inner, "orderId", 0) or 0)
             if ord_id > 0:
                 self._pending_broker_orders.pop(ord_id, None)
-            if err_code == "ALREADY_SUBSCRIBED":
-                logger.info("cTrader duplicate subscription ignored: %s", err_desc)
+            if err_code in ("ALREADY_SUBSCRIBED", "NOT_SUBSCRIBED"):
+                logger.info("cTrader benign subscription response [%s]: %s", err_code, err_desc)
+            elif err_code == "MARKET_CLOSED":
+                logger.warning("cTrader market closed [%s]: %s", err_code, err_desc)
+                if self.on_order_error is not None:
+                    with contextlib.suppress(Exception):
+                        self.on_order_error(err_code, err_desc)
             else:
                 logger.warning("cTrader broker error [%s]: %s", err_code, err_desc)
                 if self.on_order_error is not None:

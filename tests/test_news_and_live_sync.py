@@ -46,7 +46,7 @@ def test_news_pit_repair_and_macro_scoring(tmp_path) -> None:
         bars_by_symbol_tf={},
     )
     app_state = SimpleNamespace(macro_snapshot=None)
-    cfg = Settings(PIP_ENV="BACKTEST", DB_PATH=str(tmp_path / "news.db"))
+    cfg = Settings(_env_file=None, PIP_ENV="BACKTEST", DB_PATH=str(tmp_path / "news.db"), FRED_API_KEY="")
     sched = NewsMacroScheduler(cfg, db, app_state, market_data=mds)
     # Prevent external network calls in unit test
     sched._last_cal_ts = time.monotonic()

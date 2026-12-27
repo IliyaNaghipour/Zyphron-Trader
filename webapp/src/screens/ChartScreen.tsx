@@ -249,11 +249,21 @@ export function ChartScreen({
   }, [symbol]);
 
   // Build effective multi-chart slots with distinct default Forex symbols
+  const safeLayout = prefs.layout_config ?? { panes: 1 as const, mode: "single" as const, sync: { symbol: false, interval: false, crosshair: true } };
+  const safeSync = safeLayout.sync ?? { symbol: false, interval: false, crosshair: true };
+  const safeWatchlist = Array.isArray(watchlist) ? watchlist : [];
   const effectiveSlots = useMemo(() => {
     const allSyms = Array.from(
-      new Set([symbol, ...watchlist.flatMap((g) => g.items.map((it) => it.symbol)), "XAUUSD", "EURUSD", "GBPUSD", "USDJPY"]),
+      new Set([
+        symbol,
+        ...safeWatchlist.flatMap((g) => (Array.isArray(g?.items) ? g.items.map((it) => it.symbol) : [])),
+        "XAUUSD",
+        "EURUSD",
+        "GBPUSD",
+        "USDJPY",
+      ]),
     );
-    const saved = prefs.layout_config.slots ?? [];
+    const saved = Array.isArray(safeLayout.slots) ? safeLayout.slots : [];
     const out: { symbol: string; timeframe: string }[] = [];
     for (let i = 0; i < 4; i++) {
       if (i === 0) {
@@ -266,7 +276,7 @@ export function ChartScreen({
       }
     }
     return out;
-  }, [symbol, timeframe, prefs.layout_config.slots, watchlist]);
+  }, [symbol, timeframe, safeLayout.slots, safeWatchlist]);
 
   const updateSlot = (paneIdx: number, patch: Partial<{ symbol: string; timeframe: string }>) => {
     if (paneIdx === 0) {
@@ -274,15 +284,15 @@ export function ChartScreen({
       if (patch.timeframe) onChangeTimeframe(patch.timeframe);
     }
     const nextSlots = effectiveSlots.map((sl, i) => {
-      if (patch.symbol && prefs.layout_config.sync.symbol) return { ...sl, symbol: patch.symbol };
-      if (patch.timeframe && prefs.layout_config.sync.interval) return { ...sl, timeframe: patch.timeframe };
+      if (patch.symbol && safeSync.symbol) return { ...sl, symbol: patch.symbol };
+      if (patch.timeframe && safeSync.interval) return { ...sl, timeframe: patch.timeframe };
       return i === paneIdx ? { ...sl, ...patch } : sl;
     });
-    if (patch.symbol && prefs.layout_config.sync.symbol) onChangeSymbol(patch.symbol);
-    if (patch.timeframe && prefs.layout_config.sync.interval) onChangeTimeframe(patch.timeframe);
+    if (patch.symbol && safeSync.symbol) onChangeSymbol(patch.symbol);
+    if (patch.timeframe && safeSync.interval) onChangeTimeframe(patch.timeframe);
     onSavePrefs({
       ...prefs,
-      layout_config: { ...prefs.layout_config, slots: nextSlots },
+      layout_config: { ...safeLayout, sync: safeSync, slots: nextSlots },
     });
   };
 
@@ -291,13 +301,13 @@ export function ChartScreen({
   const activePreset = drawingManager.activePreset;
   const eraserMode = drawingManager.eraserMode;
   const selected = drawingManager.selectedDrawing;
-  const wlItem = watchlist.flatMap((g) => g.items).find((it) => it.symbol === symbol);
+  const wlItem = safeWatchlist.flatMap((g) => (Array.isArray(g?.items) ? g.items : [])).find((it) => it.symbol === symbol);
   const activeBid = liveTick && liveTick.symbol === symbol ? liveTick.bid : wlItem?.bid ?? null;
   const activeAsk = liveTick && liveTick.symbol === symbol ? liveTick.ask : wlItem?.ask ?? null;
   const marketClosed = guardrails ? !guardrails.market_open : marketStatus ? !marketStatus.is_open : false;
   const effectiveNewsBlocked = guardrails?.news_blocked ?? macroInfo?.news_blocked ?? false;
   const effectiveMinsTier1 = guardrails?.mins_to_tier1 ?? macroInfo?.mins_to_tier1 ?? null;
-  const multiChartActive = prefs.layout_config.mode !== "single";
+  const multiChartActive = safeLayout.mode !== "single";
   const sessionLabel = guardrails
     ? guardrails.is_crypto && guardrails.session === "NONE"
       ? "24/7"

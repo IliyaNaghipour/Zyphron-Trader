@@ -171,6 +171,8 @@ def create_app(
     )
     for _lname in ("api", "brokers", "core", "fundamental"):
         logging.getLogger(_lname).setLevel(log_lvl)
+    logging.getLogger("httpx").setLevel(logging.WARNING)
+    logging.getLogger("httpcore").setLevel(logging.WARNING)
     admin_id = int(cfg.TELEGRAM_ADMIN_ID) if cfg.TELEGRAM_ADMIN_ID.isdigit() else 0
     jwt_secret = cfg.TELEGRAM_WEBHOOK_SECRET or cfg.TELEGRAM_BOT_TOKEN or "dev-secret-change-in-env-32bytes!"
 
@@ -414,10 +416,53 @@ def create_app(
         last_tick_by_sym: dict[str, float] = {}
 
         last_prop_check_ts = 0.0
+        last_prop_breach_notified: tuple[str, str] | None = None
         last_pos_check_by_sym: dict[str, float] = {}
+        pos_amend_cooldown: dict[int, float] = {}
+        pos_amend_failures: dict[int, int] = {}
+
+        async def _apply_auto_amend(
+            ad: Any,
+            pos_id: int,
+            sym_a: str,
+            sl_r: float,
+            tp_v: float | None,
+            be_buf_v: float,
+            reason_v: str,
+        ) -> None:
+            ok = False
+            err_detail = ""
+            try:
+                if hasattr(ad, "amend_sl_tp_rpc"):
+                    res = await ad.amend_sl_tp_rpc(pos_id, sl_r, tp_v)
+                    ok = bool(res.get("ok"))
+                    err_detail = f"{res.get('error_code')}: {res.get('description')}"
+                else:
+                    ad.amend_sl_tp(pos_id, sl_r, tp_v)
+                    ok = True
+            except Exception as exc:
+                err_detail = str(exc)
+            now_m = time.monotonic()
+            if ok:
+                pos_amend_failures.pop(pos_id, None)
+                pos_amend_cooldown[pos_id] = now_m + 30.0
+                if notifier is not None:
+                    if hasattr(notifier, "notify_risk_free") and "RISK_FREE" in reason_v:
+                        await notifier.notify_risk_free(sym_a, pos_id, sl_r, be_buf_v, reason_v)
+                    else:
+                        await notifier.notify_health(f"[{reason_v}] {sym_a} #{pos_id} SL -> {sl_r}")
+            else:
+                fails = pos_amend_failures.get(pos_id, 0) + 1
+                pos_amend_failures[pos_id] = fails
+                backoff = min(600.0, 60.0 * (3 ** min(fails - 1, 2)))
+                pos_amend_cooldown[pos_id] = now_m + backoff
+                logger.warning(
+                    "Auto-amend failed for %s #%s (attempt=%d, backoff=%.0fs): %s",
+                    sym_a, pos_id, fails, backoff, err_detail,
+                )
 
         def _on_spot(sym: str, bid: float, ask: float, ts_ms: int) -> None:
-            nonlocal last_prop_check_ts
+            nonlocal last_prop_check_ts, last_prop_breach_notified
             mds.on_live_spot(sym, bid, ask, ts_ms)
             mid = (bid + ask) / 2.0
             prev = app.state.last_spot_mid.get(sym)
@@ -435,6 +480,8 @@ def create_app(
                 if cur_eq > 0:
                     d_utc = datetime.now(timezone.utc).strftime("%Y-%m-%d")
                     pg = cur_pb.evaluate(d_utc, cur_eq)
+                    if not pg.locked:
+                        last_prop_breach_notified = None
                     if pg.breached:
                         cur_fsm.halt_trading()
                         flattened_cnt = 0
@@ -468,7 +515,9 @@ def create_app(
                                 "lock_reason": pg.lock_reason,
                             },
                         )
-                        if notifier is not None:
+                        breach_key = (str(pg.day_utc), str(pg.lock_reason or ""))
+                        if notifier is not None and breach_key != last_prop_breach_notified:
+                            last_prop_breach_notified = breach_key
                             action_msg = (
                                 f"Emergency flattened {flattened_cnt} positions."
                                 if pg.breach_kind == "MAX_DD"
@@ -481,12 +530,24 @@ def create_app(
                 last_pos_check_by_sym[sym_u] = now
                 auto_be_on = bool(app.state.control_state.get("auto_be", True))
                 trail_on = bool(app.state.control_state.get("trailing_sl", False))
-                if (auto_be_on or trail_on) and getattr(cur_adapter, "reconciled", False):
+                is_crypto_sym = sym_u.endswith("USDT") or sym_u.endswith("BUSD") or sym_u.endswith("USDC")
+                mkt_open = True
+                if not is_crypto_sym:
+                    now_utc_mkt = datetime.now(timezone.utc)
+                    mkt_st = _compute_market_status(now_utc_mkt, last_tick_ts_ms=ts_ms)
+                    mkt_open = bool(mkt_st.get("is_open")) and not in_rollover_blackout(now_utc_mkt)
+                if mkt_open and (auto_be_on or trail_on) and getattr(cur_adapter, "reconciled", False):
                     open_ps = cur_adapter.get_open_positions()
-                    pos_auto_mgr.clear_closed({p.broker_position_id for p in open_ps})
+                    alive_ids = {p.broker_position_id for p in open_ps}
+                    pos_auto_mgr.clear_closed(alive_ids)
+                    for dead_id in [pid for pid in pos_amend_cooldown if pid not in alive_ids]:
+                        pos_amend_cooldown.pop(dead_id, None)
+                        pos_amend_failures.pop(dead_id, None)
                     specs = getattr(cur_adapter, "symbol_specs", {})
                     for op in open_ps:
                         if op.symbol.upper() == sym_u:
+                            if now < pos_amend_cooldown.get(op.broker_position_id, 0.0):
+                                continue
                             sp = specs.get(op.symbol)
                             min_v = sp.min_volume if sp else 100
                             step_v = sp.step_volume if sp else 100
@@ -531,17 +592,24 @@ def create_app(
                             if act.close_half and hasattr(cur_adapter, "close_position"):
                                 half_v = max(min_v, ((op.volume_cents // 2) // step_v) * step_v)
                                 if half_v > 0 and op.volume_cents - half_v >= min_v:
+                                    pos_amend_cooldown[op.broker_position_id] = now + 30.0
                                     cur_adapter.close_position(op.broker_position_id, half_v)
                                     if notifier is not None:
                                         _spawn_bg(notifier.notify_health(f"[PARTIAL_TP1] {op.symbol} #{op.broker_position_id} closed 50%"))
                             if act.new_sl is not None:
                                 sl_r = round(act.new_sl, digits_s)
-                                cur_adapter.amend_sl_tp(op.broker_position_id, sl_r, op.take_profit)
-                                if notifier is not None:
-                                    if hasattr(notifier, "notify_risk_free") and "RISK_FREE" in str(act.reason or ""):
-                                        _spawn_bg(notifier.notify_risk_free(op.symbol, op.broker_position_id, sl_r, be_buf, str(act.reason)))
-                                    else:
-                                        _spawn_bg(notifier.notify_health(f"[{act.reason}] {op.symbol} #{op.broker_position_id} SL -> {sl_r}"))
+                                pos_amend_cooldown[op.broker_position_id] = now + 30.0
+                                _spawn_bg(
+                                    _apply_auto_amend(
+                                        cur_adapter,
+                                        op.broker_position_id,
+                                        op.symbol,
+                                        sl_r,
+                                        op.take_profit,
+                                        be_buf,
+                                        str(act.reason or "AUTO_SL"),
+                                    )
+                                )
             last_sym_ts = last_tick_by_sym.get(sym, 0.0)
             if ws_hub.clients and (now - last_sym_ts >= 0.25):
                 last_tick_by_sym[sym] = now
@@ -1158,6 +1226,8 @@ def create_app(
                 sym_news_blocked = ng_sym.entry_blocked
                 sym_news_reason = ng_sym.reason
 
+            live_q = app.state.market_data.live_quotes.get(sym_u)
+            live_spread_pts = float(live_q[1] - live_q[0]) if (live_q is not None and len(live_q) >= 2 and live_q[1] > live_q[0] > 0) else None
             sc = GoldScalpStrategy().evaluate(
                 feats[-1],
                 feats[-2],
@@ -1165,6 +1235,7 @@ def create_app(
                 news_reason=sym_news_reason,
                 timeframe="5m",
                 symbol=sym_u,
+                spread_pts=live_spread_pts,
             )
             app.state.scalp_eval = sc.to_dict()
             logger.info(
@@ -2149,6 +2220,26 @@ p{{color:#8a94a6;font-size:13px;line-height:1.5;margin:0 0 18px}}
                 hash_auth_secret(raw_tok, jwt_secret),
             )
         return {"ok": True, "revoked": revoked}
+
+    @app.get("/api/auth/sessions")
+    async def list_auth_sessions(user: Annotated[dict, Depends(_require_jwt)]) -> dict[str, Any]:
+        uid = int(user["user_id"])
+        sessions = auth_sessions_repo.list_active_user_sessions(app.state.db, uid)
+        return {"sessions": sessions}
+
+    @app.delete("/api/auth/sessions/{session_id}")
+    async def revoke_auth_session(session_id: str, user: Annotated[dict, Depends(_require_jwt)]) -> dict[str, Any]:
+        uid = int(user["user_id"])
+        ok = auth_sessions_repo.revoke_user_session_by_id(app.state.db, uid, session_id)
+        if not ok:
+            raise HTTPException(status_code=404, detail="Session not found")
+        return {"ok": True, "revoked_id": session_id}
+
+    @app.post("/api/auth/sessions/revoke-all")
+    async def revoke_all_auth_sessions(user: Annotated[dict, Depends(_require_jwt)]) -> dict[str, Any]:
+        uid = int(user["user_id"])
+        cnt = auth_sessions_repo.revoke_all_user_sessions(app.state.db, uid)
+        return {"ok": True, "revoked_count": cnt}
 
     @app.get("/api/status")
     async def api_status(user: Annotated[dict, Depends(_require_jwt)]) -> dict[str, Any]:

@@ -1,10 +1,11 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type { SeriesMarker, Time } from "lightweight-charts";
 import {
   apiClient,
   authenticateTma,
   clearAuthToken,
   clearStoredRefreshToken,
+  getAuthToken,
   getStoredRefreshToken,
   refreshAuthToken,
   type CandleIndicators,
@@ -15,6 +16,7 @@ import {
 } from "./api/client";
 import { LiveWsClient } from "./api/wsClient";
 import { BiometricLockOverlay } from "./components/BiometricLockOverlay";
+import { SectionErrorBoundary } from "./components/SectionErrorBoundary";
 import type { EnabledIndicators } from "./chart/ChartPane";
 import { type PositionSltpAmend } from "./chart/PositionOverlay";
 import { DrawingManager } from "./chart/drawing/DrawingManager";
@@ -38,12 +40,28 @@ import {
   verifyBiometric,
 } from "./platform/capacitorBridge";
 import { ChartScreen } from "./screens/ChartScreen";
-import { BrokersScreen } from "./screens/BrokersScreen";
-import { HubScreen } from "./screens/HubScreen";
 import { LoginScreen } from "./screens/LoginScreen";
-import { PositionsScreen } from "./screens/PositionsScreen";
-import { StrategiesScreen } from "./screens/StrategiesScreen";
-import { WatchlistScreen } from "./screens/WatchlistScreen";
+
+const BrokersScreen = lazy(() => import("./screens/BrokersScreen").then((m) => ({ default: m.BrokersScreen })));
+const HubScreen = lazy(() => import("./screens/HubScreen").then((m) => ({ default: m.HubScreen })));
+const PositionsScreen = lazy(() => import("./screens/PositionsScreen").then((m) => ({ default: m.PositionsScreen })));
+const StrategiesScreen = lazy(() => import("./screens/StrategiesScreen").then((m) => ({ default: m.StrategiesScreen })));
+const WatchlistScreen = lazy(() => import("./screens/WatchlistScreen").then((m) => ({ default: m.WatchlistScreen })));
+
+function TabSkeleton({ label }: { label: string }) {
+  return (
+    <div className="screen-scroll">
+      <p className="sr-only" role="status">{label}</p>
+      <div className="skeleton-stack" aria-busy="true" aria-hidden="true">
+        <div className="skeleton-bar" style={{ width: "48%", height: 24 }} />
+        <div className="skeleton-card" />
+        <div className="skeleton-card" />
+        <div className="skeleton-bar" style={{ width: "76%" }} />
+        <div className="skeleton-bar" style={{ width: "60%" }} />
+      </div>
+    </div>
+  );
+}
 
 const BIOMETRIC_PREF_KEY = "pip_biometric_lock_enabled";
 const BIOMETRIC_LOCK_AFTER_MS = 5 * 60 * 1000;
@@ -58,6 +76,33 @@ const DEFAULT_PREFS: UiPreferences = {
   magnet_enabled: true,
 };
 
+function normalizePrefs(raw: Partial<UiPreferences> | null | undefined, effectiveLang: AppLanguage): UiPreferences {
+  const lc = raw?.layout_config;
+  const sync = lc?.sync;
+  const mode =
+    lc?.mode === "2-vertical" || lc?.mode === "2-horizontal" || lc?.mode === "4-grid" ? lc.mode : "single";
+  const panes: 1 | 2 | 4 = lc?.panes === 2 || lc?.panes === 4 ? lc.panes : mode === "4-grid" ? 4 : mode === "single" ? 1 : 2;
+  return {
+    user_id: typeof raw?.user_id === "string" && raw.user_id ? raw.user_id : DEFAULT_PREFS.user_id,
+    favorite_intervals: Array.isArray(raw?.favorite_intervals) ? raw.favorite_intervals : DEFAULT_PREFS.favorite_intervals,
+    favorite_objects: Array.isArray(raw?.favorite_objects) ? raw.favorite_objects : DEFAULT_PREFS.favorite_objects,
+    chart_type: raw?.chart_type || DEFAULT_PREFS.chart_type,
+    layout_config: {
+      panes,
+      mode,
+      sync: {
+        symbol: Boolean(sync?.symbol ?? false),
+        interval: Boolean(sync?.interval ?? false),
+        crosshair: Boolean(sync?.crosshair ?? true),
+      },
+      slots: Array.isArray(lc?.slots) ? lc.slots : undefined,
+    },
+    one_click_enabled: Boolean(raw?.one_click_enabled),
+    magnet_enabled: raw?.magnet_enabled !== false,
+    language: effectiveLang,
+  };
+}
+
 export function App() {
   const [authState, setAuthState] = useState<"loading" | "authenticated" | "unauthenticated" | "error">("loading");
   const [authError, setAuthError] = useState<string | null>(null);
@@ -68,9 +113,13 @@ export function App() {
   const backgroundedAtRef = useRef<number | null>(null);
   const tabRef = useRef<NavTab>("chart");
   const [tab, setTab] = useState<NavTab>(() => {
-    const qTab = new URLSearchParams(window.location.search).get("tab");
-    if (qTab === "brokers" || qTab === "watchlist" || qTab === "positions" || qTab === "strategies" || qTab === "hub") {
-      return qTab;
+    try {
+      const qTab = new URLSearchParams(window.location.search).get("tab");
+      if (qTab === "brokers" || qTab === "watchlist" || qTab === "positions" || qTab === "strategies" || qTab === "hub") {
+        return qTab;
+      }
+    } catch {
+      // ignore malformed URL
     }
     return "chart";
   });
@@ -114,6 +163,8 @@ export function App() {
   symbolRef.current = symbol;
   const timeframeRef = useRef(timeframe);
   timeframeRef.current = timeframe;
+  const langRef = useRef<AppLanguage>(lang);
+  langRef.current = lang;
   tabRef.current = tab;
 
   const drawingManager = useMemo(() => new DrawingManager(), []);
@@ -219,7 +270,7 @@ export function App() {
         })
         .catch((err) => notify(`${lang === "fa" ? "خطای لغو: " : "Cancel failed: "}${err instanceof Error ? err.message : String(err)}`));
     },
-    [notify, refreshPositionsNow],
+    [notify, refreshPositionsNow, lang],
   );
 
   const handleLogout = useCallback(async () => {
@@ -400,9 +451,10 @@ export function App() {
 
         void apiClient.getPreferences().then((p) => {
           const saved = getSavedLangOrNull();
-          const effectiveLang: AppLanguage = saved ?? (p.language === "en" ? "en" : "fa");
-          setPrefs({ ...p, language: effectiveLang });
-          drawingManager.setMagnet(p.magnet_enabled);
+          const effectiveLang: AppLanguage = saved ?? (p?.language === "en" ? "en" : "fa");
+          const normalized = normalizePrefs(p, effectiveLang);
+          setPrefs(normalized);
+          drawingManager.setMagnet(normalized.magnet_enabled);
         }).catch(() => {});
         refreshWatchlist();
         void apiClient.getStrategies().then((s) => setStrategyCount(s.strategies.length)).catch(() => {});
@@ -443,10 +495,23 @@ export function App() {
           } else if (ev.type === "drawing_delete" && ev.payload?.id) {
             drawingManager.applyRemoteDelete(String(ev.payload.id));
           } else if (ev.type === "drawing_alert" && ev.payload) {
-            notify(`Alert ${String(ev.payload.symbol)}: ${String(ev.payload.label)} @ ${String(ev.payload.price)}`);
+            const sym = String(ev.payload.symbol);
+            const lbl = String(ev.payload.label);
+            const px = String(ev.payload.price);
+            notify(
+              langRef.current === "fa"
+                ? `هشدار ${sym}: ${lbl} @ ${px}`
+                : `Alert ${sym}: ${lbl} @ ${px}`,
+            );
           } else if (ev.type === "proposal_new" && ev.payload) {
             const pr = ev.payload as { symbol?: string; direction?: number; entry_price?: number };
-            notify(`New ${pr.symbol ?? "XAUUSD"} Proposal: ${pr.direction === 1 ? "BUY" : "SELL"} @ ${pr.entry_price ?? ""}`);
+            const sym = pr.symbol ?? "XAUUSD";
+            const side = pr.direction === 1 ? (langRef.current === "fa" ? "خرید" : "BUY") : (langRef.current === "fa" ? "فروش" : "SELL");
+            notify(
+              langRef.current === "fa"
+                ? `پیشنهاد جدید ${sym}: ${side} @ ${pr.entry_price ?? ""}`
+                : `New ${sym} Proposal: ${side} @ ${pr.entry_price ?? ""}`,
+            );
           } else if (ev.type === "positions_update" && ev.payload) {
             const pu = ev.payload as {
               positions?: Record<string, unknown>[];
@@ -460,7 +525,8 @@ export function App() {
             if (typeof pu.broker_connected === "boolean") setBrokerConnected(pu.broker_connected);
           } else if (ev.type === "order_error" && ev.payload) {
             const oe = ev.payload as { code?: string; description?: string };
-            notify(`Broker Error: ${oe.description ?? oe.code ?? "Order rejected"}`);
+            const detail = oe.description ?? oe.code ?? (langRef.current === "fa" ? "سفارش رد شد" : "Order rejected");
+            notify(langRef.current === "fa" ? `خطای بروکر: ${detail}` : `Broker Error: ${detail}`);
           } else if (ev.type === "macro_update" && ev.payload) {
             const mp = ev.payload as { mins_to_tier1?: number | null; news_blocked?: boolean };
             setMacroInfo({ mins_to_tier1: mp.mins_to_tier1 ?? null, news_blocked: Boolean(mp.news_blocked) });
@@ -539,7 +605,7 @@ export function App() {
         }
         setLastPrice(res.last_price ?? (res.bars.length ? res.bars[res.bars.length - 1].close : 0));
         setZones(
-          res.zones.map((z) => ({
+          (Array.isArray(res.zones) ? res.zones : []).map((z) => ({
             ...z,
             startTime: z.startTime as Time,
             endTime: z.endTime as Time,
@@ -549,7 +615,7 @@ export function App() {
           setStructure({
             pdh: res.structure.pdh,
             pdl: res.structure.pdl,
-            session_ranges: res.structure.session_ranges.map((sr) => ({
+            session_ranges: (Array.isArray(res.structure.session_ranges) ? res.structure.session_ranges : []).map((sr) => ({
               ...sr,
               startTime: sr.startTime as Time,
               endTime: sr.endTime as Time,
@@ -561,7 +627,7 @@ export function App() {
           setStructure(null);
         }
         setMarkers(
-          res.markers.map((m) => ({
+          (Array.isArray(res.markers) ? res.markers : []).map((m) => ({
             time: m.time as Time,
             position: (m.position === "aboveBar" ? "aboveBar" : "belowBar") as "aboveBar" | "belowBar",
             color: m.color,
@@ -571,7 +637,10 @@ export function App() {
         );
       })
       .catch((err) => {
-        if (!stale) notify(`Candles error: ${err instanceof Error ? err.message : String(err)}`);
+        if (!stale) {
+          const msg = err instanceof Error ? err.message : String(err);
+          notify(langRef.current === "fa" ? `خطای دریافت کندل: ${msg}` : `Candles error: ${msg}`);
+        }
       })
       .finally(() => {
         if (!stale) setCandlesLoading(false);
@@ -664,15 +733,17 @@ export function App() {
     persistLang(nextLang);
     setPrefs((prev) => {
       const updated = { ...prev, language: nextLang };
-      void apiClient.savePreferences(updated).catch(() => {});
+      if (getAuthToken()) {
+        void apiClient.savePreferences(updated).catch(() => {});
+      }
       return updated;
     });
   }, []);
 
   if (authState === "loading") {
     return (
-      <div className="app-shell" style={{ alignItems: "center", justifyContent: "center", color: "var(--text-2)" }}>
-        Connecting to PIP Core 5.3…
+      <div className="app-shell" dir={lang === "fa" ? "rtl" : "ltr"} style={{ alignItems: "center", justifyContent: "center", color: "var(--text-2)", gap: 10 }}>
+        <span>{lang === "fa" ? "در حال اتصال به Zyphron Trader…" : "Connecting to Zyphron Trader…"}</span>
       </div>
     );
   }
@@ -681,6 +752,7 @@ export function App() {
     return (
       <LoginScreen
         lang={lang}
+        onChangeLang={handleChangeLang}
         initialError={authError}
         deepLinkAuth={deepLinkAuth}
         onClearDeepLink={() => setDeepLinkAuth(null)}
@@ -705,20 +777,25 @@ export function App() {
       {toast && <div className="toast-banner">{toast}</div>}
 
       {tab === "watchlist" && (
-        <WatchlistScreen
-          lang={lang}
-          groups={watchlist}
-          activeSymbol={symbol}
-          onRefresh={refreshWatchlist}
-          onNotify={notify}
-          onSelectSymbol={(sym) => {
-            setSymbol(sym);
-            setTab("chart");
-          }}
-        />
+        <SectionErrorBoundary sectionName={lang === "fa" ? "بازار" : "Watchlist"}>
+          <Suspense fallback={<TabSkeleton label={lang === "fa" ? "در حال بارگذاری واچ‌لیست…" : "Loading watchlist…"} />}>
+            <WatchlistScreen
+              lang={lang}
+              groups={watchlist}
+              activeSymbol={symbol}
+              onRefresh={refreshWatchlist}
+              onNotify={notify}
+              onSelectSymbol={(sym) => {
+                setSymbol(sym);
+                setTab("chart");
+              }}
+            />
+          </Suspense>
+        </SectionErrorBoundary>
       )}
       <div style={{ display: tab === "chart" ? "flex" : "none", flex: 1, minHeight: 0, flexDirection: "column" }}>
-        <ChartScreen
+        <SectionErrorBoundary sectionName={lang === "fa" ? "چارت" : "Chart"}>
+          <ChartScreen
           lang={lang}
           symbol={symbol}
           timeframe={timeframe}
@@ -776,62 +853,82 @@ export function App() {
           onLoadMoreHistory={handleLoadMoreHistory}
           onNotify={notify}
         />
+        </SectionErrorBoundary>
       </div>
       {tab === "positions" && (
-        <PositionsScreen
-          lang={lang}
-          openPositions={openPositions}
-          pendingOrders={pendingOrders}
-          equity={equity}
-          brokerConnected={brokerConnected}
-          liveTick={activeLiveTick}
-          liveTicksBySymbol={liveTicksBySymbol}
-          onRefreshPositions={refreshPositionsNow}
-          onAmendPositionSltp={handleAmendPositionSltp}
-          onNotify={notify}
-          onInspectTrade={(tsSec) => {
-            setSymbol("XAUUSD");
-            setFocusTimeSec(tsSec);
-            setTab("chart");
-          }}
-        />
+        <SectionErrorBoundary sectionName={lang === "fa" ? "معاملات" : "Positions"}>
+          <Suspense fallback={<TabSkeleton label={lang === "fa" ? "در حال بارگذاری معاملات…" : "Loading positions…"} />}>
+            <PositionsScreen
+              lang={lang}
+              openPositions={openPositions}
+              pendingOrders={pendingOrders}
+              equity={equity}
+              brokerConnected={brokerConnected}
+              liveTick={activeLiveTick}
+              liveTicksBySymbol={liveTicksBySymbol}
+              onRefreshPositions={refreshPositionsNow}
+              onAmendPositionSltp={handleAmendPositionSltp}
+              onNotify={notify}
+              onInspectTrade={(tsSec) => {
+                setSymbol("XAUUSD");
+                setFocusTimeSec(tsSec);
+                setTab("chart");
+              }}
+            />
+          </Suspense>
+        </SectionErrorBoundary>
       )}
-      {tab === "strategies" && <StrategiesScreen lang={lang} onNotify={notify} />}
+      {tab === "strategies" && (
+        <SectionErrorBoundary sectionName={lang === "fa" ? "استراتژی‌ها" : "Strategies"}>
+          <Suspense fallback={<TabSkeleton label={lang === "fa" ? "در حال بارگذاری استراتژی‌ها…" : "Loading strategies…"} />}>
+            <StrategiesScreen lang={lang} onNotify={notify} />
+          </Suspense>
+        </SectionErrorBoundary>
+      )}
       {tab === "brokers" && (
-        <BrokersScreen
-          lang={lang}
-          onNotify={notify}
-          onBrokerChanged={() => {
-            refreshWatchlist();
-            refreshPositionsNow();
-            void apiClient.getStatus().then((st) => {
-              const hasBroker = Boolean(st.broker_connected || st.active_broker);
-              setBrokerConnected(Boolean(st.broker_connected));
-              setEnvName(String(st.env ?? "DEMO"));
-              if (!hasBroker) {
-                setEquity(null);
-              } else if (typeof st.equity === "number") {
-                setEquity(st.equity);
-              } else {
-                setEquity(null);
-              }
-            }).catch(() => {});
-          }}
-        />
+        <SectionErrorBoundary sectionName={lang === "fa" ? "بروکر" : "Brokers"}>
+          <Suspense fallback={<TabSkeleton label={lang === "fa" ? "در حال بارگذاری بروکر…" : "Loading brokers…"} />}>
+            <BrokersScreen
+              lang={lang}
+              onNotify={notify}
+              onBrokerChanged={() => {
+                refreshWatchlist();
+                refreshPositionsNow();
+                void apiClient.getStatus().then((st) => {
+                  const hasBroker = Boolean(st.broker_connected || st.active_broker);
+                  setBrokerConnected(Boolean(st.broker_connected));
+                  setEnvName(String(st.env ?? "DEMO"));
+                  if (!hasBroker) {
+                    setEquity(null);
+                  } else if (typeof st.equity === "number") {
+                    setEquity(st.equity);
+                  } else {
+                    setEquity(null);
+                  }
+                }).catch(() => {});
+              }}
+            />
+          </Suspense>
+        </SectionErrorBoundary>
       )}
       {tab === "hub" && (
-        <HubScreen
-          lang={lang}
-          onChangeLang={handleChangeLang}
-          wsConnected={wsConnected}
-          onNotify={notify}
-          onGoBrokers={() => setTab("brokers")}
-          showSecurityCard={!isTelegramMiniApp()}
-          showBiometricOption={isNativeAndroid()}
-          biometricEnabled={biometricEnabled}
-          onToggleBiometric={(next) => void handleToggleBiometric(next)}
-          onLogout={() => void handleLogout()}
-        />
+        <SectionErrorBoundary sectionName={lang === "fa" ? "مرکز کنترل" : "Hub"}>
+          <Suspense fallback={<TabSkeleton label={lang === "fa" ? "در حال بارگذاری مرکز کنترل…" : "Loading hub…"} />}>
+            <HubScreen
+              lang={lang}
+              onChangeLang={handleChangeLang}
+              wsConnected={wsConnected}
+              onNotify={notify}
+              onGoBrokers={() => setTab("brokers")}
+              onGoWatchlist={() => setTab("watchlist")}
+              showSecurityCard={!isTelegramMiniApp()}
+              showBiometricOption={isNativeAndroid()}
+              biometricEnabled={biometricEnabled}
+              onToggleBiometric={(next) => void handleToggleBiometric(next)}
+              onLogout={() => void handleLogout()}
+            />
+          </Suspense>
+        </SectionErrorBoundary>
       )}
 
       <BottomTabBar

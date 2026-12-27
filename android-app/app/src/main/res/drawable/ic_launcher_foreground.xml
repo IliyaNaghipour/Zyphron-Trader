@@ -1,0 +1,14 @@
+<?xml version="1.0" encoding="utf-8"?>
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="108dp"
+    android:height="108dp"
+    android:viewportWidth="108"
+    android:viewportHeight="108">
+    <!-- stylized Z + bullish candle mark -->
+    <path
+        android:fillColor="#3B82F6"
+        android:pathData="M30,33h48v9l-30,24h30v9h-48v-9l30,-24h-30z" />
+    <path
+        android:fillColor="#10B981"
+        android:pathData="M71,24h3v10h-3zM69,27h7v5h-7z" />
+</vector>

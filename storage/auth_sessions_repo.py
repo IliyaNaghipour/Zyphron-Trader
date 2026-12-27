@@ -235,6 +235,37 @@ def revoke_all_user_sessions(db: Database, user_id: int, now: int | None = None)
         return int(cur.rowcount or 0)
 
 
+def list_active_user_sessions(db: Database, user_id: int, now: int | None = None) -> list[dict[str, Any]]:
+    ts = _now_sec(now)
+    with db.read() as c:
+        rows = c.execute(
+            "SELECT id, family_id, device_label, client_type, last_used_utc, expires_at_utc, created_at_utc "
+            "FROM user_sessions "
+            "WHERE user_id = ? AND revoked_at_utc IS NULL AND expires_at_utc > ? "
+            "ORDER BY last_used_utc DESC, created_at_utc DESC",
+            (int(user_id), ts),
+        ).fetchall()
+    return [dict(r) for r in rows]
+
+
+def revoke_user_session_by_id(db: Database, user_id: int, session_id: str, now: int | None = None) -> bool:
+    ts = _now_sec(now)
+    with db.write() as c:
+        row = c.execute(
+            "SELECT family_id FROM user_sessions WHERE id = ? AND user_id = ?",
+            (session_id, int(user_id)),
+        ).fetchone()
+        if row is None:
+            return False
+        fam = row[0]
+        cur = c.execute(
+            "UPDATE user_sessions SET revoked_at_utc = COALESCE(revoked_at_utc, ?) "
+            "WHERE family_id = ? AND user_id = ? AND revoked_at_utc IS NULL",
+            (ts, fam, int(user_id)),
+        )
+        return int(cur.rowcount or 0) > 0
+
+
 def cleanup_expired_auth_rows(db: Database, now: int | None = None) -> dict[str, int]:
     ts = _now_sec(now)
     otp_cutoff = ts - 3600

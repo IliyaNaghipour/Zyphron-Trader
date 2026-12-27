@@ -1,7 +1,8 @@
-import { useEffect, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import { apiClient, type TradeProposalItem } from "../api/client";
 import { type PositionSltpAmend } from "../chart/PositionOverlay";
 import { t, type AppLanguage } from "../i18n";
+import { computeJournalMetrics } from "../utils/journalAnalytics";
 import { estimateUsdPnl, formatLots, formatPrice, getSymbolDigits } from "../utils/symbolFormat";
 
 type PosTab = "OPEN" | "PROPOSALS" | "HISTORY";
@@ -118,6 +119,8 @@ export function PositionsScreen({
     return sum + u;
   }, 0);
 
+  const journalMetrics = useMemo(() => computeJournalMetrics(history), [history]);
+
   return (
     <div className="screen-scroll">
       <div className="screen-header">
@@ -129,7 +132,7 @@ export function PositionsScreen({
 
       {error && (
         <div className="card" style={{ marginBottom: 10, borderColor: "var(--bear)", color: "var(--bear)", fontSize: 12 }}>
-          Failed to load positions: {error}
+          {lang === "fa" ? `خطا در دریافت پوزیشن‌ها: ${error}` : `Failed to load positions: ${error}`}
         </div>
       )}
 
@@ -488,7 +491,7 @@ export function PositionsScreen({
                       <span className="pill">{pr.strategy_id}</span>
                     </div>
                     <span className="pill pill-accent tabular-nums">
-                      <span className="ltr-val">{pr.confidence.toFixed(0)}%</span> {lang === "fa" ? "اطمینان" : "Conf"}
+                      <span className="ltr-val">{Number(pr.confidence ?? 0).toFixed(0)}%</span> {lang === "fa" ? "اطمینان" : "Conf"}
                     </span>
                   </div>
                   <div style={{ display: "flex", flexWrap: "wrap", gap: 10, fontSize: 12, color: "var(--text-2)", marginBottom: 8 }} className="tabular-nums">
@@ -497,7 +500,7 @@ export function PositionsScreen({
                     <span>TP1: <span className="ltr-val">{formatPrice(pr.symbol, pr.tp1_price)}</span></span>
                     {pr.tp2_price && <span>TP2: <span className="ltr-val">{formatPrice(pr.symbol, pr.tp2_price)}</span></span>}
                     {pr.tp3_price && <span>TP3: <span className="ltr-val">{formatPrice(pr.symbol, pr.tp3_price)}</span></span>}
-                    <span>R:R <span className="ltr-val">1:{pr.rr_ratio.toFixed(2)}</span></span>
+                    <span>R:R <span className="ltr-val">1:{Number(pr.rr_ratio ?? 0).toFixed(2)}</span></span>
                   </div>
                   {pr.reasons && pr.reasons.length > 0 && (
                     <div style={{ fontSize: 11.5, color: "var(--text-3)", marginBottom: 10, lineHeight: 1.5 }}>
@@ -607,6 +610,63 @@ export function PositionsScreen({
 
       {tab === "HISTORY" && (
         <>
+          {journalMetrics.count > 0 && (
+            <div className="card" style={{ marginBottom: 10 }}>
+              <div className="section-label">{lang === "fa" ? "تحلیل ژورنال (معاملات بسته‌شده)" : "Journal Analytics (Closed Deals)"}</div>
+              <div style={{ display: "grid", gridTemplateColumns: "repeat(4, 1fr)", gap: 6, marginBottom: 8 }}>
+                <div style={{ background: "var(--bg-2)", borderRadius: 8, padding: "7px 6px", textAlign: "center" }}>
+                  <div style={{ fontSize: 10, color: "var(--text-3)" }}>{lang === "fa" ? "نرخ برد" : "WIN RATE"}</div>
+                  <div className="tabular-nums ltr-val" style={{ fontSize: 13, fontWeight: 800, color: journalMetrics.winRatePct >= 50 ? "#34d399" : "#fbbf24" }}>
+                    {journalMetrics.winRatePct}%
+                  </div>
+                </div>
+                <div style={{ background: "var(--bg-2)", borderRadius: 8, padding: "7px 6px", textAlign: "center" }}>
+                  <div style={{ fontSize: 10, color: "var(--text-3)" }}>PF</div>
+                  <div className="tabular-nums ltr-val" style={{ fontSize: 13, fontWeight: 800, color: (journalMetrics.profitFactor ?? 0) >= 1.1 ? "#34d399" : "var(--text-1)" }}>
+                    {journalMetrics.profitFactor !== null ? journalMetrics.profitFactor : "—"}
+                  </div>
+                </div>
+                <div style={{ background: "var(--bg-2)", borderRadius: 8, padding: "7px 6px", textAlign: "center" }}>
+                  <div style={{ fontSize: 10, color: "var(--text-3)" }}>{lang === "fa" ? "امید ریاضی" : "EXP / TRD"}</div>
+                  <div className="tabular-nums ltr-val" style={{ fontSize: 13, fontWeight: 800, color: journalMetrics.expectancyUsd >= 0 ? "#34d399" : "#fb7185" }}>
+                    {journalMetrics.expectancyUsd >= 0 ? "+" : ""}${journalMetrics.expectancyUsd}
+                  </div>
+                </div>
+                <div style={{ background: "var(--bg-2)", borderRadius: 8, padding: "7px 6px", textAlign: "center" }}>
+                  <div style={{ fontSize: 10, color: "var(--text-3)" }}>{lang === "fa" ? "افت سرمایه" : "MAX DD"}</div>
+                  <div className="tabular-nums ltr-val" style={{ fontSize: 13, fontWeight: 800, color: "#fb7185" }}>
+                    ${journalMetrics.maxDdUsd}
+                  </div>
+                </div>
+              </div>
+              <div style={{ display: "flex", alignItems: "flex-end", gap: 6, height: 34, padding: "0 4px" }} aria-label={lang === "fa" ? "توزیع سود و زیان" : "PnL distribution"}>
+                {[
+                  { key: "ll", val: journalMetrics.bins.largeLoss, label: "≤-1.2R", color: "#e11d48" },
+                  { key: "sl", val: journalMetrics.bins.smallLoss, label: "-R", color: "#fb7185" },
+                  { key: "fl", val: journalMetrics.bins.flat, label: "BE", color: "#64748b" },
+                  { key: "sw", val: journalMetrics.bins.smallWin, label: "+R", color: "#34d399" },
+                  { key: "lw", val: journalMetrics.bins.largeWin, label: "≥1.5R", color: "#10b981" },
+                ].map((b) => {
+                  const maxBin = Math.max(
+                    1,
+                    journalMetrics.bins.largeLoss,
+                    journalMetrics.bins.smallLoss,
+                    journalMetrics.bins.flat,
+                    journalMetrics.bins.smallWin,
+                    journalMetrics.bins.largeWin,
+                  );
+                  const h = Math.max(4, Math.round((b.val / maxBin) * 24));
+                  return (
+                    <div key={b.key} style={{ flex: 1, display: "flex", flexDirection: "column", alignItems: "center", gap: 2 }}>
+                      <div style={{ width: "100%", height: h, borderRadius: 3, background: b.val > 0 ? b.color : "var(--bg-3)" }} title={`${b.label}: ${b.val}`} />
+                      <span className="ltr-val" style={{ fontSize: 9.5, color: "var(--text-3)" }}>{b.label} ({b.val})</span>
+                    </div>
+                  );
+                })}
+              </div>
+            </div>
+          )}
+
           <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: 6, marginBottom: 8 }}>
             <span style={{ fontSize: 11.5, color: "var(--text-2)" }} className="tabular-nums">
               {lang === "fa"

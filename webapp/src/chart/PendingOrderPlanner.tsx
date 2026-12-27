@@ -67,13 +67,21 @@ export function PendingOrderPlanner({
     };
     const ts = chart.timeScale();
     ts.subscribeVisibleLogicalRangeChange(bump);
-    const ro = new ResizeObserver(bump);
-    ro.observe(containerEl);
+    const ro = typeof ResizeObserver !== "undefined" ? new ResizeObserver(bump) : null;
+    if (ro) {
+      ro.observe(containerEl);
+    } else {
+      window.addEventListener("resize", bump);
+    }
     containerEl.addEventListener("wheel", bump, { passive: true });
     return () => {
       if (raf) cancelAnimationFrame(raf);
       ts.unsubscribeVisibleLogicalRangeChange(bump);
-      ro.disconnect();
+      if (ro) {
+        ro.disconnect();
+      } else {
+        window.removeEventListener("resize", bump);
+      }
       containerEl.removeEventListener("wheel", bump);
     };
   }, [chart, containerEl]);

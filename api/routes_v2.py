@@ -73,7 +73,6 @@ _DEFAULT_CATALOG: dict[str, dict[str, Any]] = {
     "S2": {"name": "Asian Range Breakout", "family": "CORE", "mode": "OFF", "wfe": 0.0, "oos_trades": 0, "mc95_dd_pct": 0.0},
     "S3": {"name": "Bollinger/Sweep Mean Reversion", "family": "CORE", "mode": "OFF", "wfe": 0.0, "oos_trades": 0, "mc95_dd_pct": 0.0},
     "S4": {"name": "Trend Pullback Momentum", "family": "CORE", "mode": "OFF", "wfe": 0.0, "oos_trades": 0, "mc95_dd_pct": 0.0},
-    "S5": {"name": "BOS + FVG OTE (62-79%)", "family": "SMC_ICT", "mode": "SHADOW", "wfe": 0.0, "oos_trades": 0, "mc95_dd_pct": 0.0},
 }
 
 
@@ -240,6 +239,7 @@ def _load_strategy_catalog(request: Request) -> list[dict[str, Any]]:
         if sid == "PIP_UNIFIED":
             it["eligible_for_live"] = True
             it["evaluated"] = True
+            it["promotion_override"] = False
             out.append(it)
             continue
         wf = WalkForwardReport(
@@ -256,6 +256,7 @@ def _load_strategy_catalog(request: Request) -> list[dict[str, Any]]:
             max_live_allowed=8,
         )
         it["eligible_for_live"] = dec.approved and float(it.get("max_corr_live", 0.0)) < 0.35
+        it["promotion_override"] = bool(it.get("mode") == "LIVE" and not it["eligible_for_live"])
         out.append(it)
     return out
 
@@ -295,7 +296,17 @@ def create_v2_router(require_jwt: Callable[..., dict]) -> APIRouter:
             )
 
         base_syms = {it["symbol"].upper() for g in active_groups for it in g["items"]}
-        saved_custom = repo.get_state(db, "custom_watchlist_symbols", [])
+        owner_uid = "admin" if user.get("role") == "admin" else str(user["user_id"])
+        drepo: DrawingsRepository = request.app.state.drawings_repo
+        saved_custom = drepo.list_user_watchlist(owner_uid)
+        if not saved_custom and owner_uid == "admin":
+            legacy_custom = repo.get_state(db, "custom_watchlist_symbols", [])
+            if isinstance(legacy_custom, list) and legacy_custom:
+                for raw_l in legacy_custom:
+                    s_l = str(raw_l).strip().upper()
+                    if s_l:
+                        drepo.add_user_watchlist_symbol("admin", s_l)
+                saved_custom = drepo.list_user_watchlist("admin")
         avail = getattr(_ad, "available_symbols", {}) or {}
         if isinstance(saved_custom, list) and saved_custom:
             by_cat: dict[str, list[dict[str, Any]]] = {}
@@ -373,7 +384,11 @@ def create_v2_router(require_jwt: Callable[..., dict]) -> APIRouter:
         db = request.app.state.db
         ad, _fsm, _pb, _ctrl, _sess = _resolve_ctx(request, user)
         avail: dict[str, dict[str, Any]] = getattr(ad, "available_symbols", {}) or {}
-        saved_custom = {str(s).upper() for s in (repo.get_state(db, "custom_watchlist_symbols", []) or [])}
+        owner_uid = "admin" if user.get("role") == "admin" else str(user["user_id"])
+        drepo: DrawingsRepository = request.app.state.drawings_repo
+        saved_custom = {str(s).upper() for s in drepo.list_user_watchlist(owner_uid)}
+        if not saved_custom and owner_uid == "admin":
+            saved_custom = {str(s).upper() for s in (repo.get_state(db, "custom_watchlist_symbols", []) or [])}
         base_syms = {it["symbol"].upper() for g in WATCHLIST_GROUPS for it in g["items"]}
         q_u = q.strip().upper()
         _ALIASES: dict[str, list[str]] = {
@@ -442,8 +457,13 @@ def create_v2_router(require_jwt: Callable[..., dict]) -> APIRouter:
         sym_u = body.symbol.strip().upper()
         if not sym_u or len(sym_u) > 20:
             raise HTTPException(status_code=400, detail="Invalid symbol name")
-        saved = list(repo.get_state(db, "custom_watchlist_symbols", []) or [])
-        saved_u = [str(s).upper() for s in saved]
+        owner_uid = "admin" if user.get("role") == "admin" else str(user["user_id"])
+        drepo: DrawingsRepository = request.app.state.drawings_repo
+        saved_u = drepo.list_user_watchlist(owner_uid)
+        if not saved_u and owner_uid == "admin":
+            saved_u = [str(s).upper() for s in (repo.get_state(db, "custom_watchlist_symbols", []) or [])]
+            for s_l in saved_u:
+                drepo.add_user_watchlist_symbol("admin", s_l)
         sub_res: dict[str, Any] = {"ok": True, "deferred": True}
         if ad is not None and hasattr(ad, "subscribe_symbol_live"):
             avail = getattr(ad, "available_symbols", {}) or {}
@@ -453,8 +473,9 @@ def create_v2_router(require_jwt: Callable[..., dict]) -> APIRouter:
             if not sub_res.get("ok"):
                 raise HTTPException(status_code=502, detail=f"Broker subscription failed for {sym_u}: {sub_res.get('error', 'unknown')}")
         if sym_u not in saved_u:
-            saved_u.append(sym_u)
-            repo.set_state(db, "custom_watchlist_symbols", saved_u)
+            saved_u = drepo.add_user_watchlist_symbol(owner_uid, sym_u)
+            if owner_uid == "admin":
+                repo.set_state(db, "custom_watchlist_symbols", saved_u)
         return {"ok": True, "symbol": sym_u, "category": classify_symbol_category(sym_u), "subscription": sub_res, "custom_symbols": saved_u}
 
     @router.delete("/watchlist/symbols/{symbol}")
@@ -463,38 +484,48 @@ def create_v2_router(require_jwt: Callable[..., dict]) -> APIRouter:
         symbol: str,
         user: Annotated[dict, Depends(require_jwt)],
     ) -> dict[str, Any]:
-        _ = user
         db = request.app.state.db
+        owner_uid = "admin" if user.get("role") == "admin" else str(user["user_id"])
+        drepo: DrawingsRepository = request.app.state.drawings_repo
         sym_u = symbol.strip().upper()
-        saved = [str(s).upper() for s in (repo.get_state(db, "custom_watchlist_symbols", []) or [])]
-        next_saved = [s for s in saved if s != sym_u]
-        repo.set_state(db, "custom_watchlist_symbols", next_saved)
+        next_saved = drepo.remove_user_watchlist_symbol(owner_uid, sym_u)
+        if owner_uid == "admin":
+            repo.set_state(db, "custom_watchlist_symbols", next_saved)
         return {"ok": True, "removed": sym_u, "custom_symbols": next_saved}
 
     @router.get("/drawings")
     async def list_drawings(
         request: Request,
-        _user: Annotated[dict, Depends(require_jwt)],
+        user: Annotated[dict, Depends(require_jwt)],
         symbol: Optional[str] = Query(default=None),
         include_hidden: bool = Query(default=True),
     ) -> dict[str, Any]:
         drepo: DrawingsRepository = request.app.state.drawings_repo
-        items = drepo.list_by_symbol(symbol=symbol, include_hidden=include_hidden)
+        owner_uid = "admin" if user.get("role") == "admin" else str(user["user_id"])
+        items = drepo.list_by_symbol(symbol=symbol, include_hidden=include_hidden, owner_user_id=owner_uid)
         return {"drawings": [it.model_dump() for it in items]}
 
     @router.post("/drawings", status_code=201)
-    async def create_or_upsert_drawing(request: Request, body: DrawingCreate, _user: Annotated[dict, Depends(require_jwt)]) -> dict[str, Any]:
+    async def create_or_upsert_drawing(request: Request, body: DrawingCreate, user: Annotated[dict, Depends(require_jwt)]) -> dict[str, Any]:
         drepo: DrawingsRepository = request.app.state.drawings_repo
         hub: WebSocketHub = request.app.state.ws_hub
-        rec = drepo.upsert(body)
+        owner_uid = "admin" if user.get("role") == "admin" else str(user["user_id"])
+        try:
+            rec = drepo.upsert(body, owner_user_id=owner_uid)
+        except PermissionError as exc:
+            raise HTTPException(status_code=403, detail=str(exc)) from exc
         payload = rec.model_dump()
         await hub.broadcast_drawing_upsert(payload)
         return {"drawing": payload}
 
     @router.patch("/drawings/{drawing_id}")
-    async def patch_drawing(request: Request, drawing_id: str, body: DrawingPatch, _user: Annotated[dict, Depends(require_jwt)]) -> dict[str, Any]:
+    async def patch_drawing(request: Request, drawing_id: str, body: DrawingPatch, user: Annotated[dict, Depends(require_jwt)]) -> dict[str, Any]:
         drepo: DrawingsRepository = request.app.state.drawings_repo
         hub: WebSocketHub = request.app.state.ws_hub
+        owner_uid = "admin" if user.get("role") == "admin" else str(user["user_id"])
+        existing = drepo.get_by_id(drawing_id)
+        if existing is None or (owner_uid != "admin" and existing.owner_user_id != owner_uid):
+            raise HTTPException(status_code=404, detail="Drawing not found")
         try:
             rec = drepo.patch(drawing_id, body)
         except ValueError as exc:
@@ -506,20 +537,22 @@ def create_v2_router(require_jwt: Callable[..., dict]) -> APIRouter:
         return {"drawing": payload}
 
     @router.delete("/drawings/{drawing_id}")
-    async def delete_drawing(request: Request, drawing_id: str, _user: Annotated[dict, Depends(require_jwt)]) -> dict[str, Any]:
+    async def delete_drawing(request: Request, drawing_id: str, user: Annotated[dict, Depends(require_jwt)]) -> dict[str, Any]:
         drepo: DrawingsRepository = request.app.state.drawings_repo
         hub: WebSocketHub = request.app.state.ws_hub
+        owner_uid = "admin" if user.get("role") == "admin" else str(user["user_id"])
         existing = drepo.get_by_id(drawing_id)
-        if existing is None:
+        if existing is None or (owner_uid != "admin" and existing.owner_user_id != owner_uid):
             raise HTTPException(status_code=404, detail="Drawing not found")
         drepo.delete(drawing_id)
         await hub.broadcast_drawing_delete(drawing_id, existing.symbol)
         return {"deleted": True, "id": drawing_id}
 
     @router.delete("/drawings")
-    async def delete_drawings_by_symbol(request: Request, _user: Annotated[dict, Depends(require_jwt)], symbol: str = Query(min_length=3)) -> dict[str, Any]:
+    async def delete_drawings_by_symbol(request: Request, user: Annotated[dict, Depends(require_jwt)], symbol: str = Query(min_length=3)) -> dict[str, Any]:
         drepo: DrawingsRepository = request.app.state.drawings_repo
-        count = drepo.delete_by_symbol(symbol)
+        owner_uid = "admin" if user.get("role") == "admin" else str(user["user_id"])
+        count = drepo.delete_by_symbol(symbol, owner_user_id=owner_uid)
         return {"deleted_count": count, "symbol": symbol.upper()}
 
     @router.get("/preferences")
@@ -596,7 +629,12 @@ def create_v2_router(require_jwt: Callable[..., dict]) -> APIRouter:
             repo.set_state(db, "promotion_override_audit", audit[-100:])
 
         await hub.broadcast_strategy_mode_changed(strategy_id, body.mode)
-        return {"id": strategy_id, "mode": body.mode, "force_override": body.force_override}
+        return {
+            "id": strategy_id,
+            "mode": body.mode,
+            "force_override": body.force_override,
+            "promotion_override": bool(body.force_override and body.mode == "LIVE"),
+        }
 
     @router.get("/unified/status")
     async def get_unified_status(request: Request, user: Annotated[dict, Depends(require_jwt)], symbol: str = Query(default="XAUUSD")) -> dict[str, Any]:
@@ -1340,7 +1378,7 @@ def create_v2_router(require_jwt: Callable[..., dict]) -> APIRouter:
     async def close_half_position(request: Request, pos_id: int, user: Annotated[dict, Depends(require_jwt)]) -> dict[str, Any]:
         adapter, _fsm, _pb, _ctrl, _sess = _resolve_ctx(request, user)
         if adapter is None:
-            return {"ok": True, "mode": "SHADOW"}
+            raise HTTPException(status_code=503, detail="No broker connected. Connect a broker first.")
         target = next((p for p in adapter.get_open_positions() if p.broker_position_id == pos_id), None)
         if target is None:
             raise HTTPException(status_code=404, detail="Position not found")
@@ -1362,7 +1400,7 @@ def create_v2_router(require_jwt: Callable[..., dict]) -> APIRouter:
     async def move_position_be(request: Request, pos_id: int, user: Annotated[dict, Depends(require_jwt)]) -> dict[str, Any]:
         adapter, _fsm, _pb, _ctrl, _sess = _resolve_ctx(request, user)
         if adapter is None:
-            return {"ok": True, "mode": "SHADOW"}
+            raise HTTPException(status_code=503, detail="No broker connected. Connect a broker first.")
         target = next((p for p in adapter.get_open_positions() if p.broker_position_id == pos_id), None)
         if target is None:
             raise HTTPException(status_code=404, detail="Position not found")
@@ -1380,7 +1418,7 @@ def create_v2_router(require_jwt: Callable[..., dict]) -> APIRouter:
         """Attach TP1->Risk-Free->TP2->TP3 auto-management plan to any manually opened position."""
         adapter, _fsm, _pb, _ctrl, _sess = _resolve_ctx(request, user)
         if adapter is None:
-            return {"ok": True, "mode": "SHADOW"}
+            raise HTTPException(status_code=503, detail="No broker connected. Connect a broker first.")
         target = next((p for p in adapter.get_open_positions() if p.broker_position_id == pos_id), None)
         if target is None:
             raise HTTPException(status_code=404, detail="Position not found")
@@ -1428,7 +1466,7 @@ def create_v2_router(require_jwt: Callable[..., dict]) -> APIRouter:
     async def close_full_position(request: Request, pos_id: int, user: Annotated[dict, Depends(require_jwt)]) -> dict[str, Any]:
         adapter, _fsm, _pb, _ctrl, _sess = _resolve_ctx(request, user)
         if adapter is None:
-            return {"ok": True, "mode": "SHADOW"}
+            raise HTTPException(status_code=503, detail="No broker connected. Connect a broker first.")
         target = next((p for p in adapter.get_open_positions() if p.broker_position_id == pos_id), None)
         if target is None:
             raise HTTPException(status_code=404, detail="Position not found")
@@ -1449,12 +1487,7 @@ def create_v2_router(require_jwt: Callable[..., dict]) -> APIRouter:
     async def patch_position_sltp(request: Request, pos_id: int, body: PositionSltpPatch, user: Annotated[dict, Depends(require_jwt)]) -> dict[str, Any]:
         adapter, _fsm, _pb, _ctrl, _sess = _resolve_ctx(request, user)
         if adapter is None:
-            return {
-                "ok": True,
-                "mode": "SHADOW",
-                "stop_loss": None if body.clear_sl else body.stop_loss,
-                "take_profit": None if body.clear_tp else body.take_profit,
-            }
+            raise HTTPException(status_code=503, detail="No broker connected. Connect a broker first.")
         target = next((p for p in adapter.get_open_positions() if p.broker_position_id == pos_id), None)
         if target is None:
             raise HTTPException(status_code=404, detail="Position not found")

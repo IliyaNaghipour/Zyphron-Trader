@@ -72,7 +72,7 @@ from core.quant_brain import (
 from core.quant_brain.scalp_strategy import GoldScalpStrategy
 from core.risk_calculator import compute_fx_quote_to_acct, get_symbol_meta
 from core.sessions import in_rollover_blackout
-from core.strategy_engine import MarketSnapshot, SingleEngineOrchestrator, should_time_stop
+from core.strategy_engine import ALL_TIMEFRAMES, MarketSnapshot, SingleEngineOrchestrator, normalize_engine_tf, should_time_stop
 from fundamental.macro_scorer import evaluate_news_guard
 from fundamental.models import EconomicEvent
 from predictive_engine.inference_service import PredictiveInferenceService
@@ -336,6 +336,7 @@ def create_app(
         app.state.drawing_alert_engine = DrawingAlertEngine()
         app.state.strategy_orchestrator = SingleEngineOrchestrator()
         app.state.last_strategy_intents = []
+        app.state.last_strategy_intents_by_key = {}
         app.state.learning_status = {
             "running": False,
             "stage": "IDLE",
@@ -633,7 +634,7 @@ def create_app(
                             step_v = sp.step_volume if sp else 100
                             digits_s = sp.digits if sp else 2
                             meta_op = position_meta.get(op.client_order_id) or {}
-                            tf_op = str(meta_op.get("tf") or "15m").lower()
+                            tf_op = normalize_engine_tf(str(meta_op.get("tf") or "15m"))
                             bars_s = mds.bars_by_symbol_tf.get(op.symbol.upper(), {}).get(tf_op, [])[-30:]
                             if len(bars_s) < 15:
                                 bars_s = mds.bars_by_symbol_tf.get(op.symbol.upper(), {}).get("15m", [])[-30:]
@@ -823,7 +824,7 @@ def create_app(
 
         async def _evaluate_unified_strategy(sym: str, tf: str, bar_ts_ms: int, allow_execute: bool = True) -> None:
             sym_u = sym.upper()
-            tf_key = tf.lower()
+            tf_key = normalize_engine_tf(tf)
             if allow_execute and last_proposal_bar_ts.get((sym_u, tf_key)) == bar_ts_ms:
                 return
             if allow_execute:
@@ -1278,11 +1279,11 @@ def create_app(
 
         async def _evaluate_scalp_strategy(sym: str, tf: str, bar_ts_ms: int) -> None:
             sym_u = sym.upper()
-            tf_key = tf.lower()
-            if tf_key != "5m":
+            tf_key = normalize_engine_tf(tf)
+            if tf_key not in ("1m", "5m"):
                 return
             sym_map_sc = mds.bars_by_symbol_tf.get(sym_u, {})
-            bars = sym_map_sc.get("5m", [])[-400:]
+            bars = sym_map_sc.get(tf_key, [])[-400:]
             if len(bars) < 220:
                 return
             feats = extract_quant_features(
@@ -1332,7 +1333,7 @@ def create_app(
                 feats[-2],
                 news_blocked=sym_news_blocked,
                 news_reason=sym_news_reason,
-                timeframe="5m",
+                timeframe=tf_key,
                 symbol=sym_u,
                 spread_pts=live_spread_pts,
             )
@@ -1580,18 +1581,20 @@ def create_app(
             mds.on_live_closed_bar(sym, bar)
             _on_bar_live(sym, bar, closed=True)
             sym_u = sym.upper()
-            tf_l = bar.tf.lower()
+            norm_tf = normalize_engine_tf(bar.tf)
             auto_syms = {s.upper() for s in getattr(cfg, "AUTO_TRADE_SYMBOLS", ("XAUUSD",))}
-            auto_tfs = {t.lower() for t in getattr(cfg, "AUTO_TRADE_TIMEFRAMES", ("5m", "15m"))}
-            if sym_u == "XAUUSD" and tf_l == "15m":
-                bars_15m_se = mds.bars_by_symbol_tf.get("XAUUSD", {}).get("15m", [])
-                if len(bars_15m_se) >= 60:
+            auto_tfs = {normalize_engine_tf(t) for t in getattr(cfg, "AUTO_TRADE_TIMEFRAMES", ("1m", "5m", "15m", "30m", "1H", "4H"))}
+            if norm_tf in ALL_TIMEFRAMES:
+                bars_tf = mds.bars_by_symbol_tf.get(sym_u, {}).get(norm_tf, [])
+                if len(bars_tf) >= 60:
                     intents = app.state.strategy_orchestrator.evaluate(
-                        MarketSnapshot(symbol="XAUUSD", timeframe="15m", bars=bars_15m_se[-300:])
+                        MarketSnapshot(symbol=sym_u, timeframe=norm_tf, bars=bars_tf[-300:])
                     )
-                    app.state.last_strategy_intents = [
+                    ser = [
                         {
                             "strategy_id": it.strategy_id,
+                            "symbol": it.symbol,
+                            "timeframe": it.timeframe,
                             "direction": it.direction,
                             "entry_type": it.entry_type,
                             "entry_price": it.entry_price,
@@ -1603,15 +1606,17 @@ def create_app(
                         }
                         for it in intents
                     ]
+                    app.state.last_strategy_intents_by_key[(sym_u, norm_tf)] = ser
+                    app.state.last_strategy_intents = ser
             _ = should_time_stop
             if os.environ.get("PYTEST_CURRENT_TEST") is not None:
                 return
-            if sym_u in auto_syms and tf_l in auto_tfs:
-                _spawn_bg(_evaluate_unified_strategy(sym_u, bar.tf, int(bar.ts_ms), allow_execute=True))
-                if tf_l == "5m":
-                    _spawn_bg(_evaluate_scalp_strategy(sym_u, bar.tf, int(bar.ts_ms)))
-            elif sym_u in WATCHED_SYMBOLS and tf_l == "15m":
-                _spawn_bg(_evaluate_unified_strategy(sym_u, bar.tf, int(bar.ts_ms), allow_execute=False))
+            if sym_u in auto_syms and norm_tf in auto_tfs:
+                _spawn_bg(_evaluate_unified_strategy(sym_u, norm_tf, int(bar.ts_ms), allow_execute=True))
+                if norm_tf in ("1m", "5m"):
+                    _spawn_bg(_evaluate_scalp_strategy(sym_u, norm_tf, int(bar.ts_ms)))
+            elif sym_u in WATCHED_SYMBOLS and norm_tf == "15m":
+                _spawn_bg(_evaluate_unified_strategy(sym_u, norm_tf, int(bar.ts_ms), allow_execute=False))
 
         app.state.evaluate_scalp_strategy = _evaluate_scalp_strategy
 
@@ -2395,7 +2400,8 @@ p{{color:#8a94a6;font-size:13px;line-height:1.5;margin:0 0 18px}}
         mds: MarketDataService = app.state.market_data
         sym_u = (symbol or mds.symbol).upper()
         req_tf = _norm_tf(tf)
-        adapter = getattr(app.state, "adapter", None)
+        u_adapter, _, _, _, _ = app.state.resolve_user_context(_user)
+        adapter = u_adapter if isinstance(u_adapter, CTraderAdapter) else getattr(app.state, "adapter", None)
         can_bf = bool(
             isinstance(adapter, CTraderAdapter)
             and adapter.connected

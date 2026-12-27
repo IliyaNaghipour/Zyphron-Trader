@@ -600,15 +600,34 @@ export function HubScreen({
                     type="button"
                     className="btn btn-primary"
                     style={{ fontSize: 11.5, padding: "4px 10px" }}
-                    onClick={() =>
+                    onClick={() => {
+                      const isMaxDd = String(propGuard.lock_reason ?? "").toUpperCase().includes("MAX_DD");
+                      const promptMsg =
+                        lang === "fa"
+                          ? "دلیل باز کردن قفل PropGuard را بنویسید (حداقل ۳ کاراکتر):"
+                          : "Enter unlock reason for PropGuard (min 3 chars):";
+                      const rawReason = window.prompt(promptMsg, "Manual unlock from Zyphron Hub");
+                      if (rawReason === null) return;
+                      const reason = rawReason.trim();
+                      if (reason.length < 3) {
+                        onNotify(lang === "fa" ? "دلیل باید حداقل ۳ کاراکتر باشد." : "Reason must be at least 3 characters.");
+                        return;
+                      }
+                      const forcePeakReset = isMaxDd
+                        ? window.confirm(
+                            lang === "fa"
+                              ? "قفل به دلیل MAX_DD است. آیا سقف اکوئیتی (Peak) هم ریست شود؟"
+                              : "Locked due to MAX_DD. Reset peak equity as well?",
+                          )
+                        : false;
                       void apiClient
-                        .unlockPropGuard()
+                        .unlockPropGuard(reason, forcePeakReset)
                         .then(() => {
                           onNotify(t(lang, "hub_prop_unlock"));
                           loadAll();
                         })
-                        .catch((e) => onNotify(String(e)))
-                    }
+                        .catch((e) => onNotify(String(e)));
+                    }}
                   >
                     {t(lang, "hub_prop_unlock")}
                   </button>

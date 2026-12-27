@@ -104,6 +104,10 @@ class MainActivity : FragmentActivity() {
                             startActivity(Intent(Intent.ACTION_VIEW, uri))
                         }
                     },
+                    onDeepLink = { uri ->
+                        val intent = Intent(Intent.ACTION_VIEW, uri)
+                        handleIncomingIntent(intent, isColdStart = false)
+                    },
                 )
             }
         }

@@ -152,7 +152,7 @@ class MarketDataService:
         self.mode = mode
         self.symbol = "XAUUSD"
         self.bars_by_symbol_tf: dict[str, dict[str, list[Bar]]] = {
-            "XAUUSD": {"15m": [], "1H": [], "4H": [], "1D": [], "1M": []}
+            "XAUUSD": {tf: [] for tf in ("1m", "5m", "15m", "30m", "1H", "4H", "1D", "1W", "1M")}
         }
         self.s1_result: S1BacktestResult | None = None
         self.regime_name: str = "RANGING"
@@ -168,7 +168,9 @@ class MarketDataService:
 
     @property
     def bars_by_tf(self) -> dict[str, list[Bar]]:
-        return self.bars_by_symbol_tf.setdefault(self.symbol, {"15m": [], "1H": [], "4H": [], "1D": [], "1M": []})
+        return self.bars_by_symbol_tf.setdefault(
+            self.symbol, {tf: [] for tf in ("1m", "5m", "15m", "30m", "1H", "4H", "1D", "1W", "1M")}
+        )
 
     @bars_by_tf.setter
     def bars_by_tf(self, value: dict[str, list[Bar]]) -> None:
@@ -227,32 +229,49 @@ class MarketDataService:
         self.updated_utc = datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M UTC")
 
     def _compute_mtf_rows(self) -> list[dict[str, Any]]:
-        rows: list[dict[str, Any]] = [
-            {"tf": "1m", "status": "LTF", "trend": 0, "ema_dist_pct": None, "atr": None},
-            {"tf": "5m", "status": "LTF", "trend": 0, "ema_dist_pct": None, "atr": None},
-        ]
-        for tf in ("15m", "1H", "4H", "1D", "1M"):
+        rows: list[dict[str, Any]] = []
+        for tf in ("1m", "5m", "15m", "30m", "1H", "4H", "1D", "1W", "1M"):
             bars = self.bars_by_tf.get(tf, [])
-            if len(bars) < 200:
+            if len(bars) >= 200:
+                closes = [b.close for b in bars]
+                ef = tv_ema(closes, 50)[-1]
+                es = tv_ema(closes, 200)[-1]
+                atr = tv_atr([b.high for b in bars], [b.low for b in bars], closes, 14)[-1]
+                if ef is None or es is None:
+                    rows.append({"tf": tf, "status": "NODATA", "trend": 0, "ema_dist_pct": None, "atr": None})
+                    continue
+                c = closes[-1]
+                trend = 1 if (c > ef and ef > es) else (-1 if (c < ef and ef < es) else 0)
+                dist = round((c - ef) / ef * 100.0, 2) if ef else 0.0
+                rows.append({
+                    "tf": tf,
+                    "status": "READY",
+                    "trend": trend,
+                    "ema_dist_pct": dist,
+                    "atr": round(atr, 2) if atr is not None else None,
+                })
+            elif len(bars) >= 50:
+                closes = [b.close for b in bars]
+                ef = tv_ema(closes, 20)[-1]
+                es = tv_ema(closes, 50)[-1]
+                atr = tv_atr([b.high for b in bars], [b.low for b in bars], closes, 14)[-1]
+                if ef is None or es is None:
+                    rows.append({"tf": tf, "status": "NODATA", "trend": 0, "ema_dist_pct": None, "atr": None})
+                    continue
+                c = closes[-1]
+                trend = 1 if (c > ef and ef > es) else (-1 if (c < ef and ef < es) else 0)
+                dist = round((c - ef) / ef * 100.0, 2) if ef else 0.0
+                rows.append({
+                    "tf": tf,
+                    "status": "WARM",
+                    "trend": trend,
+                    "ema_dist_pct": dist,
+                    "atr": round(atr, 2) if atr is not None else None,
+                })
+            elif tf in ("1m", "5m"):
+                rows.append({"tf": tf, "status": "LTF", "trend": 0, "ema_dist_pct": None, "atr": None})
+            else:
                 rows.append({"tf": tf, "status": "NODATA", "trend": 0, "ema_dist_pct": None, "atr": None})
-                continue
-            closes = [b.close for b in bars]
-            ef = tv_ema(closes, 50)[-1]
-            es = tv_ema(closes, 200)[-1]
-            atr = tv_atr([b.high for b in bars], [b.low for b in bars], closes, 14)[-1]
-            if ef is None or es is None:
-                rows.append({"tf": tf, "status": "NODATA", "trend": 0, "ema_dist_pct": None, "atr": None})
-                continue
-            c = closes[-1]
-            trend = 1 if (c > ef and ef > es) else (-1 if (c < ef and ef < es) else 0)
-            dist = round((c - ef) / ef * 100.0, 2) if ef else 0.0
-            rows.append({
-                "tf": tf,
-                "status": "READY",
-                "trend": trend,
-                "ema_dist_pct": dist,
-                "atr": round(atr, 2) if atr is not None else None,
-            })
         return rows
 
     def on_live_spot(self, symbol: str, bid: float, ask: float, ts_ms: int) -> None:
@@ -351,7 +370,9 @@ class MarketDataService:
         if not bars:
             return
         sym = symbol.upper()
-        sym_map = self.bars_by_symbol_tf.setdefault(sym, {"15m": [], "1H": [], "4H": [], "1D": [], "1W": [], "1M": []})
+        sym_map = self.bars_by_symbol_tf.setdefault(
+            sym, {tf_k: [] for tf_k in ("1m", "5m", "15m", "30m", "1H", "4H", "1D", "1W", "1M")}
+        )
         by_ts = {b.ts_ms: b for b in sym_map.get(tf, [])}
         for b in bars:
             by_ts[b.ts_ms] = b
@@ -388,7 +409,9 @@ class MarketDataService:
             return 0
         sym = symbol.upper()
         norm_tf = normalize_tf(tf)
-        sym_map = self.bars_by_symbol_tf.setdefault(sym, {"15m": [], "1H": [], "4H": [], "1D": [], "1W": [], "1M": []})
+        sym_map = self.bars_by_symbol_tf.setdefault(
+            sym, {tf_k: [] for tf_k in ("1m", "5m", "15m", "30m", "1H", "4H", "1D", "1W", "1M")}
+        )
         existing = sym_map.get(norm_tf, [])
         by_ts = {b.ts_ms: b for b in existing}
         added = 0
@@ -431,7 +454,9 @@ class MarketDataService:
     def on_live_closed_bar(self, symbol: str, bar: Bar) -> None:
         sym = symbol.upper()
         tf = normalize_tf(bar.tf)
-        sym_map = self.bars_by_symbol_tf.setdefault(sym, {"15m": [], "1H": [], "4H": [], "1D": [], "1M": []})
+        sym_map = self.bars_by_symbol_tf.setdefault(
+            sym, {tf_k: [] for tf_k in ("1m", "5m", "15m", "30m", "1H", "4H", "1D", "1W", "1M")}
+        )
         # Prevent partial Resampler HTF emissions from corrupting 15m-derived HTF bars
         if tf in ("30m", "1H", "4H", "1D", "1W", "1M") and sym_map.get("15m"):
             return
@@ -646,10 +671,12 @@ class MarketDataService:
                         })
                 zones = zones[-6:]
 
+        canonical_tfs = ["1m", "5m", "15m", "30m", "1H", "4H", "1D", "1W", "1M"]
+        avail_tfs = canonical_tfs if can_backfill else [k for k in canonical_tfs if sym_map.get(k)]
         return {
             "symbol": sym,
             "tf": tf_key,
-            "available_tfs": [k for k, v in sym_map.items() if v],
+            "available_tfs": avail_tfs,
             "has_more": has_more,
             "total_bars": len(all_tf_bars),
             "last_price": self.last_price_for(sym),

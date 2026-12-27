@@ -18,6 +18,7 @@ import { LiveWsClient } from "./api/wsClient";
 import { BiometricLockOverlay } from "./components/BiometricLockOverlay";
 import { SectionErrorBoundary } from "./components/SectionErrorBoundary";
 import type { EnabledIndicators } from "./chart/ChartPane";
+import { normalizeChartTf } from "./chart/liveCandleSync";
 import { type PositionSltpAmend } from "./chart/PositionOverlay";
 import { DrawingManager } from "./chart/drawing/DrawingManager";
 import type { DrawingObject } from "./chart/drawing/types";
@@ -140,7 +141,7 @@ export function App() {
   const lang: AppLanguage = prefs.language === "en" ? "en" : "fa";
   const [brokerConnected, setBrokerConnected] = useState(false);
   const [wsConnected, setWsConnected] = useState(false);
-  const [availableTfs, setAvailableTfs] = useState<string[]>(["15m", "1H", "4H", "1D", "1M"]);
+  const [availableTfs, setAvailableTfs] = useState<string[]>(["1m", "5m", "15m", "30m", "1H", "4H", "1D", "1W", "1M"]);
   const [candlesLoading, setCandlesLoading] = useState(true);
   const [loadingMoreHistory, setLoadingMoreHistory] = useState(false);
   const [hasMoreHistory, setHasMoreHistory] = useState(false);
@@ -565,7 +566,7 @@ export function App() {
             const tfStr = String(ev.tf ?? "15m");
             const isClosed = Boolean(ev.closed);
             setLiveBar({ symbol: sym, tf: tfStr, closed: isClosed, bar: b });
-            if (sym === symbolRef.current.toUpperCase() && tfStr.toLowerCase() === timeframeRef.current.toLowerCase() && isClosed) {
+            if (sym === symbolRef.current.toUpperCase() && normalizeChartTf(tfStr) === normalizeChartTf(timeframeRef.current) && isClosed) {
               setLastPrice(b.close);
             }
           }

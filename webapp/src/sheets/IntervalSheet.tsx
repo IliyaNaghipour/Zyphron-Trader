@@ -1,3 +1,4 @@
+import { normalizeChartTf } from "../chart/liveCandleSync";
 import { StarIcon } from "../components/Icons";
 import { t, type AppLanguage, type I18nKey } from "../i18n";
 import { BottomSheet } from "./BottomSheet";
@@ -34,9 +35,10 @@ export function IntervalSheet({
           <div className="section-label">{t(lang, g.titleKey)}</div>
           <div style={{ display: "grid", gridTemplateColumns: "repeat(4, 1fr)", gap: 8 }}>
             {g.items.map((tf) => {
-              const isCur = current.toUpperCase() === tf.toUpperCase();
-              const isFav = favorites.some((f) => f.toUpperCase() === tf.toUpperCase());
-              const isAvail = availableTfs.length === 0 || availableTfs.some((a) => a.toUpperCase() === tf.toUpperCase());
+              const normTf = normalizeChartTf(tf);
+              const isCur = normalizeChartTf(current) === normTf;
+              const isFav = favorites.some((f) => normalizeChartTf(f) === normTf);
+              const isAvail = availableTfs.length === 0 || availableTfs.some((a) => normalizeChartTf(a) === normTf);
               return (
                 <div
                   key={tf}

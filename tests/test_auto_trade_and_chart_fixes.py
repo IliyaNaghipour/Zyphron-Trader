@@ -401,8 +401,8 @@ def test_auto_trade_default_on_rpc_and_hedging_group_count(tmp_path: Path, monke
             SimpleNamespace(broker_position_id=2, client_order_id="AT100-L2", symbol="XAUUSD", direction=1, volume_cents=100, entry_price=3725.0, stop_loss=3726.0, take_profit=3755.0),
         ]
 
-        # 1H bar close must NOT trigger evaluation (prevents hourly double-fire)
-        client.portal.call(app.state.on_bar_closed, "XAUUSD", Bar(last_ts + 3_600_000, 3730.0, 3731.0, 3729.0, 3730.5, 50.0, "1H"))
+        # Non-auto-trade monthly 1M bar close must NOT trigger evaluation (and must NOT collide with 1m)
+        client.portal.call(app.state.on_bar_closed, "XAUUSD", Bar(last_ts + 3_600_000, 3730.0, 3731.0, 3729.0, 3730.5, 50.0, "1M"))
         time.sleep(0.15)
         assert len(rpc_calls) == 0
 

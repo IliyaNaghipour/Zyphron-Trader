@@ -28,6 +28,7 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawingPadding
 import androidx.compose.foundation.layout.size
@@ -87,6 +88,7 @@ fun MainScreen(
     onWebViewReady: (WebView) -> Unit,
     onPageLoaded: (WebView) -> Unit,
     onOpenExternal: (Uri) -> Unit,
+    onDeepLink: ((Uri) -> Unit)? = null,
     initialUrl: String = BuildConfig.API_BASE_URL,
 ) {
     val scope = rememberCoroutineScope()
@@ -112,7 +114,8 @@ fun MainScreen(
         modifier = Modifier
             .fillMaxSize()
             .background(ZyBg0)
-            .safeDrawingPadding(),
+            .safeDrawingPadding()
+            .imePadding(),
     ) {
         key(webViewKey) {
             DisposableEffect(webViewKey) {
@@ -254,6 +257,10 @@ fun MainScreen(
                                 if (scheme == "https" && host == allowedHost) {
                                     return false
                                 }
+                                if (scheme == "zyphron" && onDeepLink != null) {
+                                    onDeepLink(uri)
+                                    return true
+                                }
                                 onOpenExternal(uri)
                                 return true
                             }
@@ -338,6 +345,7 @@ fun MainScreen(
                             Spacer(modifier = Modifier.height(18.dp))
                             Button(
                                 onClick = {
+                                    runCatching { webViewRef?.clearCache(true) }
                                     loadError = null
                                     lastJsError = null
                                     isLoading = true

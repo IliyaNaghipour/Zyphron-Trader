@@ -67,23 +67,19 @@ def test_prop_guard_small_account_floor_and_unlock() -> None:
     )
     st0 = cb.evaluate("2026-12-17", 71.85)
     assert st0.locked is False
-    assert st0.effective_daily_limit_usd == 15.0
+    # Phase 2 strict percentage-only limit: 2.5% of $71.85 = $1.80 (no $15 USD floor override)
+    assert st0.effective_daily_limit_usd == 1.8
 
-    # $2.43 floating loss MUST NOT lock a $71.85 small demo account when min_daily_loss_usd=15
+    # >= 2.5% loss ($2.43 on $71.85) triggers DAILY_LOSS breach immediately
     st1 = cb.evaluate("2026-12-17", 69.42)
-    assert st1.locked is False
-    assert st1.breached is False
+    assert st1.locked is True
+    assert st1.breached is True
+    assert st1.breach_kind == "DAILY_LOSS"
 
-    # >= $15 loss triggers DAILY_LOSS breach (not MAX_DD)
-    st2 = cb.evaluate("2026-12-17", 56.50)
-    assert st2.locked is True
-    assert st2.breached is True
-    assert st2.breach_kind == "DAILY_LOSS"
-
-    # Unlock re-anchors start_equity and clears lock
-    st3 = cb.unlock("2026-12-17", 56.50)
+    # Unlock re-anchors start_equity and clears daily lock
+    st3 = cb.unlock("2026-12-17", 69.42)
     assert st3.locked is False
-    assert st3.start_equity == 56.50
+    assert st3.start_equity == 69.42
 
 
 def test_prop_guard_unlock_endpoint(tmp_path: Path) -> None:
@@ -111,7 +107,17 @@ def test_prop_guard_unlock_endpoint(tmp_path: Path) -> None:
     with TestClient(app) as client:
         app.state.adapter = _Ad()
         app.state.prop_breaker.load_state("2026-12-17", 85.0, 85.0, locked=True, lock_reason="DAILY_LOSS_BREACH:test")
-        r = client.post("/api/v2/prop-guard/unlock", headers={"Authorization": f"Bearer {tok}"})
+        # Without force_peak_reset, MAX_DD breach (70 vs peak 85 = -17.6%) stays safely locked
+        r_keep = client.post("/api/v2/prop-guard/unlock", headers={"Authorization": f"Bearer {tok}"}, json={"reason": "Manual review completed"})
+        assert r_keep.status_code == 200
+        assert r_keep.json()["locked"] is True
+
+        # With explicit force_peak_reset=True, admin intentionally re-anchors peak_equity
+        r = client.post(
+            "/api/v2/prop-guard/unlock",
+            headers={"Authorization": f"Bearer {tok}"},
+            json={"reason": "Manual reset after deposit adjustment", "force_peak_reset": True},
+        )
         assert r.status_code == 200
         j = r.json()
         assert j["ok"] is True

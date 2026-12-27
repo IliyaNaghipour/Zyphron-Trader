@@ -102,6 +102,64 @@ def calc_unrealized_pnl(
     return round((current_price - entry_price) * direction * lots * meta.contract_size * fx, 2)
 
 
+def _compute_ledger_stats(
+    rows: list[Any],
+    *,
+    starting_equity: float = 0.0,
+) -> dict[str, Any]:
+    """Compute honest grouped-trade stats (grouping split-legs by position_group_id or client_order_id prefix) and real Max DD."""
+    ordered = sorted(
+        (dict(r) if not isinstance(r, dict) else r for r in rows),
+        key=lambda r: int(r.get("exec_ts_ms") or 0),
+    )
+    groups: dict[str, float] = {}
+    total_comm = 0.0
+    total_net = 0.0
+    # Equity curve drawdown over chronological closed executions
+    peak_pnl = 0.0
+    running_pnl = 0.0
+    max_abs_dd = 0.0
+    max_pct_dd = 0.0
+    base_eq = float(starting_equity) if starting_equity > 0 else 0.0
+    for r in ordered:
+        net_val = float(r.get("net_profit") or 0.0)
+        comm_val = float(r.get("commission") or 0.0)
+        total_net += net_val
+        total_comm += comm_val
+        running_pnl += net_val
+        if running_pnl > peak_pnl:
+            peak_pnl = running_pnl
+        dd_abs = peak_pnl - running_pnl
+        if dd_abs > max_abs_dd:
+            max_abs_dd = dd_abs
+            peak_eq = base_eq + peak_pnl
+            if peak_eq > 0:
+                max_pct_dd = (dd_abs / peak_eq) * 100.0
+        gid = str(r.get("position_group_id") or "").strip()
+        if not gid:
+            cid = str(r.get("client_order_id") or "").strip()
+            gid = cid.rsplit("-", 1)[0] if ("-" in cid and cid.rsplit("-", 1)[-1] in ("L1", "L2", "S1", "P1")) else (cid or str(r.get("broker_deal_id") or id(r)))
+        groups[gid] = groups.get(gid, 0.0) + net_val
+
+    total = len(groups)
+    wins = sum(1 for v in groups.values() if v > 0)
+    losses = sum(1 for v in groups.values() if v < 0)
+    gross_win = sum(v for v in groups.values() if v > 0)
+    gross_loss = abs(sum(v for v in groups.values() if v < 0))
+    pf = round(gross_win / gross_loss, 2) if gross_loss > 0 else None
+    return {
+        "total_trades": total,
+        "wins": wins,
+        "losses": losses,
+        "win_rate_pct": round((wins / total) * 100.0, 2) if total > 0 else 0.0,
+        "profit_factor": pf,
+        "net_profit": round(total_net, 2),
+        "commission": round(total_comm, 2),
+        "max_abs_dd": round(max_abs_dd, 2),
+        "max_pct_dd": round(max_pct_dd, 2),
+    }
+
+
 def _compute_market_status(now_utc: datetime, last_tick_ts_ms: int | None = None) -> dict[str, Any]:
     """Check if Forex/XAUUSD market is open (live tick override + NY 17:00-18:00 rollover + Fri 17:00-Sun 18:00 NY)."""
     if last_tick_ts_ms and (now_utc.timestamp() * 1000.0 - float(last_tick_ts_ms)) <= 120_000.0:
@@ -2366,58 +2424,23 @@ p{{color:#8a94a6;font-size:13px;line-height:1.5;margin:0 0 18px}}
     @app.get("/api/stats")
     async def api_stats(user: Annotated[dict, Depends(_require_jwt)]) -> dict[str, Any]:
         u_adapter, _fsm, _pb, _ctrl, u_sess = app.state.resolve_user_context(user)
+        cur_eq = float(u_adapter.get_equity() or 0.0) if (u_adapter is not None and hasattr(u_adapter, "get_equity")) else 0.0
         if u_sess is not None and u_sess.connection_id is not None:
             uid = int(user["user_id"])
             rows = [r for r in brokers_repo.list_user_executions(app.state.db, uid, limit=500) if int(r.get("is_closing", 0)) == 1]
-            total = len(rows)
-            wins = sum(1 for r in rows if float(r["net_profit"]) > 0)
-            losses = sum(1 for r in rows if float(r["net_profit"]) < 0)
-            gross_win = sum(float(r["net_profit"]) for r in rows if float(r["net_profit"]) > 0)
-            gross_loss = abs(sum(float(r["net_profit"]) for r in rows if float(r["net_profit"]) < 0))
-            net_pl = round(sum(float(r["net_profit"]) for r in rows), 2)
-            comm = round(sum(float(r["commission"]) for r in rows), 2)
-            pf = round(gross_win / gross_loss, 2) if gross_loss > 0 else None
-            return {
-                "source": "USER_BROKER_LEDGER",
-                "total_trades": total,
-                "wins": wins,
-                "losses": losses,
-                "win_rate_pct": round((wins / total) * 100.0, 2) if total > 0 else 0.0,
-                "profit_factor": pf,
-                "net_profit": net_pl,
-                "commission": comm,
-                "max_abs_dd": 0.0,
-                "max_pct_dd": 0.0,
-                "ob_trades": 0,
-                "x123_trades": 0,
-            }
+            net_sum = sum(float(r.get("net_profit") or 0.0) for r in rows)
+            start_eq = max(0.0, cur_eq - net_sum) if cur_eq > 0 else 0.0
+            st = _compute_ledger_stats(rows, starting_equity=start_eq)
+            return {"source": "USER_BROKER_LEDGER", **st, "ob_trades": 0, "x123_trades": 0}
         if cfg.PIP_ENV in ("DEMO", "LIVE") and isinstance(u_adapter, CTraderAdapter):
             with app.state.db.read() as c:
                 rows = c.execute(
-                    "SELECT net_profit, commission FROM executions WHERE is_closing = 1"
+                    "SELECT broker_deal_id, position_group_id, client_order_id, net_profit, commission, exec_ts_ms FROM executions WHERE is_closing = 1"
                 ).fetchall()
-            total = len(rows)
-            wins = sum(1 for r in rows if float(r["net_profit"]) > 0)
-            losses = sum(1 for r in rows if float(r["net_profit"]) < 0)
-            gross_win = sum(float(r["net_profit"]) for r in rows if float(r["net_profit"]) > 0)
-            gross_loss = abs(sum(float(r["net_profit"]) for r in rows if float(r["net_profit"]) < 0))
-            net_pl = round(sum(float(r["net_profit"]) for r in rows), 2)
-            comm = round(sum(float(r["commission"]) for r in rows), 2)
-            pf = round(gross_win / gross_loss, 2) if gross_loss > 0 else None
-            return {
-                "source": "BROKER_LEDGER",
-                "total_trades": total,
-                "wins": wins,
-                "losses": losses,
-                "win_rate_pct": round((wins / total) * 100.0, 2) if total > 0 else 0.0,
-                "profit_factor": pf,
-                "net_profit": net_pl,
-                "commission": comm,
-                "max_abs_dd": 0.0,
-                "max_pct_dd": 0.0,
-                "ob_trades": 0,
-                "x123_trades": 0,
-            }
+            net_sum = sum(float(r["net_profit"] or 0.0) for r in rows)
+            start_eq = max(0.0, cur_eq - net_sum) if cur_eq > 0 else 0.0
+            st = _compute_ledger_stats(rows, starting_equity=start_eq)
+            return {"source": "BROKER_LEDGER", **st, "ob_trades": 0, "x123_trades": 0}
         return {
             "source": "BROKER_LEDGER_EMPTY",
             "total_trades": 0,
@@ -2478,6 +2501,7 @@ p{{color:#8a94a6;font-size:13px;line-height:1.5;margin:0 0 18px}}
                 {
                     "direction": "LONG" if str(r.get("trade_side", "")).upper() == "BUY" else "SHORT",
                     "setup": str(r.get("exec_type") or "BROKER"),
+                    "symbol": str(r.get("symbol") or "XAUUSD"),
                     "client_order_id": str(r.get("client_order_id") or ""),
                     "volume_cents": int(r.get("volume_cents") or 0),
                     "is_closing": bool(r.get("is_closing", 0)),

@@ -60,15 +60,27 @@ export function OneClickTradeBar({
     setArmedSide(null);
     const refPx = side === "BUY" ? buyPx : sellPx;
     const sl = side === "BUY" ? refPx - slOffset : refPx + slOffset;
+    const slRounded = Number(sl.toFixed(digits));
     try {
+      const prev = await apiClient.previewTrade({
+        symbol,
+        direction: side,
+        sizing_mode: sizingMode,
+        lots: sizingMode === "LOTS" ? Math.max(0.01, lots) : undefined,
+        risk_pct: sizingMode === "RISK_PCT" ? riskPct : 0.5,
+        sl_price: slRounded,
+      });
+      if (!prev.confirm_token) {
+        throw new Error(prev.error || "Missing server confirm token");
+      }
       const res = await apiClient.quickOrder({
         symbol,
         direction: side,
         sizing_mode: sizingMode,
         lots: sizingMode === "LOTS" ? Math.max(0.01, lots) : undefined,
         risk_pct: sizingMode === "RISK_PCT" ? riskPct : 0.5,
-        sl_price: Number(sl.toFixed(digits)),
-        confirm_token: `oc_${Date.now()}`,
+        sl_price: slRounded,
+        confirm_token: prev.confirm_token,
       });
       onNotify(`${side} ${symbol} (${sizingMode === "LOTS" ? `${lots} lot` : `${riskPct}%`}): ${res.status}`);
       onOrderSubmitted?.(res.positions, res.equity);

@@ -1312,6 +1312,64 @@ class CTraderAdapter(BrokerAdapter):
             cids.append(cid)
         return cids
 
+    async def submit_two_leg_entry_rpc(
+        self,
+        position_group_id: str,
+        strategy_id: str,
+        symbol: str,
+        direction: int,
+        total_volume_cents: int,
+        stop_loss: float,
+        tp1: float,
+        tp2: float,
+        timeout: float = 6.0,
+    ) -> dict[str, Any]:
+        """Submit Hedging 2-leg entry over RPC with automatic Leg 1 rollback if Leg 2 fails."""
+        if not self.fsm.trading_enabled:
+            raise RuntimeError("Trading disabled until Startup Reconciliation completes")
+        spec = self.symbol_specs.get(symbol)
+        step = spec.step_volume if spec else 100
+        min_v = spec.min_volume if spec else 100
+        v1, v2 = split_two_legs(total_volume_cents, step, min_v)
+        if v1 <= 0:
+            return {"ok": False, "error_code": "INVALID_VOLUME", "rolled_back": False, "client_order_ids": []}
+
+        cid1 = make_client_order_id(position_group_id, "L1")
+        r1 = await self.submit_market_order_rpc(
+            OrderRequest(cid1, position_group_id, strategy_id, symbol, direction, v1, stop_loss, tp1, "L1"),
+            timeout=timeout,
+        )
+        if not r1.get("ok"):
+            return {"ok": False, "error_code": r1.get("error_code", "LEG1_FAILED"), "rolled_back": False, "leg1": r1, "client_order_ids": []}
+
+        if v2 <= 0:
+            return {"ok": True, "rolled_back": False, "leg1": r1, "client_order_ids": [cid1]}
+
+        cid2 = make_client_order_id(position_group_id, "L2")
+        r2 = await self.submit_market_order_rpc(
+            OrderRequest(cid2, position_group_id, strategy_id, symbol, direction, v2, stop_loss, tp2, "L2"),
+            timeout=timeout,
+        )
+        if not r2.get("ok"):
+            rolled_back = False
+            pos_id_1 = int(r1.get("position_id") or 0)
+            if pos_id_1 > 0:
+                rb = await self.close_position_rpc(pos_id_1)
+                rolled_back = bool(rb.get("ok", False))
+            logger.error(
+                "Two-leg entry partial failure for %s: Leg 2 failed (%s); Leg 1 rollback=%s (pos_id=%s)",
+                position_group_id, r2.get("error_code"), rolled_back, pos_id_1,
+            )
+            return {
+                "ok": False,
+                "error_code": r2.get("error_code", "LEG2_FAILED"),
+                "rolled_back": rolled_back,
+                "leg1": r1,
+                "leg2": r2,
+                "client_order_ids": [cid1],
+            }
+        return {"ok": True, "rolled_back": False, "leg1": r1, "leg2": r2, "client_order_ids": [cid1, cid2]}
+
     async def submit_pending_order_rpc(
         self,
         position_group_id: str,
@@ -1468,7 +1526,12 @@ class CTraderAdapter(BrokerAdapter):
                 return fill_res
             except asyncio.TimeoutError:
                 await self.async_reconcile()
-                return {"ok": True, "status": "ACCEPTED_RECONCILED"}
+                return {
+                    "ok": False,
+                    "error_code": "RPC_TIMEOUT_RECONCILING",
+                    "status": "RECONCILING",
+                    "description": "Order fill confirmation timed out; broker reconciliation executed",
+                }
         finally:
             self._order_waiters.pop(req.client_order_id, None)
             self._pending_orders.pop(req.client_order_id, None)

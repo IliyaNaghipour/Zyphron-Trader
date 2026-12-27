@@ -194,18 +194,28 @@ def test_quick_order_executes_via_adapter_and_respects_fsm_gate(tmp_path: Path, 
         app.state.control_state["shadow"] = False
         app.state.fsm.halt_trading()
 
+        tok_503 = client.post(
+            "/api/v2/trade-preview",
+            headers=hdr,
+            json={"symbol": "XAUUSD", "direction": "BUY", "sizing_mode": "RISK_PCT", "risk_pct": 0.25, "entry_price": 2650.0, "sl_price": 2630.0},
+        ).json()["confirm_token"]
         r_503 = client.post(
             "/api/v2/quick-order",
             headers=hdr,
-            json={"symbol": "XAUUSD", "direction": "BUY", "risk_pct": 0.25, "sl_price": 2630.0, "confirm_token": "ok"},
+            json={"symbol": "XAUUSD", "direction": "BUY", "risk_pct": 0.25, "sl_price": 2630.0, "confirm_token": tok_503},
         )
         assert r_503.status_code == 503
 
         app.state.fsm.mark_reconciled()
+        tok_ok = client.post(
+            "/api/v2/trade-preview",
+            headers=hdr,
+            json={"symbol": "XAUUSD", "direction": "BUY", "sizing_mode": "RISK_PCT", "risk_pct": 0.25, "entry_price": 2650.0, "sl_price": 2630.0},
+        ).json()["confirm_token"]
         r_ok = client.post(
             "/api/v2/quick-order",
             headers=hdr,
-            json={"symbol": "XAUUSD", "direction": "BUY", "risk_pct": 0.25, "sl_price": 2630.0, "confirm_token": "ok"},
+            json={"symbol": "XAUUSD", "direction": "BUY", "risk_pct": 0.25, "sl_price": 2630.0, "confirm_token": tok_ok},
         )
         assert r_ok.status_code == 200
         body = r_ok.json()

@@ -137,6 +137,22 @@ export function OrderTicketSheet({
     }
     try {
       if (orderType === "MARKET") {
+        let tok = preview?.confirm_token;
+        if (!tok) {
+          const freshPrev = await apiClient.previewTrade({
+            symbol,
+            direction,
+            sizing_mode: sizingMode,
+            lots: sizingMode === "LOTS" ? lots : undefined,
+            risk_pct: sizingMode === "RISK_PCT" ? riskPct : undefined,
+            sl_price: slNum,
+            tp_price: tpNum > 0 ? tpNum : undefined,
+          });
+          tok = freshPrev.confirm_token;
+        }
+        if (!tok) {
+          throw new Error(lang === "fa" ? "توکن تأیید سرور دریافت نشد" : "Missing server confirm token");
+        }
         const res = await apiClient.quickOrder({
           symbol,
           direction,
@@ -145,7 +161,7 @@ export function OrderTicketSheet({
           risk_pct: sizingMode === "RISK_PCT" ? riskPct : undefined,
           sl_price: slNum,
           tp1_price: tpNum > 0 ? tpNum : undefined,
-          confirm_token: `tk_${Date.now()}`,
+          confirm_token: tok,
         });
         const sideLbl = lang === "fa" ? (direction === "BUY" ? "خرید" : "فروش") : direction;
         onNotify(

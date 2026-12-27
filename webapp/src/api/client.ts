@@ -454,6 +454,7 @@ export interface TradePreviewResponse {
   news_blocked: boolean;
   news_reason: string | null;
   rollover_blocked: boolean;
+  confirm_token?: string;
 }
 
 export interface MarketGuardrailsResponse {

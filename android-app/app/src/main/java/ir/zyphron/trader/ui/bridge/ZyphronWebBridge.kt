@@ -45,20 +45,24 @@ class ZyphronWebBridge(
     }
 
     @JavascriptInterface
-    fun vaultGet(key: String): String? = vault.get(key)
+    fun vaultGet(key: String): String? = runCatching {
+        vault.get(key)?.takeIf { it.isNotEmpty() }
+    }.getOrNull()
 
     @JavascriptInterface
     fun vaultSet(key: String, value: String) {
-        vault.set(key, value)
+        runCatching { vault.set(key, value) }
     }
 
     @JavascriptInterface
     fun vaultRemove(key: String) {
-        vault.remove(key)
+        runCatching { vault.remove(key) }
     }
 
     @JavascriptInterface
-    fun checkBiometry(): Boolean = BiometricHelper.isAvailable(activity)
+    fun checkBiometry(): Boolean = runCatching {
+        BiometricHelper.isAvailable(activity)
+    }.getOrDefault(false)
 
     @JavascriptInterface
     fun authenticateBiometric(title: String, subtitle: String, callbackId: String) {
@@ -163,17 +167,19 @@ class ZyphronWebBridge(
     }
 
     @JavascriptInterface
-    fun isAlertsEnabled(): Boolean = vault.isAlertsEnabled()
+    fun isAlertsEnabled(): Boolean = runCatching { vault.isAlertsEnabled() }.getOrDefault(false)
 
     @JavascriptInterface
     fun setAlertsEnabled(enabled: Boolean) {
-        vault.setAlertsEnabled(enabled)
+        runCatching { vault.setAlertsEnabled(enabled) }
         activity.runOnUiThread {
-            if (enabled) {
-                onAlertsPermissionNeeded()
-                LiveAlertService.start(activity)
-            } else {
-                LiveAlertService.stop(activity)
+            runCatching {
+                if (enabled) {
+                    onAlertsPermissionNeeded()
+                    LiveAlertService.start(activity)
+                } else {
+                    LiveAlertService.stop(activity)
+                }
             }
         }
     }

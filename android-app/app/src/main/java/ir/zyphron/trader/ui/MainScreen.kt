@@ -1,17 +1,24 @@
 package ir.zyphron.trader.ui
 
 import android.annotation.SuppressLint
-import android.content.Intent
 import android.graphics.Bitmap
 import android.net.Uri
+import android.net.http.SslError
+import android.os.Build
+import android.util.Log
+import android.view.View
+import android.view.ViewGroup
 import android.webkit.ConsoleMessage
+import android.webkit.CookieManager
+import android.webkit.RenderProcessGoneDetail
+import android.webkit.SslErrorHandler
 import android.webkit.WebChromeClient
 import android.webkit.WebResourceError
 import android.webkit.WebResourceRequest
+import android.webkit.WebResourceResponse
 import android.webkit.WebSettings
 import android.webkit.WebView
 import android.webkit.WebViewClient
-import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -35,7 +42,11 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -62,7 +73,10 @@ import ir.zyphron.trader.ui.theme.ZyBear
 import ir.zyphron.trader.ui.theme.ZyBull
 import ir.zyphron.trader.ui.theme.ZyText1
 import ir.zyphron.trader.ui.theme.ZyText2
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
+
+private const val TAG = "ZyphronWebView"
 
 @SuppressLint("SetJavaScriptEnabled")
 @Composable
@@ -71,13 +85,28 @@ fun MainScreen(
     updateState: UpdateState,
     updater: InAppUpdater,
     onWebViewReady: (WebView) -> Unit,
+    onPageLoaded: (WebView) -> Unit,
     onOpenExternal: (Uri) -> Unit,
+    initialUrl: String = BuildConfig.API_BASE_URL,
 ) {
     val scope = rememberCoroutineScope()
     var isLoading by remember { mutableStateOf(true) }
     var loadError by remember { mutableStateOf<String?>(null) }
+    var lastJsError by remember { mutableStateOf<String?>(null) }
     var webViewRef by remember { mutableStateOf<WebView?>(null) }
+    var webViewKey by remember { mutableIntStateOf(0) }
     val allowedHost = remember { Uri.parse(BuildConfig.API_BASE_URL).host ?: "zafroon.zyphron.ir" }
+
+    // 20-second watchdog so the user never gets stuck on a blank/loading screen forever.
+    LaunchedEffect(isLoading, webViewKey) {
+        if (isLoading && loadError == null) {
+            delay(20_000L)
+            if (isLoading && loadError == null) {
+                isLoading = false
+                loadError = lastJsError ?: "زمان اتصال به سرور به پایان رسید (Timeout)."
+            }
+        }
+    }
 
     Box(
         modifier = Modifier
@@ -85,99 +114,192 @@ fun MainScreen(
             .background(ZyBg0)
             .safeDrawingPadding(),
     ) {
-        AndroidView(
-            modifier = Modifier.fillMaxSize(),
-            factory = { ctx ->
-                WebView(ctx).apply {
-                    setBackgroundColor(android.graphics.Color.parseColor("#070A0F"))
-                    settings.apply {
-                        javaScriptEnabled = true
-                        domStorageEnabled = true
-                        databaseEnabled = true
-                        cacheMode = WebSettings.LOAD_DEFAULT
-                        mixedContentMode = WebSettings.MIXED_CONTENT_NEVER_ALLOW
-                        useWideViewPort = true
-                        loadWithOverviewMode = true
-                        setSupportZoom(false)
-                        displayZoomControls = false
-                        builtInZoomControls = false
-                        mediaPlaybackRequiresUserGesture = false
-                        userAgentString = "$userAgentString ZyphronTraderAndroid ZyphronNative/2"
-                    }
-                    addJavascriptInterface(bridge, "ZyphronNative")
-                    webChromeClient = object : WebChromeClient() {
-                        override fun onConsoleMessage(consoleMessage: ConsoleMessage?): Boolean = true
-                    }
-                    webViewClient = object : WebViewClient() {
-                        override fun onPageStarted(view: WebView?, url: String?, favicon: Bitmap?) {
-                            super.onPageStarted(view, url, favicon)
-                            loadError = null
-                        }
-
-                        override fun onPageFinished(view: WebView?, url: String?) {
-                            super.onPageFinished(view, url)
-                            isLoading = false
-                        }
-
-                        override fun onReceivedError(
-                            view: WebView?,
-                            request: WebResourceRequest?,
-                            error: WebResourceError?,
-                        ) {
-                            if (request?.isForMainFrame == true) {
-                                isLoading = false
-                                loadError = error?.description?.toString() ?: "اتصال به سرور برقرار نشد."
-                            }
-                        }
-
-                        override fun shouldOverrideUrlLoading(
-                            view: WebView?,
-                            request: WebResourceRequest?,
-                        ): Boolean {
-                            val uri = request?.url ?: return false
-                            val scheme = uri.scheme?.lowercase().orEmpty()
-                            val host = uri.host?.lowercase().orEmpty()
-                            if (scheme == "https" && host == allowedHost) {
-                                return false
-                            }
-                            onOpenExternal(uri)
-                            return true
+        key(webViewKey) {
+            DisposableEffect(webViewKey) {
+                onDispose {
+                    webViewRef?.let { wv ->
+                        runCatching {
+                            wv.stopLoading()
+                            wv.removeJavascriptInterface("ZyphronNative")
+                            wv.destroy()
                         }
                     }
-                    webViewRef = this
-                    onWebViewReady(this)
-                    loadUrl(BuildConfig.API_BASE_URL)
+                    webViewRef = null
                 }
-            },
-        )
+            }
+
+            AndroidView(
+                modifier = Modifier.fillMaxSize(),
+                factory = { ctx ->
+                    WebView(ctx).apply {
+                        // Explicit MATCH_PARENT prevents Compose AndroidView from collapsing WebView to 0px height.
+                        layoutParams = ViewGroup.LayoutParams(
+                            ViewGroup.LayoutParams.MATCH_PARENT,
+                            ViewGroup.LayoutParams.MATCH_PARENT,
+                        )
+                        setBackgroundColor(android.graphics.Color.parseColor("#070A0F"))
+                        isFocusable = true
+                        isFocusableInTouchMode = true
+                        overScrollMode = View.OVER_SCROLL_NEVER
+                        setLayerType(View.LAYER_TYPE_HARDWARE, null)
+
+                        runCatching {
+                            val cm = CookieManager.getInstance()
+                            cm.setAcceptCookie(true)
+                            cm.setAcceptThirdPartyCookies(this, true)
+                        }
+
+                        settings.apply {
+                            javaScriptEnabled = true
+                            domStorageEnabled = true
+                            databaseEnabled = true
+                            cacheMode = WebSettings.LOAD_DEFAULT
+                            mixedContentMode = WebSettings.MIXED_CONTENT_NEVER_ALLOW
+                            useWideViewPort = true
+                            loadWithOverviewMode = false
+                            javaScriptCanOpenWindowsAutomatically = true
+                            setSupportMultipleWindows(false)
+                            allowFileAccess = false
+                            allowContentAccess = false
+                            setSupportZoom(false)
+                            displayZoomControls = false
+                            builtInZoomControls = false
+                            mediaPlaybackRequiresUserGesture = false
+                            userAgentString = "$userAgentString ZyphronTraderAndroid ZyphronNative/2"
+                        }
+
+                        addJavascriptInterface(bridge, "ZyphronNative")
+
+                        webChromeClient = object : WebChromeClient() {
+                            override fun onConsoleMessage(consoleMessage: ConsoleMessage?): Boolean {
+                                if (consoleMessage != null && consoleMessage.messageLevel() == ConsoleMessage.MessageLevel.ERROR) {
+                                    val msg = "${consoleMessage.message()} (${consoleMessage.sourceId()}:${consoleMessage.lineNumber()})"
+                                    Log.e(TAG, msg)
+                                    lastJsError = consoleMessage.message().take(160)
+                                }
+                                return true
+                            }
+                        }
+
+                        webViewClient = object : WebViewClient() {
+                            override fun onPageStarted(view: WebView?, url: String?, favicon: Bitmap?) {
+                                super.onPageStarted(view, url, favicon)
+                                loadError = null
+                                lastJsError = null
+                            }
+
+                            override fun onPageCommitVisible(view: WebView?, url: String?) {
+                                super.onPageCommitVisible(view, url)
+                                isLoading = false
+                            }
+
+                            override fun onPageFinished(view: WebView?, url: String?) {
+                                super.onPageFinished(view, url)
+                                isLoading = false
+                                if (view != null) {
+                                    onPageLoaded(view)
+                                }
+                            }
+
+                            override fun onReceivedError(
+                                view: WebView?,
+                                request: WebResourceRequest?,
+                                error: WebResourceError?,
+                            ) {
+                                if (request?.isForMainFrame == true) {
+                                    isLoading = false
+                                    loadError = error?.description?.toString() ?: "اتصال به سرور برقرار نشد."
+                                }
+                            }
+
+                            override fun onReceivedHttpError(
+                                view: WebView?,
+                                request: WebResourceRequest?,
+                                errorResponse: WebResourceResponse?,
+                            ) {
+                                if (request?.isForMainFrame == true && (errorResponse?.statusCode ?: 200) >= 400) {
+                                    isLoading = false
+                                    loadError = "خطای سرور (HTTP ${errorResponse?.statusCode})"
+                                }
+                            }
+
+                            override fun onReceivedSslError(
+                                view: WebView?,
+                                handler: SslErrorHandler?,
+                                error: SslError?,
+                            ) {
+                                handler?.cancel()
+                                isLoading = false
+                                loadError = "خطای گواهی امنیتی SSL (تاریخ/ساعت دستگاه یا VPN را بررسی کنید)."
+                            }
+
+                            override fun onRenderProcessGone(
+                                view: WebView?,
+                                detail: RenderProcessGoneDetail?,
+                            ): Boolean {
+                                Log.e(TAG, "WebView renderer process gone (didCrash=${detail?.didCrash()})")
+                                isLoading = true
+                                loadError = null
+                                webViewKey += 1
+                                return true
+                            }
+
+                            override fun shouldOverrideUrlLoading(
+                                view: WebView?,
+                                request: WebResourceRequest?,
+                            ): Boolean {
+                                val uri = request?.url ?: return false
+                                val scheme = uri.scheme?.lowercase().orEmpty()
+                                val host = uri.host?.lowercase().orEmpty()
+                                if (scheme == "https" && host == allowedHost) {
+                                    return false
+                                }
+                                onOpenExternal(uri)
+                                return true
+                            }
+                        }
+
+                        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                            importantForAutofill = View.IMPORTANT_FOR_AUTOFILL_YES
+                        }
+
+                        webViewRef = this
+                        onWebViewReady(this)
+                        loadUrl(initialUrl)
+                    }
+                },
+            )
+        }
 
         // Loading splash overlay on initial cold start
-        AnimatedVisibility(visible = isLoading && loadError == null) {
-            Box(
-                modifier = Modifier
-                    .fillMaxSize()
-                    .background(ZyBg0),
-                contentAlignment = Alignment.Center,
-            ) {
-                Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                    Text(
-                        text = "Zyphron Trader",
-                        color = ZyText1,
-                        fontSize = 24.sp,
-                        fontWeight = FontWeight.Bold,
-                    )
-                    Spacer(modifier = Modifier.height(6.dp))
-                    Text(
-                        text = "v${BuildConfig.VERSION_NAME} · اتصال امن به سرور",
-                        color = ZyText2,
-                        fontSize = 13.sp,
-                    )
-                    Spacer(modifier = Modifier.height(22.dp))
-                    CircularProgressIndicator(
-                        color = ZyAccent,
-                        strokeWidth = 3.dp,
-                        modifier = Modifier.size(34.dp),
-                    )
+        if (isLoading && loadError == null) {
+            CompositionLocalProvider(LocalLayoutDirection provides LayoutDirection.Rtl) {
+                Box(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .background(ZyBg0),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                        Text(
+                            text = "Zyphron Trader",
+                            color = ZyText1,
+                            fontSize = 24.sp,
+                            fontWeight = FontWeight.Bold,
+                        )
+                        Spacer(modifier = Modifier.height(6.dp))
+                        Text(
+                            text = "v${BuildConfig.VERSION_NAME} · اتصال امن به سرور",
+                            color = ZyText2,
+                            fontSize = 13.sp,
+                        )
+                        Spacer(modifier = Modifier.height(22.dp))
+                        CircularProgressIndicator(
+                            color = ZyAccent,
+                            strokeWidth = 3.dp,
+                            modifier = Modifier.size(34.dp),
+                        )
+                    }
                 }
             }
         }
@@ -217,8 +339,9 @@ fun MainScreen(
                             Button(
                                 onClick = {
                                     loadError = null
+                                    lastJsError = null
                                     isLoading = true
-                                    webViewRef?.loadUrl(BuildConfig.API_BASE_URL)
+                                    webViewKey += 1
                                 },
                                 colors = ButtonDefaults.buttonColors(containerColor = ZyAccent),
                                 modifier = Modifier.fillMaxWidth(),

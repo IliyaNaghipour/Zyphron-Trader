@@ -13,6 +13,7 @@
     <application
         android:name=".ZyphronApplication"
         android:allowBackup="false"
+        android:hardwareAccelerated="true"
         android:icon="@mipmap/ic_launcher"
         android:label="@string/app_name"
         android:networkSecurityConfig="@xml/network_security_config"
@@ -35,9 +36,7 @@
                 <action android:name="android.intent.action.VIEW" />
                 <category android:name="android.intent.category.DEFAULT" />
                 <category android:name="android.intent.category.BROWSABLE" />
-                <data android:scheme="zyphron" android:host="auth" />
-                <data android:scheme="zyphron" android:host="broker" />
-                <data android:scheme="zyphron" android:host="open" />
+                <data android:scheme="zyphron" />
             </intent-filter>
         </activity>
 

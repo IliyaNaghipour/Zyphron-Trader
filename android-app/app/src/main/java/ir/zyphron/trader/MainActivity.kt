@@ -22,6 +22,8 @@ import ir.zyphron.trader.core.security.ZyphronVault
 import ir.zyphron.trader.core.updater.InAppUpdater
 import ir.zyphron.trader.service.LiveAlertService
 import ir.zyphron.trader.ui.MainScreen
+import ir.zyphron.trader.ui.bridge.DeepLinkRouter
+import ir.zyphron.trader.ui.bridge.DeepLinkTarget
 import ir.zyphron.trader.ui.bridge.ZyphronWebBridge
 import ir.zyphron.trader.ui.theme.ZyphronTheme
 import kotlinx.coroutines.launch
@@ -31,11 +33,13 @@ class MainActivity : FragmentActivity() {
     private lateinit var vault: ZyphronVault
     private lateinit var updater: InAppUpdater
     private var webView: WebView? = null
+    private var pageLoaded = false
     private var pendingDeepLink: String? = null
+    private var startUrl: String = BuildConfig.API_BASE_URL
 
     private val notifPermissionLauncher = registerForActivityResult(
         ActivityResultContracts.RequestPermission(),
-    ) { /* LiveAlertService still operates cleanly on user grant/denial */ }
+    ) { /* LiveAlertService operates cleanly regardless of prompt outcome */ }
 
     override fun onCreate(savedInstanceState: Bundle?) {
         enableEdgeToEdge(
@@ -47,7 +51,7 @@ class MainActivity : FragmentActivity() {
         vault = ZyphronVault(this)
         updater = InAppUpdater(this)
 
-        handleIncomingIntent(intent)
+        handleIncomingIntent(intent, isColdStart = true)
 
         val bridge = ZyphronWebBridge(
             activity = this,
@@ -58,8 +62,8 @@ class MainActivity : FragmentActivity() {
             onAlertsPermissionNeeded = { requestNotificationPermissionIfNeeded() },
         )
 
-        if (vault.isAlertsEnabled()) {
-            LiveAlertService.start(this)
+        if (runCatching { vault.isAlertsEnabled() }.getOrDefault(false)) {
+            runCatching { LiveAlertService.start(this) }
         }
 
         // Silent in-app update check on launch
@@ -72,8 +76,11 @@ class MainActivity : FragmentActivity() {
 
             BackHandler(enabled = true) {
                 val wv = webView
-                if (wv != null && wv.canGoBack()) {
-                    wv.goBack()
+                if (pageLoaded && wv != null) {
+                    wv.evaluateJavascript(
+                        "window.dispatchEvent(new CustomEvent('zyphron:back', { detail: { canGoBack: true } }));",
+                        null,
+                    )
                 } else {
                     moveTaskToBack(true)
                 }
@@ -84,9 +91,13 @@ class MainActivity : FragmentActivity() {
                     bridge = bridge,
                     updateState = updateState,
                     updater = updater,
+                    initialUrl = startUrl,
                     onWebViewReady = { wv ->
                         webView = wv
-                        flushPendingDeepLink()
+                    },
+                    onPageLoaded = { _ ->
+                        pageLoaded = true
+                        flushPendingDeepLink(delayMs = 350L)
                     },
                     onOpenExternal = { uri ->
                         runCatching {
@@ -101,7 +112,7 @@ class MainActivity : FragmentActivity() {
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
         setIntent(intent)
-        handleIncomingIntent(intent)
+        handleIncomingIntent(intent, isColdStart = false)
     }
 
     override fun onResume() {
@@ -114,24 +125,40 @@ class MainActivity : FragmentActivity() {
         super.onPause()
     }
 
-    private fun handleIncomingIntent(intent: Intent?) {
+    private fun handleIncomingIntent(intent: Intent?, isColdStart: Boolean) {
         val data: Uri = intent?.data ?: return
         val urlStr = data.toString()
-        if (urlStr.startsWith("zyphron://")) {
-            pendingDeepLink = urlStr
-            flushPendingDeepLink()
+        when (val target = DeepLinkRouter.parse(urlStr)) {
+            is DeepLinkTarget.AuthUrl, is DeepLinkTarget.CTraderCallback -> {
+                pendingDeepLink = urlStr
+                if (pageLoaded) flushPendingDeepLink(delayMs = 0L)
+            }
+            is DeepLinkTarget.OpenTab -> {
+                val tabUrl = "${BuildConfig.API_BASE_URL}/?tab=${target.tab}"
+                if (isColdStart) {
+                    startUrl = tabUrl
+                } else {
+                    webView?.post { webView?.loadUrl(tabUrl) }
+                }
+            }
+            null -> Unit
         }
     }
 
-    private fun flushPendingDeepLink() {
+    private fun flushPendingDeepLink(delayMs: Long) {
         val link = pendingDeepLink ?: return
         val wv = webView ?: return
         val quoted = JSONObject.quote(link)
-        wv.post {
+        val dispatch = Runnable {
             wv.evaluateJavascript(
                 "window.dispatchEvent(new CustomEvent('zyphron:url', { detail: { url: $quoted } }));",
                 null,
             )
+        }
+        if (delayMs > 0L) {
+            wv.postDelayed(dispatch, delayMs)
+        } else {
+            wv.post(dispatch)
         }
         pendingDeepLink = null
     }

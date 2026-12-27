@@ -25,6 +25,11 @@
 -dontwarn okio.**
 -dontwarn javax.annotation.**
 
-# WorkManager & Glance
+# WorkManager, Glance, Room & entry points
+-keep class ir.zyphron.trader.MainActivity { *; }
+-keep class ir.zyphron.trader.ZyphronApplication { *; }
 -keep class ir.zyphron.trader.service.AlertSyncWorker { *; }
 -keep class ir.zyphron.trader.widget.ZyphronWidgetReceiver { *; }
+-keep class * extends androidx.room.RoomDatabase { *; }
+-keep class ir.zyphron.trader.core.db.** { *; }
+-dontwarn androidx.room.**

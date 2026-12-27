@@ -72,6 +72,8 @@ CRYPTO_WATCHLIST_GROUP: dict[str, Any] = {
 
 _DEFAULT_CATALOG: dict[str, dict[str, Any]] = {
     "PIP_UNIFIED": {"name": "PIP Core Unified Master Ensemble", "family": "UNIFIED", "mode": "SHADOW", "wfe": 0.0, "oos_trades": 0, "mc95_dd_pct": 0.0, "timeframes": ["15m"], "regimes": ["TRENDING", "RANGING", "HIGH_VOL_BREAKOUT"]},
+    "TREND_PULLBACK_LIMIT": {"name": "Trend Pullback Limit (XAUUSD 15m)", "family": "SINGLE_ENGINE", "mode": "SHADOW", "wfe": 0.0, "oos_trades": 0, "mc95_dd_pct": 0.0, "timeframes": ["15m"], "regimes": ["TRENDING"]},
+    "SESSION_BREAKOUT_RETEST": {"name": "Session Range Breakout-Retest (XAUUSD 15m)", "family": "SINGLE_ENGINE", "mode": "SHADOW", "wfe": 0.0, "oos_trades": 0, "mc95_dd_pct": 0.0, "timeframes": ["15m"], "regimes": ["TRENDING", "HIGH_VOL_BREAKOUT"]},
     "S1": {"name": "PIP 5.3 SMC OB/123", "family": "CORE", "mode": "OFF", "wfe": 0.0, "oos_trades": 0, "mc95_dd_pct": 0.0},
     "S2": {"name": "Asian Range Breakout", "family": "CORE", "mode": "OFF", "wfe": 0.0, "oos_trades": 0, "mc95_dd_pct": 0.0},
     "S3": {"name": "Bollinger/Sweep Mean Reversion", "family": "CORE", "mode": "OFF", "wfe": 0.0, "oos_trades": 0, "mc95_dd_pct": 0.0},

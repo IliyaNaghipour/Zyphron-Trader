@@ -72,6 +72,7 @@ from core.quant_brain import (
 from core.quant_brain.scalp_strategy import GoldScalpStrategy
 from core.risk_calculator import compute_fx_quote_to_acct, get_symbol_meta
 from core.sessions import in_rollover_blackout
+from core.strategy_engine import MarketSnapshot, SingleEngineOrchestrator, should_time_stop
 from fundamental.macro_scorer import evaluate_news_guard
 from fundamental.models import EconomicEvent
 from predictive_engine.inference_service import PredictiveInferenceService
@@ -333,6 +334,8 @@ def create_app(
         app.state.bg_tasks = set()
         app.state.drawings_repo = DrawingsRepository(app.state.db)
         app.state.drawing_alert_engine = DrawingAlertEngine()
+        app.state.strategy_orchestrator = SingleEngineOrchestrator()
+        app.state.last_strategy_intents = []
         app.state.learning_status = {
             "running": False,
             "stage": "IDLE",
@@ -1580,6 +1583,27 @@ def create_app(
             tf_l = bar.tf.lower()
             auto_syms = {s.upper() for s in getattr(cfg, "AUTO_TRADE_SYMBOLS", ("XAUUSD",))}
             auto_tfs = {t.lower() for t in getattr(cfg, "AUTO_TRADE_TIMEFRAMES", ("5m", "15m"))}
+            if sym_u == "XAUUSD" and tf_l == "15m":
+                bars_15m_se = mds.bars_by_symbol_tf.get("XAUUSD", {}).get("15m", [])
+                if len(bars_15m_se) >= 60:
+                    intents = app.state.strategy_orchestrator.evaluate(
+                        MarketSnapshot(symbol="XAUUSD", timeframe="15m", bars=bars_15m_se[-300:])
+                    )
+                    app.state.last_strategy_intents = [
+                        {
+                            "strategy_id": it.strategy_id,
+                            "direction": it.direction,
+                            "entry_type": it.entry_type,
+                            "entry_price": it.entry_price,
+                            "sl_price": it.sl_price,
+                            "tp_price": it.tp_price,
+                            "time_stop_bars": it.time_stop_bars,
+                            "bar_ts_ms": it.bar_ts_ms,
+                            "reasons": list(it.reasons),
+                        }
+                        for it in intents
+                    ]
+            _ = should_time_stop
             if os.environ.get("PYTEST_CURRENT_TEST") is not None:
                 return
             if sym_u in auto_syms and tf_l in auto_tfs:

@@ -59,6 +59,8 @@ portfolio_guard:
 
 catalog_v2:
   PIP_UNIFIED: {name: "PIP Core Unified Master Ensemble", family: "UNIFIED", timeframes: ["15m"], regimes: ["TRENDING", "RANGING", "HIGH_VOL_BREAKOUT"], mode: "SHADOW", weight: 1.0}
+  TREND_PULLBACK_LIMIT: {name: "Trend Pullback Limit (XAUUSD 15m)", family: "SINGLE_ENGINE", timeframes: ["15m"], regimes: ["TRENDING"], mode: "SHADOW", weight: 0.0}
+  SESSION_BREAKOUT_RETEST: {name: "Session Range Breakout-Retest (XAUUSD 15m)", family: "SINGLE_ENGINE", timeframes: ["15m"], regimes: ["TRENDING", "HIGH_VOL_BREAKOUT"], mode: "SHADOW", weight: 0.0}
   S1: {name: "PIP 5.3 SMC OB/123", family: "CORE", timeframes: ["15m", "1h"], regimes: ["TRENDING", "HIGH_VOL_BREAKOUT"], mode: "OFF", weight: 0.35}
   S2: {name: "Asian Range Breakout", family: "CORE", timeframes: ["5m"], regimes: ["TRENDING", "HIGH_VOL_BREAKOUT"], mode: "OFF", weight: 0.25}
   S3: {name: "Bollinger/Sweep Mean Reversion", family: "CORE", timeframes: ["15m"], regimes: ["RANGING"], mode: "OFF", weight: 0.15}

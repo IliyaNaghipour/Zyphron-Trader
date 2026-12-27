@@ -81,6 +81,9 @@ def test_position_endpoints_return_503_when_no_broker_connected(tmp_path: Path) 
     hdr = {"Authorization": f"Bearer {tok}"}
 
     with TestClient(app) as client:
+        # Ensure test is isolated from any real .env broker adapter on server hosts
+        app.state.adapter = None
+        app.state.session_manager = None
         for method, path, body in [
             ("post", "/api/v2/positions/123/close-half", None),
             ("post", "/api/v2/positions/123/move-be", None),

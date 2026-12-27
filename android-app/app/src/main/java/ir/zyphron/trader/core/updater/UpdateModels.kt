@@ -30,5 +30,6 @@ sealed interface UpdateState {
     data class Verifying(val versionName: String) : UpdateState
     data class NeedsInstallPermission(val filePath: String, val versionName: String) : UpdateState
     data class ReadyToInstall(val filePath: String, val versionName: String) : UpdateState
+    data class Installing(val versionName: String, val filePath: String) : UpdateState
     data class Error(val message: String) : UpdateState
 }

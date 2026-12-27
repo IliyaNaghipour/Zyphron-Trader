@@ -372,6 +372,7 @@ fun MainScreen(
             },
             onGrantPermissionAndInstall = { updater.retryPendingInstall() },
             onDismiss = { updater.dismiss() },
+            onOpenLegacyInstaller = { updater.openLegacyInstaller() },
             modifier = Modifier
                 .align(Alignment.BottomCenter)
                 .padding(14.dp),
@@ -385,6 +386,7 @@ private fun UpdateOverlay(
     onDownload: (ir.zyphron.trader.core.updater.LatestApkInfo, String) -> Unit,
     onGrantPermissionAndInstall: () -> Unit,
     onDismiss: () -> Unit,
+    onOpenLegacyInstaller: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
     if (state is UpdateState.Idle || state is UpdateState.Checking) return
@@ -432,9 +434,13 @@ private fun UpdateOverlay(
                     }
 
                     is UpdateState.Downloading -> {
-                        val pct = (state.progress * 100).toInt()
+                        val progressText = if (state.totalBytes > 0) {
+                            "${(state.progress * 100).toInt()}%"
+                        } else {
+                            String.format("%.1f MB", state.bytesRead / (1024.0 * 1024.0))
+                        }
                         Text(
-                            text = "در حال دانلود نسخه v${state.versionName}… ($pct%)",
+                            text = "در حال دانلود نسخه v${state.versionName}… ($progressText)",
                             color = ZyText1,
                             fontSize = 13.sp,
                             fontWeight = FontWeight.SemiBold,
@@ -451,6 +457,29 @@ private fun UpdateOverlay(
                                 color = ZyAccent,
                                 modifier = Modifier.fillMaxWidth(),
                             )
+                        }
+                    }
+
+                    is UpdateState.Installing -> {
+                        Text(
+                            text = "در حال آماده‌سازی نصب نسخه v${state.versionName}…",
+                            color = ZyText1,
+                            fontSize = 13.sp,
+                            fontWeight = FontWeight.SemiBold,
+                        )
+                        Spacer(modifier = Modifier.height(8.dp))
+                        LinearProgressIndicator(color = ZyAccent, modifier = Modifier.fillMaxWidth())
+                        Spacer(modifier = Modifier.height(8.dp))
+                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            OutlinedButton(
+                                onClick = onOpenLegacyInstaller,
+                                modifier = Modifier.weight(1f),
+                            ) {
+                                Text("روش جایگزین نصب", color = ZyAccent)
+                            }
+                            TextButton(onClick = onDismiss) {
+                                Text("بستن", color = ZyText2)
+                            }
                         }
                     }
 

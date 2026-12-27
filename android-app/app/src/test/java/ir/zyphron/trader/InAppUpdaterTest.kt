@@ -49,4 +49,20 @@ class InAppUpdaterTest {
         assertEquals("zyphron-trader-v2.1.0.apk", info.filename)
         assertEquals("abcdef1234567890", info.sha256)
     }
+
+    @Test
+    fun mapsInstallFailureStatusesToPersianMessages() {
+        val conflict = InAppUpdater.mapInstallFailureMessage(
+            android.content.pm.PackageInstaller.STATUS_FAILURE_CONFLICT,
+            null,
+        )
+        val storage = InAppUpdater.mapInstallFailureMessage(
+            android.content.pm.PackageInstaller.STATUS_FAILURE_STORAGE,
+            "No space",
+        )
+        val fallback = InAppUpdater.mapInstallFailureMessage(999, "Unknown error")
+        assertTrue(conflict.contains("تداخل"))
+        assertTrue(storage.contains("فضای") && storage.contains("No space"))
+        assertTrue(fallback.isNotBlank() && fallback.contains("Unknown error"))
+    }
 }

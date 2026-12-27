@@ -121,12 +121,18 @@ class MainActivity : FragmentActivity() {
 
     override fun onResume() {
         super.onResume()
+        updater.onHostResumed()
         dispatchAppState(isActive = true)
     }
 
     override fun onPause() {
         dispatchAppState(isActive = false)
         super.onPause()
+    }
+
+    override fun onDestroy() {
+        updater.release()
+        super.onDestroy()
     }
 
     private fun handleIncomingIntent(intent: Intent?, isColdStart: Boolean) {

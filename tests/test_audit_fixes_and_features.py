@@ -101,8 +101,8 @@ def test_bug01_multiuser_api_isolation_and_ctrader_ledger(tmp_path: Path) -> Non
             },
         )
 
-        # Admin-only endpoints reject non-admin with 403
-        assert client.get("/api/ctrader/auth-url", headers=hdr_user).status_code == 403
+        # Legacy single-admin OAuth endpoint removed (410 Gone); admin-only endpoints reject non-admin with 403
+        assert client.get("/api/ctrader/auth-url", headers=hdr_user).status_code == 410
         assert client.get("/api/v2/readiness", headers=hdr_user).status_code == 403
         assert client.post("/api/v2/proposals/PROP-ADMIN-1/execute", headers=hdr_user).status_code == 403
         assert client.post("/api/v2/proposals/PROP-ADMIN-1/dismiss", headers=hdr_user).status_code == 403
@@ -337,6 +337,7 @@ def test_bug03_usdjpy_crypto_sizing_sl_validation_and_pnl(tmp_path: Path, monkey
 
         app.state.adapter = _StubAdapter()
         app.state.fsm.mark_reconciled()
+        app.state.control_state["shadow"] = False
         app.state.market_data.on_live_spot("BTCUSDT", 94_995.0, 95_005.0, int(datetime.now(timezone.utc).timestamp() * 1000))
         app.state.market_data.on_live_spot("USDJPY", 149.99, 150.01, int(datetime.now(timezone.utc).timestamp() * 1000))
 

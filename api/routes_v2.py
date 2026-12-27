@@ -68,12 +68,36 @@ CRYPTO_WATCHLIST_GROUP: dict[str, Any] = {
 }
 
 _DEFAULT_CATALOG: dict[str, dict[str, Any]] = {
-    "PIP_UNIFIED": {"name": "PIP Core Unified Master Ensemble", "family": "UNIFIED", "mode": "LIVE", "wfe": 0.0, "oos_trades": 0, "mc95_dd_pct": 0.0, "timeframes": ["15m", "1H"], "regimes": ["TRENDING", "RANGING", "HIGH_VOL_BREAKOUT"]},
+    "PIP_UNIFIED": {"name": "PIP Core Unified Master Ensemble", "family": "UNIFIED", "mode": "SHADOW", "wfe": 0.0, "oos_trades": 0, "mc95_dd_pct": 0.0, "timeframes": ["15m"], "regimes": ["TRENDING", "RANGING", "HIGH_VOL_BREAKOUT"]},
     "S1": {"name": "PIP 5.3 SMC OB/123", "family": "CORE", "mode": "OFF", "wfe": 0.0, "oos_trades": 0, "mc95_dd_pct": 0.0},
     "S2": {"name": "Asian Range Breakout", "family": "CORE", "mode": "OFF", "wfe": 0.0, "oos_trades": 0, "mc95_dd_pct": 0.0},
     "S3": {"name": "Bollinger/Sweep Mean Reversion", "family": "CORE", "mode": "OFF", "wfe": 0.0, "oos_trades": 0, "mc95_dd_pct": 0.0},
     "S4": {"name": "Trend Pullback Momentum", "family": "CORE", "mode": "OFF", "wfe": 0.0, "oos_trades": 0, "mc95_dd_pct": 0.0},
 }
+
+
+def _enforce_live_graduation_gate(
+    request: Request,
+    *,
+    effective_env: str,
+    adapter: Any,
+    is_shadow: bool = False,
+) -> None:
+    """Enforce server-side Graduation Gate on ALL LIVE orders (auto, manual, pending, proposal)."""
+    if effective_env != "LIVE" or is_shadow:
+        return
+    from scripts.live_readiness_check import evaluate_readiness
+
+    cfg = request.app.state.settings
+    db = request.app.state.db
+    macro = getattr(request.app.state, "macro_snapshot", None) or {}
+    rep = evaluate_readiness(cfg=cfg, db=db, adapter=adapter, macro_snapshot=macro, env_override="LIVE")
+    if not rep.get("ready_for_micro_live"):
+        failed = ", ".join(rep.get("failed_gate_ids") or [g["id"] for g in rep["gates"] if not g["passed"]])
+        raise HTTPException(
+            status_code=403,
+            detail=f"GRADUATION_GATE_LOCKED: {failed}",
+        )
 
 
 class StrategyModePatch(BaseModel):
@@ -1089,6 +1113,7 @@ def create_v2_router(require_jwt: Callable[..., dict]) -> APIRouter:
         adapter, fsm, _pb, ctrl, sess = _resolve_ctx(request, user)
         effective_env = sess.env if sess is not None else cfg.PIP_ENV
         is_shadow = (effective_env == "SHADOW") or bool(ctrl.get("shadow", False)) or (adapter is None)
+        _enforce_live_graduation_gate(request, effective_env=effective_env, adapter=adapter, is_shadow=is_shadow)
         now_utc = datetime.now(timezone.utc)
         now_sec = int(now_utc.timestamp())
         sym = body.symbol.upper()
@@ -1743,6 +1768,7 @@ def create_v2_router(require_jwt: Callable[..., dict]) -> APIRouter:
         cfg = request.app.state.settings
         db = request.app.state.db
         effective_env = sess.env if sess is not None else cfg.PIP_ENV
+        _enforce_live_graduation_gate(request, effective_env=effective_env, adapter=adapter, is_shadow=False)
         if effective_env == "LIVE":
             closed_cnt = _count_closed_trades(db, uid, sess)
             if closed_cnt < cfg.MICRO_LIVE_TRADES_GATE and body.lots > cfg.MICRO_LIVE_MAX_LOTS:
@@ -2030,6 +2056,7 @@ def create_v2_router(require_jwt: Callable[..., dict]) -> APIRouter:
         lots = float(body.lots) if body is not None else 0.01
         cfg = request.app.state.settings
         effective_env = sess.env if sess is not None else cfg.PIP_ENV
+        _enforce_live_graduation_gate(request, effective_env=effective_env, adapter=adapter, is_shadow=bool((_ctrl or {}).get("shadow", False)))
         if effective_env == "LIVE":
             closed_cnt = _count_closed_trades(db, uid, sess)
             if closed_cnt < cfg.MICRO_LIVE_TRADES_GATE and lots > cfg.MICRO_LIVE_MAX_LOTS:

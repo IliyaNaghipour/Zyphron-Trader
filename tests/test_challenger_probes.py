@@ -151,6 +151,7 @@ def test_probe_differential_fx_crypto_jpy_sizing_and_pnl(tmp_path: Path, monkeyp
 
         app.state.adapter = _StubAdapter()
         app.state.fsm.mark_reconciled()
+        app.state.control_state["shadow"] = False
         now_ms = int(datetime.now(timezone.utc).timestamp() * 1000)
         app.state.market_data.on_live_spot("USDJPY", 151.49, 151.51, now_ms)
         app.state.market_data.on_live_spot("BTCUSDT", 95_995.0, 96_005.0, now_ms)

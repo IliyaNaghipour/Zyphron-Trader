@@ -190,7 +190,6 @@ export function BrokersScreen({
         account_id: acct.ctid_trader_account_id,
         broker_title: acct.broker_title || (acct.is_live ? "cTrader Live" : "cTrader Demo"),
         account_mode: targetMode,
-        env: targetEnv,
         activate: true,
       });
       setAccountOptions(null);

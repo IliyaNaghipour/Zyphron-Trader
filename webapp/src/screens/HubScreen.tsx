@@ -243,8 +243,11 @@ export function HubScreen({
         </div>
         <div className="kpi-card">
           <span className="kpi-label">{t(lang, "hub_broker_conn")}</span>
-          <span className="kpi-value" style={{ fontSize: 14, color: status.broker_connected ? "#34d399" : "#fbbf24" }}>
-            {status.broker_connected ? `● ${t(lang, "live")}` : `○ ${t(lang, "standby")}`} · {wsConnected ? "WS" : "…"}
+          <span className="kpi-value" style={{ fontSize: 13.5, color: status.broker_connected ? "#34d399" : "#fbbf24" }}>
+            {status.broker_connected
+              ? `● ${lang === "fa" ? "متصل" : "Connected"}`
+              : `○ ${t(lang, "standby")}`}{" "}
+            · {String(status.env || "DEMO").toUpperCase()} · {wsConnected ? "WS" : "…"}
           </span>
         </div>
         <div className="kpi-card">

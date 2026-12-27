@@ -197,14 +197,47 @@ def create_brokers_router(require_jwt: Callable[..., dict]) -> APIRouter:
         if not tokens or not tokens.get("access_token"):
             raise HTTPException(status_code=400, detail="OAuth authorization not completed yet")
 
+        target_account_id = body.account_id.strip()
+        creds = conn.get("creds") or {}
+        try:
+            broker_accounts = await fetch_ctrader_accounts(
+                client_id=str(creds.get("client_id") or ""),
+                client_secret=str(creds.get("client_secret") or ""),
+                access_token=str(tokens["access_token"]),
+                env=str(conn["env"]),
+            )
+        except Exception as exc:
+            raise HTTPException(status_code=502, detail=f"Failed to verify cTrader account from broker: {exc}") from exc
+
+        matched = next(
+            (
+                a for a in broker_accounts
+                if str(a.get("ctid_trader_account_id") or "") == target_account_id
+            ),
+            None,
+        )
+        if matched is None:
+            raise HTTPException(
+                status_code=403,
+                detail="Account not found on authorized cTrader token",
+            )
+
+        verified_env: Literal["DEMO", "LIVE"] = "LIVE" if bool(matched.get("is_live")) else "DEMO"
+        if body.env is not None and body.env != verified_env:
+            raise HTTPException(
+                status_code=400,
+                detail=f"ENV_MISMATCH: account is {verified_env}, not {body.env}",
+            )
+
+        broker_title = (body.broker_title or str(matched.get("broker_title") or "")).strip()
         updated = brokers_repo.update_connection(
             db,
             vault,
             conn_id,
             uid,
-            env=body.env,
-            account_id=body.account_id.strip(),
-            broker_title=body.broker_title.strip(),
+            env=verified_env,
+            account_id=target_account_id,
+            broker_title=broker_title,
             account_mode=body.account_mode,
             status="AUTHORIZED",
             last_error=None,

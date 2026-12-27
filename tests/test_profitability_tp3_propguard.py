@@ -183,7 +183,10 @@ def test_single_lot_auto_trade_targets_tp3_on_5m_xauusd(tmp_path: Path, monkeypa
         TELEGRAM_ADMIN_ID="805602761",
         TELEGRAM_BOT_TOKEN="",
         TELEGRAM_WEBHOOK_SECRET="s" * 32,
+        BROKER_MASTER_KEY="test-master-key-32-bytes-minimum!",
+        JWT_SECRET="test-jwt-secret-32-bytes-minimum!",
         AUTO_TRADE_LOT_SIZE=0.01,
+        AUTO_TRADE_TIMEFRAMES=("5m", "15m"),
         CTRADER_ACCOUNT_MODE="HEDGING",
     )
     app = create_app(cfg, csv_path=str(tmp_path / "missing.csv"), enable_live_feed=False)
@@ -241,6 +244,8 @@ def test_single_lot_auto_trade_targets_tp3_on_5m_xauusd(tmp_path: Path, monkeypa
     with TestClient(app) as client:
         app.state.adapter = _MockRpcAd()
         app.state.fsm.mark_reconciled()
+        app.state.control_state["shadow"] = False
+        app.state.control_state["auto_trade"] = True
         app.state.market_data.load_bars_batch("XAUUSD", "5m", bars_5m)
         repo.set_state(app.state.db, "strategy_modes", {"PIP_UNIFIED": "LIVE"})
 

@@ -163,8 +163,9 @@ def test_multiuser_auth_admin_gates_and_ctrader_self_service_flow(tmp_path: Path
         assert r_accs.status_code == 200
         assert r_accs.json()["accounts"][0]["ctid_trader_account_id"] == "778899"
 
-        # 6. Select account & activate (mocking CTraderAdapter.start_async)
-        with patch("brokers.session_manager.CTraderAdapter.start_async", new=AsyncMock(return_value=None)):
+        # 6. Select account & activate (mocking broker account verification & CTraderAdapter.start_async)
+        with patch("api.routes_brokers.fetch_ctrader_accounts", new=AsyncMock(return_value=fake_accounts)), \
+             patch("brokers.session_manager.CTraderAdapter.start_async", new=AsyncMock(return_value=None)):
             r_sel = client.post(
                 f"/api/v2/brokers/ctrader/{conn_id}/select-account",
                 headers=hdr_u2,

@@ -85,9 +85,9 @@ class UserSessionManager:
             return saved
         return {
             "paused": False,
-            "shadow": False,
-            "auto_trade": bool(self.settings.AUTO_TRADE_ENABLED),
-            "scalp_trade": bool(getattr(self.settings, "SCALP_TRADE_ENABLED", True)),
+            "shadow": True,
+            "auto_trade": False,
+            "scalp_trade": False,
             "auto_be": True,
             "trailing_sl": False,
         }

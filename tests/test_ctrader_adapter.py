@@ -310,12 +310,30 @@ def test_chaos_1_and_2_reconcile_and_offline_deal_idempotency(tmp_path: Path) ->
 
 
 def test_chaos_3_oauth_atomic_refresh_and_callback(tmp_path: Path) -> None:
-    """Chaos 3: atomic token rotation + GET /ctrader/callback route."""
+    """Chaos 3: atomic token rotation, legacy callback rejection, and signed multi-user callback."""
     cfg = _make_settings(tmp_path)
     app = create_app(settings=cfg, csv_path="nonexistent.csv")
     with TestClient(app) as client:
-        # Missing code -> 400
+        # Missing code or missing state -> 400 (legacy unauthenticated OAuth removed)
         assert client.get("/ctrader/callback").status_code == 400
+        assert client.get("/ctrader/callback?code=authcode123").status_code == 400
+
+        from api.auth_tma import create_oauth_state_jwt, create_session_jwt
+        from storage import brokers_repo
+
+        brokers_repo.upsert_user(app.state.db, 805602761, role="admin", is_approved=True)
+        conn = brokers_repo.create_connection(
+            app.state.db,
+            app.state.vault,
+            user_id=805602761,
+            broker_type="CTRADER",
+            env="DEMO",
+            label="Chaos3 cTrader",
+            account_mode="HEDGING",
+            market_type="FOREX",
+            creds={"client_id": "cid", "client_secret": "csec"},
+        )
+        state_tok = create_oauth_state_jwt(805602761, conn["id"], app.state.oauth_state_secret)
 
         pair = OAuthTokenPair(
             access_token="new_access_abc",
@@ -324,20 +342,24 @@ def test_chaos_3_oauth_atomic_refresh_and_callback(tmp_path: Path) -> None:
             expires_at_utc=9_999_999_999,
         )
         with patch("api.server.exchange_code_for_tokens", new=AsyncMock(return_value=pair)):
-            r = client.get("/ctrader/callback?code=authcode123")
+            r = client.get(f"/ctrader/callback?code=authcode123&state={state_tok}")
         assert r.status_code == 200
-        assert r.json()["ok"] is True
-        assert app.state.feed_source == "CTRADER"
+        assert "cTrader Authorized" in r.text
 
-        from api.auth_tma import create_session_jwt
-        tok = create_session_jwt(805602761, "sec123", ttl_sec=900)
+        loaded_conn = brokers_repo.load_connection_secrets(app.state.db, app.state.vault, conn["id"], 805602761)
+        assert loaded_conn is not None and loaded_conn["tokens"] is not None
+        assert loaded_conn["tokens"]["access_token"] == "new_access_abc"
+        assert loaded_conn["tokens"]["refresh_token"] == "new_refresh_xyz"
+
+        # Legacy global auth-url endpoint removed (410 Gone)
+        tok = create_session_jwt(805602761, app.state.jwt_secret, ttl_sec=900)
         r_auth = client.get("/api/ctrader/auth-url", headers={"Authorization": f"Bearer {tok}"})
-        assert r_auth.status_code == 200
-        assert r_auth.json()["configured"] is True
-        assert "client_id=cid" in r_auth.json()["authorize_url"]
-        assert r_auth.json()["oauth_days_remaining"] is not None
+        assert r_auth.status_code == 410
 
-        stored = OAuthTokenManager(app.state.db, "DEMO").load()
+        # OAuthTokenManager atomic save/load still works
+        mgr = OAuthTokenManager(app.state.db, "DEMO")
+        mgr.save_atomic("new_access_abc", "new_refresh_xyz", expires_in=2_628_000)
+        stored = mgr.load()
         assert stored is not None
         assert stored["access_token"] == "new_access_abc"
         assert stored["refresh_token"] == "new_refresh_xyz"

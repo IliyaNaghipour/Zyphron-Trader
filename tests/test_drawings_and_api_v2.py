@@ -191,6 +191,7 @@ def test_quick_order_executes_via_adapter_and_respects_fsm_gate(tmp_path: Path, 
 
     with TestClient(app) as client:
         app.state.adapter = _MockAdapter()
+        app.state.control_state["shadow"] = False
         app.state.fsm.halt_trading()
 
         r_503 = client.post(

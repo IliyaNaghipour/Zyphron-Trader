@@ -61,6 +61,8 @@ def test_auto_trade_end_to_end_live_vs_shadow_and_disabled(tmp_path: Path, monke
         TELEGRAM_ADMIN_ID="805602761",
         TELEGRAM_BOT_TOKEN="",
         TELEGRAM_WEBHOOK_SECRET="sec-test-32bytes-minimum-key-123456",
+        BROKER_MASTER_KEY="test-master-key-32-bytes-minimum!",
+        JWT_SECRET="test-jwt-secret-32-bytes-minimum!",
         CTRADER_CLIENT_ID="",
         CTRADER_CLIENT_SECRET="",
     )
@@ -306,6 +308,8 @@ def test_auto_trade_default_on_rpc_and_hedging_group_count(tmp_path: Path, monke
         TELEGRAM_ADMIN_ID="805602761",
         TELEGRAM_BOT_TOKEN="",
         TELEGRAM_WEBHOOK_SECRET="sec-test-32bytes-minimum-key-123456",
+        BROKER_MASTER_KEY="test-master-key-32-bytes-minimum!",
+        JWT_SECRET="test-jwt-secret-32-bytes-minimum!",
         CTRADER_CLIENT_ID="",
         CTRADER_CLIENT_SECRET="",
     )
@@ -376,7 +380,14 @@ def test_auto_trade_default_on_rpc_and_hedging_group_count(tmp_path: Path, monke
     monkeypatch.setattr("core.quant_brain.unified_strategy.UnifiedConfluenceStrategy.evaluate", _fake_evaluate_uni)
 
     with TestClient(app) as client:
-        assert app.state.control_state["auto_trade"] is True
+        # Phase 1 safe defaults: auto_trade OFF & shadow ON until explicitly enabled
+        assert app.state.control_state["auto_trade"] is False
+        assert app.state.control_state["shadow"] is True
+        from storage import repositories as repo
+
+        repo.set_state(app.state.db, "strategy_modes", {"PIP_UNIFIED": "LIVE"})
+        app.state.control_state["shadow"] = False
+        app.state.control_state["auto_trade"] = True
         mock_ad = _MockRpcAdapter()
         app.state.adapter = mock_ad
         app.state.fsm.mark_reconciled()
@@ -489,11 +500,13 @@ def test_usdjpy_macro_bias_inverted_and_execute_empty_body_and_snapshot(tmp_path
         TELEGRAM_ADMIN_ID="805602761",
         TELEGRAM_BOT_TOKEN="",
         TELEGRAM_WEBHOOK_SECRET="sec-test-32bytes-minimum-key-123456",
+        BROKER_MASTER_KEY="test-master-key-32-bytes-minimum!",
+        JWT_SECRET="test-jwt-secret-32-bytes-minimum!",
         CTRADER_CLIENT_ID="",
         CTRADER_CLIENT_SECRET="",
     )
     app = create_app(settings=cfg, csv_path=str(tmp_path / "missing.csv"), enable_live_feed=False)
-    tok = create_session_jwt(805602761, cfg.TELEGRAM_WEBHOOK_SECRET, ttl_sec=60)
+    tok = create_session_jwt(805602761, cfg.JWT_SECRET, ttl_sec=60)
 
     with TestClient(app) as client:
         # 1. Multi-symbol snapshot returns requested symbol bars
@@ -514,6 +527,8 @@ def test_usdjpy_macro_bias_inverted_and_execute_empty_body_and_snapshot(tmp_path
             get_equity=lambda: 1000.0,
         )
         app.state.fsm.mark_reconciled()
+        app.state.control_state["shadow"] = False
+        app.state.control_state["auto_trade"] = True
         quant_repo.insert_trade_proposal(
             app.state.db,
             {
@@ -535,6 +550,16 @@ def test_usdjpy_macro_bias_inverted_and_execute_empty_body_and_snapshot(tmp_path
                 "created_at_utc": int(time.time()),
                 "expires_at_utc": int(time.time()) + 1800,
             },
+        )
+        # Blocked by Graduation Gate until all 8 gates pass
+        r_blk = client.post("/api/v2/proposals/PROP-EMPTY-1/execute", headers={"Authorization": f"Bearer {tok}"})
+        assert r_blk.status_code == 403
+        assert "GRADUATION_GATE_LOCKED" in r_blk.text
+
+        # Once Graduation Gate passes, empty-body execute succeeds with 0.01 lot
+        monkeypatch.setattr(
+            "scripts.live_readiness_check.evaluate_readiness",
+            lambda **_kw: {"ready_for_micro_live": True, "failed_gate_ids": []},
         )
         r = client.post("/api/v2/proposals/PROP-EMPTY-1/execute", headers={"Authorization": f"Bearer {tok}"})
         assert r.status_code == 200

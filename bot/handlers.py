@@ -708,6 +708,13 @@ def build_dispatcher(
         if prop is None or prop["status"] != "PENDING":
             await cb.answer("Proposal not pending or not found.", show_alert=True)
             return
+        expires_at = int(prop.get("expires_at_utc") or 0)
+        if expires_at > 0 and expires_at < int(time.time()):
+            quant_repo.update_proposal_status(db, prop_id, "EXPIRED")
+            await cb.answer("Proposal has expired.", show_alert=True)
+            if cb.message:
+                await cb.message.edit_reply_markup(reply_markup=None)
+            return
         sym = str(prop["symbol"]).upper()
         prop_dir = int(prop["direction"])
         # Hard Anti-Hedge & Pyramiding check on Telegram manual proposal execution
@@ -761,7 +768,29 @@ def build_dispatcher(
         vol_cents = max(min_vol, int(round(0.01 * lot_size / step_vol)) * step_vol)
         gid = f"TG{int(time.time())}"
         tp_target = float(prop.get("tp3_price") or prop.get("tp2_price") or prop["tp1_price"])
-        if hasattr(u_ad, "submit_two_leg_entry"):
+        if hasattr(u_ad, "submit_two_leg_entry_rpc"):
+            rpc_res = await u_ad.submit_two_leg_entry_rpc(
+                gid, str(prop["strategy_id"]), sym, int(prop["direction"]),
+                vol_cents, float(prop["sl_price"]), float(prop["tp1_price"]), tp_target,
+            )
+            if not rpc_res.get("ok"):
+                await cb.answer(
+                    f"Broker rejected [{rpc_res.get('error_code', 'ERR')}]: {rpc_res.get('description', 'Rejected')}",
+                    show_alert=True,
+                )
+                return
+        elif hasattr(u_ad, "submit_market_order_rpc"):
+            cid = make_client_order_id(gid, "S1")
+            rpc_res = await u_ad.submit_market_order_rpc(
+                OrderRequest(cid, gid, str(prop["strategy_id"]), sym, int(prop["direction"]), vol_cents, float(prop["sl_price"]), tp_target, "SINGLE")
+            )
+            if not rpc_res.get("ok"):
+                await cb.answer(
+                    f"Broker rejected [{rpc_res.get('error_code', 'ERR')}]: {rpc_res.get('description', 'Rejected')}",
+                    show_alert=True,
+                )
+                return
+        elif hasattr(u_ad, "submit_two_leg_entry"):
             u_ad.submit_two_leg_entry(
                 gid, str(prop["strategy_id"]), sym, int(prop["direction"]),
                 vol_cents, float(prop["sl_price"]), float(prop["tp1_price"]), tp_target,

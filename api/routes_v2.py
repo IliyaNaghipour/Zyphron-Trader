@@ -17,6 +17,11 @@ from brokers.base import OrderRequest
 from brokers.ctrader_scaling import calc_protocol_volume_cents
 from config.settings import load_strategies_yaml
 from core.execution_fsm import make_client_order_id
+from core.execution_service import (
+    check_proposal_price_drift,
+    resolve_entry_reference_price,
+    resolve_exit_reference_price,
+)
 from core.microstructure import check_rollover_blackout, check_spread_guard
 from core.models import Signal
 from core.portfolio_promoter import WalkForwardReport, evaluate_promotion
@@ -1498,19 +1503,23 @@ def create_v2_router(require_jwt: Callable[..., dict]) -> APIRouter:
         if adapter is not None:
             specs = getattr(adapter, "symbol_specs", {})
             pos = []
+            total_unrealized = 0.0
             for p in adapter.get_open_positions():
                 sym_u = p.symbol.upper()
                 meta = get_symbol_meta(sym_u)
                 spec = specs.get(p.symbol)
                 lot_size = spec.lot_size if spec else meta.lot_size_cents
                 lots = round(p.volume_cents / lot_size, 4) if lot_size else 0.0
-                cur_px = mds.last_price_for(p.symbol)
+                q_p = mds.live_quotes.get(sym_u)
+                bid_q = float(q_p[0]) if (q_p is not None and len(q_p) >= 2) else None
+                ask_q = float(q_p[1]) if (q_p is not None and len(q_p) >= 2) else None
+                cur_px = resolve_exit_reference_price(p.direction, bid_q, ask_q, mds.last_price_for(p.symbol))
                 if cur_px is not None and p.entry_price > 0 and lots > 0:
                     fx_q2a = compute_fx_quote_to_acct(sym_u, float(cur_px), live_quotes=mds.live_quotes)
                     unrealized = round((float(cur_px) - p.entry_price) * p.direction * lots * meta.contract_size * fx_q2a, 2)
+                    total_unrealized += unrealized
                 else:
                     unrealized = None
-                q_p = mds.live_quotes.get(sym_u)
                 spd_p = max(0.0, float(q_p[1]) - float(q_p[0])) if (q_p is not None and len(q_p) >= 2) else 0.0
                 be_buf_p = compute_real_be_buffer(sym_u, live_spread=spd_p, commission_usd_per_lot_rt=7.0)
                 is_rf_p = is_position_risk_free(p.direction, p.entry_price, p.stop_loss, be_buf_p)
@@ -1526,17 +1535,41 @@ def create_v2_router(require_jwt: Callable[..., dict]) -> APIRouter:
                     "unrealized_pnl": unrealized,
                     "stop_loss": p.stop_loss if p.stop_loss and p.stop_loss > 0 else None,
                     "take_profit": p.take_profit if p.take_profit and p.take_profit > 0 else None,
+                    "open_ts_ms": int(getattr(p, "open_ts_ms", 0) or 0),
                     "is_risk_free": is_rf_p,
                     "be_buffer": be_buf_p,
                 })
+            bal_v = (
+                float(adapter.get_balance())
+                if hasattr(adapter, "get_balance")
+                else float(getattr(adapter, "balance", 0.0) or adapter.get_equity() or 0.0)
+            )
+            eq_v = float(adapter.get_equity())
+            if bal_v > 0 and pos:
+                eq_v = round(bal_v + total_unrealized, 2)
+            used_margin: float | None = None
+            free_margin: float | None = None
+            if hasattr(adapter, "get_margin_status"):
+                with contextlib.suppress(Exception):
+                    mst = adapter.get_margin_status()
+                    used_margin = round(float(mst.get("used_margin", 0.0)), 2)
+                    free_margin = round(max(0.0, eq_v - used_margin), 2)
             return {
-                "equity": adapter.get_equity(),
+                "balance": round(bal_v, 2),
+                "equity": round(eq_v, 2),
+                "unrealized_pnl": round(total_unrealized, 2),
+                "used_margin": used_margin,
+                "free_margin": free_margin,
                 "broker_connected": bool(getattr(adapter, "connected", False)),
                 "reconciled": bool(getattr(adapter, "reconciled", False)),
                 "positions": pos,
             }
         return {
+            "balance": None,
             "equity": None,
+            "unrealized_pnl": 0.0,
+            "used_margin": None,
+            "free_margin": None,
             "broker_connected": False,
             "reconciled": False,
             "positions": repo.get_open_positions_db(db) if (user.get("role") == "admin" and sess is None) else [],
@@ -2197,9 +2230,50 @@ def create_v2_router(require_jwt: Callable[..., dict]) -> APIRouter:
         limit: int = Query(default=25, ge=1, le=100),
     ) -> dict[str, Any]:
         if user.get("role") != "admin":
-            return {"proposals": []}
+            return {"proposals": [], "server_ts_utc": int(time.time())}
         db = request.app.state.db
-        return {"proposals": quant_repo.list_trade_proposals(db, status=status or None, limit=limit)}
+        mds = request.app.state.market_data
+        now_sec = int(time.time())
+
+        # Auto-expire overdue PENDING proposals so UI & stats stay honest
+        raw_all = quant_repo.list_trade_proposals(db, status="PENDING", limit=200)
+        for p_chk in raw_all:
+            exp_t = int(p_chk.get("expires_at_utc") or 0)
+            if exp_t > 0 and exp_t < now_sec:
+                quant_repo.update_proposal_status(db, str(p_chk["proposal_id"]), "EXPIRED")
+
+        items = quant_repo.list_trade_proposals(db, status=status or None, limit=limit)
+        enriched: list[dict[str, Any]] = []
+        for it in items:
+            sym_p = str(it.get("symbol") or "XAUUSD").upper()
+            dir_p = int(it.get("direction") or 1)
+            created_t = int(it.get("created_at_utc") or now_sec)
+            exp_t = int(it.get("expires_at_utc") or 0)
+            q_p = mds.live_quotes.get(sym_p)
+            bid_q = float(q_p[0]) if (q_p is not None and len(q_p) >= 2) else None
+            ask_q = float(q_p[1]) if (q_p is not None and len(q_p) >= 2) else None
+            live_px = resolve_entry_reference_price(dir_p, bid_q, ask_q, mds.last_price_for(sym_p))
+            entry_p = float(it.get("entry_price") or 0.0)
+            drift_pct = (
+                round(((float(live_px) - entry_p) / entry_p) * 100.0, 3)
+                if (live_px is not None and entry_p > 0)
+                else None
+            )
+            sl_p = float(it.get("sl_price") or 0.0)
+            drift_ok, drift_r, drift_reason = check_proposal_price_drift(
+                dir_p, entry_p, float(live_px or 0.0), sl_p, max_drift_r=0.45
+            )
+            enriched.append({
+                **it,
+                "age_sec": max(0, now_sec - created_t),
+                "remaining_sec": max(0, exp_t - now_sec) if exp_t > 0 else 0,
+                "live_price": round(float(live_px), get_symbol_meta(sym_p).digits) if live_px is not None else None,
+                "price_drift_pct": drift_pct,
+                "price_drift_r": drift_r,
+                "price_drift_ok": drift_ok,
+                "price_drift_reason": drift_reason,
+            })
+        return {"proposals": enriched, "server_ts_utc": now_sec}
 
     @router.post("/proposals/{proposal_id}/execute")
     async def execute_proposal(
@@ -2252,8 +2326,21 @@ def create_v2_router(require_jwt: Callable[..., dict]) -> APIRouter:
             raise HTTPException(status_code=503, detail="Broker adapter not connected")
         if fsm is not None and not fsm.trading_enabled:
             raise HTTPException(status_code=503, detail="Trading disabled until Startup Reconciliation completes")
-        # Hard Anti-Hedge & Pyramiding check on proposal execution
+
+        mds = request.app.state.market_data
         prop_dir = int(prop["direction"])
+        q_pr = mds.live_quotes.get(sym)
+        bid_pr = float(q_pr[0]) if (q_pr is not None and len(q_pr) >= 2) else None
+        ask_pr = float(q_pr[1]) if (q_pr is not None and len(q_pr) >= 2) else None
+        live_entry_pr = resolve_entry_reference_price(prop_dir, bid_pr, ask_pr, mds.last_price_for(sym))
+        if live_entry_pr is not None and live_entry_pr > 0:
+            drift_ok, _drift_r, drift_reason = check_proposal_price_drift(
+                prop_dir, float(prop["entry_price"]), float(live_entry_pr), float(prop["sl_price"]), max_drift_r=0.6
+            )
+            if not drift_ok:
+                raise HTTPException(status_code=409, detail=drift_reason)
+
+        # Hard Anti-Hedge & Pyramiding check on proposal execution
         open_exp_pr: list[OpenExposure] = []
         pend_exp_pr: list[OpenExposure] = []
         for op in adapter.get_open_positions():
@@ -2308,12 +2395,56 @@ def create_v2_router(require_jwt: Callable[..., dict]) -> APIRouter:
 
         group_id = f"PR{int(now_utc.timestamp())}"
         tp_target = float(prop.get("tp3_price") or prop.get("tp2_price") or prop["tp1_price"])
-        if hasattr(adapter, "submit_two_leg_entry"):
+        cids: list[str] = []
+        acct_mode = sess.account_mode if sess is not None else cfg.CTRADER_ACCOUNT_MODE
+        is_ctrader_hedging = (
+            (sess is None and getattr(adapter, "account_mode", acct_mode) == "HEDGING")
+            or (sess is not None and sess.broker_type == "CTRADER" and sess.account_mode == "HEDGING")
+        )
+        if is_ctrader_hedging and hasattr(adapter, "submit_two_leg_entry_rpc"):
+            rpc_res = await adapter.submit_two_leg_entry_rpc(
+                group_id,
+                str(prop["strategy_id"]),
+                sym,
+                prop_dir,
+                vol_cents,
+                float(prop["sl_price"]),
+                float(prop["tp1_price"]),
+                tp_target,
+            )
+            if not rpc_res.get("ok"):
+                raise HTTPException(
+                    status_code=400,
+                    detail=f"Broker rejected proposal [{rpc_res.get('error_code', 'ERR')}]: {rpc_res.get('description', 'Rejected')}",
+                )
+            cids = list(rpc_res.get("client_order_ids") or [])
+        elif hasattr(adapter, "submit_market_order_rpc"):
+            cid = make_client_order_id(group_id, "S1")
+            rpc_res = await adapter.submit_market_order_rpc(
+                OrderRequest(
+                    cid,
+                    group_id,
+                    str(prop["strategy_id"]),
+                    sym,
+                    prop_dir,
+                    vol_cents,
+                    float(prop["sl_price"]),
+                    tp_target,
+                    "SINGLE",
+                )
+            )
+            if not rpc_res.get("ok"):
+                raise HTTPException(
+                    status_code=400,
+                    detail=f"Broker rejected proposal [{rpc_res.get('error_code', 'ERR')}]: {rpc_res.get('description', 'Rejected')}",
+                )
+            cids = [cid]
+        elif hasattr(adapter, "submit_two_leg_entry"):
             cids = adapter.submit_two_leg_entry(
                 group_id,
                 str(prop["strategy_id"]),
                 sym,
-                int(prop["direction"]),
+                prop_dir,
                 vol_cents,
                 float(prop["sl_price"]),
                 float(prop["tp1_price"]),
@@ -2327,7 +2458,7 @@ def create_v2_router(require_jwt: Callable[..., dict]) -> APIRouter:
                     group_id,
                     str(prop["strategy_id"]),
                     sym,
-                    int(prop["direction"]),
+                    prop_dir,
                     vol_cents,
                     float(prop["sl_price"]),
                     tp_target,
@@ -2338,7 +2469,19 @@ def create_v2_router(require_jwt: Callable[..., dict]) -> APIRouter:
 
         quant_repo.update_proposal_status(db, proposal_id, "EXECUTED")
         await hub.broadcast({"type": "proposal_updated", "payload": {"proposal_id": proposal_id, "status": "EXECUTED"}})
-        return {"ok": True, "status": "EXECUTED", "lots": lots, "volume_cents": vol_cents, "client_order_ids": cids}
+        await _broadcast_user_positions(request, uid, adapter, user.get("role") == "admin")
+        build_pos = getattr(request.app.state, "build_positions_payload", None)
+        pos_payload = build_pos(adapter) if callable(build_pos) else {"positions": [], "equity": adapter.get_equity()}
+        return {
+            "ok": True,
+            "status": "EXECUTED",
+            "lots": lots,
+            "volume_cents": vol_cents,
+            "client_order_ids": cids,
+            "positions": pos_payload.get("positions", []),
+            "equity": pos_payload.get("equity"),
+            "balance": pos_payload.get("balance"),
+        }
 
     @router.post("/proposals/{proposal_id}/dismiss")
     async def dismiss_proposal(request: Request, proposal_id: str, user: Annotated[dict, Depends(require_jwt)]) -> dict[str, Any]:

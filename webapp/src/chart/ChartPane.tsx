@@ -143,6 +143,9 @@ export function ChartPane({
   const lastLiveBarRef = useRef<OhlcBar | null>(null);
   const lastHudUpdateRef = useRef<number>(0);
   const lastHaAnchorsRef = useRef<{ time: number; prevHaOpen: number; prevHaClose: number } | null>(null);
+  const isVisibleRef = useRef<boolean>(isVisible);
+  isVisibleRef.current = isVisible;
+  const wasVisibleRef = useRef<boolean>(isVisible);
   const didInitialFitRef = useRef<boolean>(false);
   const prevLenRef = useRef<number>(0);
   const prevFirstTimeRef = useRef<number>(0);
@@ -156,6 +159,7 @@ export function ChartPane({
   const [heatmapHelpOpen, setHeatmapHelpOpen] = useState(false);
   const [chartError, setChartError] = useState<string | null>(null);
   const [, setChartMountTick] = useState(0);
+  const [visibilityBump, setVisibilityBump] = useState(0);
 
   useEffect(() => {
     const el = containerRef.current;
@@ -394,13 +398,23 @@ export function ChartPane({
       const lastInBars = bars[bars.length - 1];
       let effectiveLast = lastInBars;
       if (sameSeries && prevLive && prevLive.time >= lastInBars.time) {
-        effectiveLast = prevLive;
-        if (prevLive.time > lastInBars.time) {
+        if (prevLive.time === lastInBars.time) {
+          effectiveLast = {
+            time: lastInBars.time,
+            open: lastInBars.open,
+            high: Math.max(lastInBars.high, prevLive.high),
+            low: Math.min(lastInBars.low, prevLive.low),
+            close: prevLive.close,
+          };
+        } else {
+          effectiveLast = prevLive;
+        }
+        if (isVisibleRef.current && (prevLive.time > lastInBars.time || effectiveLast.close !== lastInBars.close || effectiveLast.high !== lastInBars.high || effectiveLast.low !== lastInBars.low)) {
           try {
             if (chartType === "line" || chartType === "area" || chartType === "baseline") {
-              series.update({ time: prevLive.time as Time, value: prevLive.close });
+              series.update({ time: effectiveLast.time as Time, value: effectiveLast.close });
             } else if (chartType !== "heikin_ashi") {
-              series.update({ ...prevLive, time: prevLive.time as Time });
+              series.update({ ...effectiveLast, time: effectiveLast.time as Time });
             }
           } catch {
             // ignore
@@ -455,16 +469,42 @@ export function ChartPane({
   }, [zones, markers, showSmc, showSess, structure]);
 
   useEffect(() => {
-    if (!isVisible) return;
-    const raf = requestAnimationFrame(() => {
-      const chart = chartRef.current;
-      const el = containerRef.current;
-      if (chart && el && el.clientWidth > 0 && el.clientHeight > 0) {
-        chart.resize(el.clientWidth, el.clientHeight);
-      }
+    if (!isVisible) {
+      wasVisibleRef.current = false;
+      return;
+    }
+    const justBecameVisible = !wasVisibleRef.current;
+    wasVisibleRef.current = true;
+    let raf2 = 0;
+    const raf1 = requestAnimationFrame(() => {
+      raf2 = requestAnimationFrame(() => {
+        const chart = chartRef.current;
+        const series = seriesRef.current;
+        const el = containerRef.current;
+        if (chart && el && el.clientWidth > 0 && el.clientHeight > 0) {
+          chart.resize(el.clientWidth, el.clientHeight);
+        }
+        if (justBecameVisible && series && lastLiveBarRef.current) {
+          const next = lastLiveBarRef.current;
+          setLiveHudBar(next);
+          try {
+            if (chartType === "line" || chartType === "area" || chartType === "baseline") {
+              series.update({ time: next.time as Time, value: next.close });
+            } else if (chartType !== "heikin_ashi") {
+              series.update({ time: next.time as Time, open: next.open, high: next.high, low: next.low, close: next.close });
+            }
+          } catch {
+            // ignore out-of-order bar after visibility resume
+          }
+        }
+        setVisibilityBump((n) => n + 1);
+      });
     });
-    return () => cancelAnimationFrame(raf);
-  }, [isVisible]);
+    return () => {
+      cancelAnimationFrame(raf1);
+      if (raf2) cancelAnimationFrame(raf2);
+    };
+  }, [isVisible, chartType]);
 
   // PDH / PDL Reference Lines on Chart (Pending Orders rendered by PositionOverlay)
   useEffect(() => {
@@ -547,6 +587,7 @@ export function ChartPane({
     const next = mergeLiveBarUpdate(prev, liveBar.bar, Boolean(liveBar.closed));
     if (!next) return;
     lastLiveBarRef.current = next;
+    if (!isVisibleRef.current) return;
     const nowMs = Date.now();
     if (nowMs - lastHudUpdateRef.current >= 250) {
       lastHudUpdateRef.current = nowMs;
@@ -592,6 +633,7 @@ export function ChartPane({
     const next = applyLiveTickToBar(prev, px, tSec, timeframe);
     if (!next) return;
     lastLiveBarRef.current = next;
+    if (!isVisibleRef.current) return;
     const nowMs = Date.now();
     if (nowMs - lastHudUpdateRef.current >= 250) {
       lastHudUpdateRef.current = nowMs;
@@ -950,6 +992,8 @@ export function ChartPane({
         pendingOrders={pendingOrders}
         liveTick={liveTick}
         barsLen={bars.length}
+        isVisible={isVisible}
+        visibilityTick={visibilityBump}
         onAmendPositionSltp={onAmendPositionSltp}
         onClosePosition={onClosePosition}
         onCancelPendingOrder={onCancelPendingOrder}

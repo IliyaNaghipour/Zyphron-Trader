@@ -46,6 +46,7 @@ class BrokerPosition:
     entry_price: float
     stop_loss: float
     take_profit: Optional[float]
+    open_ts_ms: int = 0
 
 
 class BrokerAdapter(ABC):
@@ -80,6 +81,9 @@ class BrokerAdapter(ABC):
     @abstractmethod
     def get_equity(self) -> float:
         ...
+
+    def get_balance(self) -> float:
+        return float(getattr(self, "balance", 0.0) or self.get_equity())
 
     @abstractmethod
     def get_open_positions(self) -> list[BrokerPosition]:

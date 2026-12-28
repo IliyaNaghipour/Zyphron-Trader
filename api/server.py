@@ -49,6 +49,7 @@ from brokers.session_manager import UserSessionManager
 from config.settings import Settings
 from core.drawing_alert_engine import DrawingAlertEngine, DrawingAlertSpec
 from core.execution_fsm import ExecutionFSM, make_client_order_id
+from core.execution_service import resolve_exit_reference_price
 from core.house_money import HouseMoneyManager
 from core.indicators import tv_atr
 from core.microstructure import check_opening_range_blackout, check_spread_guard, check_weekend_guard
@@ -381,18 +382,24 @@ def create_app(
             if cur_adapter is not None:
                 specs = getattr(cur_adapter, "symbol_specs", {})
                 pos = []
+                total_unrealized = 0.0
                 for p in cur_adapter.get_open_positions():
                     sym_u = p.symbol.upper()
                     meta = get_symbol_meta(sym_u)
                     spec = specs.get(p.symbol)
                     lot_size = getattr(spec, "lot_size", meta.lot_size_cents) if spec else meta.lot_size_cents
                     lots = round(p.volume_cents / lot_size, 4) if lot_size else 0.0
-                    cur_px = mds.last_price_for(p.symbol)
+                    q_live = mds.live_quotes.get(sym_u)
+                    bid_q = float(q_live[0]) if (q_live is not None and len(q_live) >= 2) else None
+                    ask_q = float(q_live[1]) if (q_live is not None and len(q_live) >= 2) else None
+                    cur_px = resolve_exit_reference_price(p.direction, bid_q, ask_q, mds.last_price_for(p.symbol))
                     unrealized = (
                         calc_unrealized_pnl(p.symbol, p.entry_price, float(cur_px), p.direction, lots, live_quotes=mds.live_quotes)
                         if cur_px is not None
                         else None
                     )
+                    if unrealized is not None:
+                        total_unrealized += unrealized
                     pos.append({
                         "broker_position_id": p.broker_position_id,
                         "client_order_id": p.client_order_id,
@@ -405,17 +412,41 @@ def create_app(
                         "unrealized_pnl": unrealized,
                         "stop_loss": p.stop_loss if p.stop_loss and p.stop_loss > 0 else None,
                         "take_profit": p.take_profit if p.take_profit and p.take_profit > 0 else None,
+                        "open_ts_ms": int(getattr(p, "open_ts_ms", 0) or 0),
                     })
                 pend = cur_adapter.get_pending_orders() if hasattr(cur_adapter, "get_pending_orders") else []
+                bal_v = (
+                    float(cur_adapter.get_balance())
+                    if hasattr(cur_adapter, "get_balance")
+                    else float(getattr(cur_adapter, "balance", 0.0) or cur_adapter.get_equity() or 0.0)
+                )
+                eq_v = float(cur_adapter.get_equity())
+                if bal_v > 0 and pos:
+                    eq_v = round(bal_v + total_unrealized, 2)
+                used_margin: float | None = None
+                free_margin: float | None = None
+                if hasattr(cur_adapter, "get_margin_status"):
+                    with contextlib.suppress(Exception):
+                        mst = cur_adapter.get_margin_status()
+                        used_margin = round(float(mst.get("used_margin", 0.0)), 2)
+                        free_margin = round(max(0.0, eq_v - used_margin), 2)
                 return {
-                    "equity": cur_adapter.get_equity(),
+                    "balance": round(bal_v, 2),
+                    "equity": round(eq_v, 2),
+                    "unrealized_pnl": round(total_unrealized, 2),
+                    "used_margin": used_margin,
+                    "free_margin": free_margin,
                     "broker_connected": bool(getattr(cur_adapter, "connected", False)),
                     "reconciled": bool(getattr(cur_adapter, "reconciled", False)),
                     "positions": pos,
                     "pending_orders": pend,
                 }
             return {
+                "balance": None,
                 "equity": None,
+                "unrealized_pnl": 0.0,
+                "used_margin": None,
+                "free_margin": None,
                 "broker_connected": False,
                 "reconciled": False,
                 "positions": repo.get_open_positions_db(app.state.db),
@@ -432,6 +463,10 @@ def create_app(
                 reconciled=payload["reconciled"],
                 pending_orders=payload["pending_orders"],
                 user_id=admin_id if admin_id > 0 else None,
+                balance=payload.get("balance"),
+                unrealized_pnl=payload.get("unrealized_pnl"),
+                free_margin=payload.get("free_margin"),
+                used_margin=payload.get("used_margin"),
             )
 
         async def _broadcast_positions_for_user(uid: int, cur_adapter: Any) -> None:
@@ -443,6 +478,10 @@ def create_app(
                 reconciled=payload["reconciled"],
                 pending_orders=payload["pending_orders"],
                 user_id=uid,
+                balance=payload.get("balance"),
+                unrealized_pnl=payload.get("unrealized_pnl"),
+                free_margin=payload.get("free_margin"),
+                used_margin=payload.get("used_margin"),
             )
 
         app.state.build_positions_payload = _build_positions_payload
@@ -1244,11 +1283,14 @@ def create_app(
                     side_lbl = "BUY" if ev.direction == 1 else "SELL"
                     skip_line = f"\n⚠️ Auto-Trade Skipped: {skip_reason}" if (skip_reason and skip_reason != "AUTO_TRADE_OFF") else ""
                     tp_disp = ev.tp3_price if (ev.tp3_price and ev.tp3_price > 0) else ev.tp2_price
+                    created_hm = datetime.fromtimestamp(int(rec["created_at_utc"]), tz=timezone.utc).strftime("%H:%M UTC")
+                    expires_hm = datetime.fromtimestamp(int(rec["expires_at_utc"]), tz=timezone.utc).strftime("%H:%M UTC")
                     caption = (
                         f"📊 {sym_u} {tf} Proposal (PIP_UNIFIED)\n"
                         f"{side_lbl} @ {ev.entry_price}\n"
                         f"SL: {ev.sl_price} | TP1: {ev.tp1_price} | TP2: {ev.tp2_price} | TP3: {tp_disp}\n"
                         f"R:R 1:{ev.rr_ratio:.2f} | Confluence: {ev.confluence_score:.0f}%\n"
+                        f"🕒 Created: {created_hm} | Expires: {expires_hm}\n"
                         + "\n".join(f"• {r}" for r in ev.reasons[:4])
                         + skip_line
                     )
@@ -1720,6 +1762,7 @@ def create_app(
                 on_spot=_on_spot,
                 on_bar_closed=_on_bar_closed,
                 on_bar_live=_on_bar_live,
+                on_positions_changed=lambda: _spawn_bg(_broadcast_positions()),
             )
             try:
                 live_bars = await bn_adapter.fetch_recent_15m_bars(limit=500)
@@ -2340,6 +2383,11 @@ p{{color:#8a94a6;font-size:13px;line-height:1.5;margin:0 0 18px}}
             if isinstance(u_adapter, CTraderAdapter)
             else (OAuthTokenManager(app.state.db, cfg.PIP_ENV).days_remaining() if user.get("role") == "admin" else None)
         )
+        acct_payload = (
+            app.state.build_positions_payload(u_adapter)
+            if callable(getattr(app.state, "build_positions_payload", None))
+            else None
+        )
         return {
             "env": u_sess.env if u_sess is not None else cfg.PIP_ENV,
             "mode": cfg.STRATEGY_MODE,
@@ -2352,7 +2400,11 @@ p{{color:#8a94a6;font-size:13px;line-height:1.5;margin:0 0 18px}}
             "reconciled": bool(getattr(u_adapter, "reconciled", False)) if u_adapter is not None else False,
             "trading_enabled": bool(u_fsm.trading_enabled) if u_fsm is not None else False,
             "open_positions_count": len(u_adapter.get_open_positions()) if u_adapter is not None else 0,
-            "equity": u_adapter.get_equity() if u_adapter is not None else 0.0,
+            "balance": acct_payload.get("balance") if (acct_payload and acct_payload.get("balance") is not None) else (u_adapter.get_balance() if (u_adapter is not None and hasattr(u_adapter, "get_balance")) else 0.0),
+            "equity": acct_payload.get("equity") if (acct_payload and acct_payload.get("equity") is not None) else (u_adapter.get_equity() if u_adapter is not None else 0.0),
+            "unrealized_pnl": acct_payload.get("unrealized_pnl", 0.0) if acct_payload else 0.0,
+            "free_margin": acct_payload.get("free_margin") if acct_payload else None,
+            "used_margin": acct_payload.get("used_margin") if acct_payload else None,
             "oauth_days_remaining": oauth_days,
             "user_id": int(user["user_id"]),
             "role": str(user.get("role", "user")),

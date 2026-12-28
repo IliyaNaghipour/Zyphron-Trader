@@ -22,6 +22,7 @@ export function WatchlistScreen({
   onNotify?: (msg: string) => void;
 }) {
   const [query, setQuery] = useState("");
+  const [activeCat, setActiveCat] = useState<string>("ALL");
   const [collapsed, setCollapsed] = useState<Record<string, boolean>>({});
   const [pickerOpen, setPickerOpen] = useState(false);
   const [symQuery, setSymQuery] = useState("");
@@ -107,7 +108,29 @@ export function WatchlistScreen({
         onChange={(e) => setQuery(e.target.value)}
       />
 
-      {groups.map((grp) => {
+      <div className="filter-chip-row">
+        <button
+          type="button"
+          className={`filter-chip ${activeCat === "ALL" ? "active" : ""}`}
+          onClick={() => setActiveCat("ALL")}
+        >
+          {lang === "fa" ? "همه" : "All"}
+        </button>
+        {groups.map((grp) => (
+          <button
+            key={grp.name}
+            type="button"
+            className={`filter-chip ${activeCat === grp.name ? "active" : ""}`}
+            onClick={() => setActiveCat(grp.name)}
+          >
+            {tCategory(lang, grp.name)} ({grp.items.length})
+          </button>
+        ))}
+      </div>
+
+      {groups
+        .filter((grp) => activeCat === "ALL" || grp.name === activeCat)
+        .map((grp) => {
         const items = Array.isArray(grp?.items) ? grp.items : [];
         const filtered = items.filter((it) => !q || String(it.symbol ?? "").includes(q) || String(it.description ?? "").toUpperCase().includes(q));
         if (filtered.length === 0) return null;

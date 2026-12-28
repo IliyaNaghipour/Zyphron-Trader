@@ -40,15 +40,18 @@ class BinancePaperAdapter(BrokerAdapter):
         on_spot: Optional[Callable[[str, float, float, int], Any]] = None,
         on_bar_closed: Optional[Callable[[str, Bar], Any]] = None,
         on_bar_live: Optional[Callable[[str, Bar], Any]] = None,
+        on_positions_changed: Optional[Callable[[], Any]] = None,
     ) -> None:
         self.settings = settings
         self.db = db
         self.fsm = fsm
         self.notifier = notifier
+        self.balance = float(initial_equity)
         self.equity = float(initial_equity)
         self.on_spot = on_spot
         self.on_bar_closed = on_bar_closed
         self.on_bar_live = on_bar_live
+        self.on_positions_changed = on_positions_changed
 
         self.connected: bool = False
         self.reconciled: bool = False
@@ -204,6 +207,7 @@ class BinancePaperAdapter(BrokerAdapter):
             entry_price=fill_price,
             stop_loss=req.stop_loss,
             take_profit=req.take_profit,
+            open_ts_ms=int(time.time() * 1000),
         )
         self._positions[pid] = pos
         self._deal_seq += 1
@@ -229,6 +233,9 @@ class BinancePaperAdapter(BrokerAdapter):
                 "is_orphan": 0,
             },
         )
+        if self.on_positions_changed is not None:
+            with contextlib.suppress(Exception):
+                self.on_positions_changed()
 
     def cancel_order(self, client_order_id: str) -> None:
         _ = client_order_id
@@ -244,7 +251,8 @@ class BinancePaperAdapter(BrokerAdapter):
         if exit_px <= 0:
             exit_px = pos.entry_price
         pnl = (exit_px - pos.entry_price) * pos.direction * (close_vol / 100.0)
-        self.equity += pnl
+        self.balance += pnl
+        self.equity = self.balance
         self._deal_seq += 1
         repo.insert_execution(
             self.db,
@@ -273,6 +281,9 @@ class BinancePaperAdapter(BrokerAdapter):
             self._positions.pop(broker_position_id, None)
         else:
             pos.volume_cents = rem
+        if self.on_positions_changed is not None:
+            with contextlib.suppress(Exception):
+                self.on_positions_changed()
 
     def amend_sl_tp(self, broker_position_id: int, sl: Optional[float], tp: Optional[float]) -> None:
         pos = self._positions.get(broker_position_id)
@@ -282,6 +293,9 @@ class BinancePaperAdapter(BrokerAdapter):
             pos.stop_loss = sl
         if tp is not None:
             pos.take_profit = tp
+        if self.on_positions_changed is not None:
+            with contextlib.suppress(Exception):
+                self.on_positions_changed()
 
     def flatten_all(self) -> int:
         self.fsm.halt_trading()
@@ -293,8 +307,16 @@ class BinancePaperAdapter(BrokerAdapter):
     def reconcile(self) -> list[BrokerPosition]:
         return list(self._positions.values())
 
+    def get_balance(self) -> float:
+        return round(self.balance, 2)
+
     def get_equity(self) -> float:
-        return round(self.equity, 2)
+        unrealized = 0.0
+        for pos in self._positions.values():
+            cur_px = self.last_bid if pos.direction == 1 else self.last_ask
+            if cur_px > 0 and pos.entry_price > 0:
+                unrealized += (cur_px - pos.entry_price) * pos.direction * (pos.volume_cents / 100.0)
+        return round(self.balance + unrealized, 2)
 
     def get_open_positions(self) -> list[BrokerPosition]:
         return list(self._positions.values())

@@ -21,6 +21,8 @@ interface PositionOverlayProps {
   pendingOrders?: Record<string, unknown>[];
   liveTick?: { symbol: string; bid: number; ask: number; tsMs: number } | null;
   barsLen?: number;
+  isVisible?: boolean;
+  visibilityTick?: number;
   onAmendPositionSltp?: (posId: number, opts: PositionSltpAmend) => void;
   onClosePosition?: (posId: number) => void;
   onCancelPendingOrder?: (orderId: number) => void;
@@ -46,6 +48,8 @@ export function PositionOverlay({
   pendingOrders = [],
   liveTick,
   barsLen = 0,
+  isVisible = true,
+  visibilityTick = 0,
   onAmendPositionSltp,
   onClosePosition,
   onCancelPendingOrder,
@@ -93,8 +97,10 @@ export function PositionOverlay({
   }, [chart, containerEl]);
 
   useEffect(() => {
-    setLayoutTick((n) => n + 1);
-  }, [openPositions.length, pendingOrders.length, barsLen]);
+    if (!isVisible) return;
+    const raf = requestAnimationFrame(() => setLayoutTick((n) => n + 1));
+    return () => cancelAnimationFrame(raf);
+  }, [openPositions.length, pendingOrders.length, barsLen, isVisible, visibilityTick]);
 
   const matchedPositions = openPositions.filter(
     (p) => String(p.symbol ?? "").toUpperCase() === symU,

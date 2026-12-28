@@ -230,7 +230,11 @@ def test_hedging_vs_netting_and_slippage_amend(tmp_path: Path) -> None:
             ),
         )
         await adapter._handle_execution_event(ev)
+        await asyncio.sleep(0)
         assert any(type(m).__name__ == "ProtoOAAmendPositionSLTPReq" for m in sent)
+        for task in list(asyncio.all_tasks()):
+            if task is not asyncio.current_task():
+                task.cancel()
 
         # Netting mode: 1 leg + close_position 50%
         cfg_h.CTRADER_ACCOUNT_MODE = "NETTING"

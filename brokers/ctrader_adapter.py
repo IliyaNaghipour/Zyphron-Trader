@@ -23,8 +23,14 @@ from brokers.ctrader_scaling import (
 from brokers.twisted_runtime import SharedTwistedRuntime
 from config.settings import Settings
 from core.execution_fsm import ExecutionFSM, make_client_order_id
+from core.execution_service import (
+    resolve_entry_reference_price,
+    resolve_exit_reference_price,
+    validate_and_normalize_sltp,
+)
 from core.indicators import Resampler
 from core.models import Bar
+from core.risk_calculator import compute_fx_quote_to_acct, get_symbol_meta
 from storage import brokers_repo, repositories as repo
 from storage.crypto_vault import SecretVault
 from storage.db import Database
@@ -256,6 +262,7 @@ class CTraderAdapter(BrokerAdapter):
         self._handshake_task: Optional[asyncio.Task[None]] = None
         self._hb_task: Optional[asyncio.Task[None]] = None
         self._oauth_task: Optional[asyncio.Task[None]] = None
+        self._reconcile_task: Optional[asyncio.Task[None]] = None
         self._stopped: bool = False
         self._req_seq: int = 0
         self._pending_rpc: dict[str, asyncio.Future[Any]] = {}
@@ -287,6 +294,8 @@ class CTraderAdapter(BrokerAdapter):
             self._hb_task = asyncio.create_task(self._heartbeat_loop())
         if self._oauth_task is None or self._oauth_task.done():
             self._oauth_task = asyncio.create_task(self._oauth_refresh_loop())
+        if self._reconcile_task is None or self._reconcile_task.done():
+            self._reconcile_task = asyncio.create_task(self._reconcile_watchdog_loop())
 
     async def stop_async(self) -> None:
         self._stopped = True
@@ -300,7 +309,7 @@ class CTraderAdapter(BrokerAdapter):
         self._order_waiters.clear()
         self._pending_orders.clear()
         self._planned_prices.clear()
-        for task in (self._handshake_task, self._hb_task, self._oauth_task, self._rx_task):
+        for task in (self._handshake_task, self._hb_task, self._oauth_task, self._reconcile_task, self._rx_task):
             if task is not None and not task.done():
                 task.cancel()
                 with contextlib.suppress(asyncio.CancelledError):
@@ -518,6 +527,123 @@ class CTraderAdapter(BrokerAdapter):
                 bal = scale_money(int(getattr(trader, "balance", 0)), self.money_digits)
                 self.balance = bal
                 self.equity = bal
+                if self.on_positions_changed is not None:
+                    with contextlib.suppress(Exception):
+                        self.on_positions_changed()
+
+    async def _reconcile_watchdog_loop(self) -> None:
+        """Lightweight 30s broker reconciliation watchdog when open positions or pending orders exist."""
+        while not self._stopped:
+            await asyncio.sleep(30.0)
+            if not (self.connected and self.reconciled):
+                continue
+            if not self._open_positions and not self._pending_broker_orders:
+                continue
+            try:
+                prev_pos = {
+                    pid: (p.volume_cents, p.entry_price, p.stop_loss, p.take_profit)
+                    for pid, p in self._open_positions.items()
+                }
+                prev_bal = self.balance
+                _, _, _, _, _, oa_pb2 = _import_ctrader()
+                account_id = self._account_id()
+                rec_req = oa_pb2.ProtoOAReconcileReq()
+                rec_req.ctidTraderAccountId = account_id
+                rec_res = await self._rpc(rec_req, timeout=10.0)
+
+                new_pos: dict[int, BrokerPosition] = {}
+                new_pend: dict[int, dict[str, Any]] = {}
+                for ord_obj in getattr(rec_res, "order", []):
+                    oid = int(getattr(ord_obj, "orderId", 0))
+                    if oid <= 0:
+                        continue
+                    td = ord_obj.tradeData
+                    sid = int(td.symbolId)
+                    sym_name = self.symbol_id_to_name.get(sid, f"SYM_{sid}")
+                    new_pend[oid] = {
+                        "order_id": oid,
+                        "symbol": sym_name,
+                        "direction": 1 if int(td.tradeSide) == TRADE_SIDE_BUY else -1,
+                        "order_type": "LIMIT" if int(getattr(ord_obj, "orderType", 2)) == ORDER_TYPE_LIMIT else "STOP",
+                        "volume_cents": int(td.volume),
+                        "target_price": float(getattr(ord_obj, "limitPrice", 0.0) or getattr(ord_obj, "stopPrice", 0.0)),
+                        "stop_loss": float(getattr(ord_obj, "stopLoss", 0.0)) or None,
+                        "take_profit": float(getattr(ord_obj, "takeProfit", 0.0)) or None,
+                        "client_order_id": str(getattr(ord_obj, "clientOrderId", "") or ""),
+                    }
+                for pos in getattr(rec_res, "position", []):
+                    pid = int(pos.positionId)
+                    td = pos.tradeData
+                    sid = int(td.symbolId)
+                    sym_name = self.symbol_id_to_name.get(sid, f"SYM_{sid}")
+                    side = 1 if int(td.tradeSide) == TRADE_SIDE_BUY else -1
+                    new_pos[pid] = BrokerPosition(
+                        broker_position_id=pid,
+                        client_order_id=str(getattr(td, "label", "") or f"pos-{pid}"),
+                        symbol=sym_name,
+                        direction=side,
+                        volume_cents=int(td.volume),
+                        entry_price=float(getattr(pos, "price", 0.0)),
+                        stop_loss=float(getattr(pos, "stopLoss", 0.0)),
+                        take_profit=float(getattr(pos, "takeProfit", 0.0)) or None,
+                        open_ts_ms=int(getattr(td, "openTimestamp", 0) or 0),
+                    )
+                prev_pend_ids = set(self._pending_broker_orders.keys())
+                self._open_positions = new_pos
+                self._pending_broker_orders = new_pend
+
+                trader_req = oa_pb2.ProtoOATraderReq()
+                trader_req.ctidTraderAccountId = account_id
+                trader_res = await self._rpc(trader_req, timeout=10.0)
+                trader = getattr(trader_res, "trader", None)
+                if trader is not None:
+                    self.money_digits = int(getattr(trader, "moneyDigits", self.money_digits) or self.money_digits)
+                    self.balance = scale_money(int(getattr(trader, "balance", 0)), self.money_digits)
+                    self.equity = self.balance
+
+                cur_pos = {
+                    pid: (p.volume_cents, p.entry_price, p.stop_loss, p.take_profit)
+                    for pid, p in self._open_positions.items()
+                }
+                if cur_pos != prev_pos or set(new_pend.keys()) != prev_pend_ids or abs(self.balance - prev_bal) > 1e-6:
+                    if self.on_positions_changed is not None:
+                        with contextlib.suppress(Exception):
+                            self.on_positions_changed()
+            except asyncio.CancelledError:
+                raise
+            except Exception as exc:
+                logger.debug("Reconcile watchdog tick skipped: %s", exc)
+
+    async def _verify_and_align_sltp(
+        self,
+        broker_position_id: int,
+        desired_sl: Optional[float],
+        desired_tp: Optional[float],
+    ) -> None:
+        """Verify SL/TP landed on broker after fill; retry once if rejected or missing."""
+        for attempt in range(2):
+            try:
+                res = await self.amend_sl_tp_rpc(
+                    broker_position_id,
+                    desired_sl if (desired_sl is not None and desired_sl > 0) else None,
+                    desired_tp if (desired_tp is not None and desired_tp > 0) else None,
+                )
+                if res.get("ok"):
+                    return
+                logger.warning(
+                    "Post-fill SL/TP align attempt %d failed for pos #%s: %s %s",
+                    attempt + 1, broker_position_id, res.get("error_code"), res.get("description"),
+                )
+            except Exception as exc:
+                logger.warning("Post-fill SL/TP align attempt %d exception for pos #%s: %s", attempt + 1, broker_position_id, exc)
+            if attempt == 0:
+                await asyncio.sleep(0.8)
+        if self.on_order_error is not None:
+            with contextlib.suppress(Exception):
+                self.on_order_error("SLTP_ALIGN_FAILED", f"Could not align SL/TP on position #{broker_position_id}")
+        if self.notifier is not None:
+            with contextlib.suppress(Exception):
+                await self.notifier.notify_health(f"⚠️ Failed to verify/align SL/TP on position #{broker_position_id}. Check broker immediately.")
 
     async def _heartbeat_loop(self) -> None:
         while not self._stopped:
@@ -978,6 +1104,7 @@ class CTraderAdapter(BrokerAdapter):
                 entry_price=float(getattr(pos, "price", 0.0)),
                 stop_loss=float(getattr(pos, "stopLoss", 0.0)),
                 take_profit=float(getattr(pos, "takeProfit", 0.0)) or None,
+                open_ts_ms=int(getattr(td, "openTimestamp", 0) or 0),
             )
             self._open_positions[pid] = bp
 
@@ -1149,6 +1276,13 @@ class CTraderAdapter(BrokerAdapter):
                     await self.notifier.notify_health(f"⚠️ cTrader Order Rejected [{err_code or exec_type}] ({cid})")
 
         if deal is not None and int(getattr(deal, "dealId", 0)) > 0:
+            close_det_bal = getattr(deal, "closePositionDetail", None)
+            if close_det_bal is not None:
+                raw_bal = int(getattr(close_det_bal, "balance", 0) or 0)
+                if raw_bal > 0:
+                    md_deal = int(getattr(deal, "moneyDigits", self.money_digits) or self.money_digits)
+                    self.balance = scale_money(raw_bal, md_deal)
+                    self.equity = self.balance
             await self._record_deal(deal, client_order_id=cid, position_group_id=group_id)
 
         pid_val = 0
@@ -1162,15 +1296,18 @@ class CTraderAdapter(BrokerAdapter):
             if pos_status == 2 or vol <= 0:
                 self._open_positions.pop(pid, None)
             else:
+                prev_pos = self._open_positions.get(pid)
+                open_ts = int(getattr(td, "openTimestamp", 0) or 0) or (prev_pos.open_ts_ms if prev_pos else int(time.time() * 1000))
                 self._open_positions[pid] = BrokerPosition(
                     broker_position_id=pid,
-                    client_order_id=cid or f"pos-{pid}",
+                    client_order_id=cid or (prev_pos.client_order_id if prev_pos else f"pos-{pid}"),
                     symbol=sym_name,
                     direction=1 if int(td.tradeSide) == TRADE_SIDE_BUY else -1,
                     volume_cents=vol,
                     entry_price=float(getattr(pos, "price", 0.0)),
                     stop_loss=float(getattr(pos, "stopLoss", 0.0)),
                     take_profit=float(getattr(pos, "takeProfit", 0.0)) or None,
+                    open_ts_ms=open_ts,
                 )
 
         # Keep pending Limit/Stop orders in sync
@@ -1195,7 +1332,7 @@ class CTraderAdapter(BrokerAdapter):
                 elif exec_type in (EXECUTION_TYPE_ORDER_FILLED, 5, 6, 7):
                     self._pending_broker_orders.pop(oid, None)
 
-        # Record slippage & post-fill slippage alignment (> 2 * tick_size -> AmendPositionSLTPReq)
+        # Record slippage & post-fill SL/TP integrity verification (missing SL/TP or > 2*tick slippage)
         if exec_type == EXECUTION_TYPE_ORDER_FILLED and pending is not None and pos is not None:
             spec = self.symbol_specs.get(pending.symbol)
             tick = spec.tick_size if spec else 0.01
@@ -1204,8 +1341,17 @@ class CTraderAdapter(BrokerAdapter):
             planned = self._planned_prices.pop(cid, self._last_prices.get(pending.symbol, fill_price))
             if fill_price > 0 and planned > 0:
                 self.last_slippage_by_cid[cid] = round(abs(fill_price - planned), digits)
-            if abs(fill_price - planned) > 2.0 * tick:
-                self.amend_sl_tp(int(pos.positionId), pending.stop_loss, pending.take_profit)
+            broker_sl = float(getattr(pos, "stopLoss", 0.0) or 0.0)
+            broker_tp = float(getattr(pos, "takeProfit", 0.0) or 0.0)
+            missing_sl = bool(pending.stop_loss and pending.stop_loss > 0 and broker_sl <= 0)
+            missing_tp = bool(pending.take_profit and pending.take_profit > 0 and broker_tp <= 0)
+            if missing_sl or missing_tp or (fill_price > 0 and planned > 0 and abs(fill_price - planned) > 2.0 * tick):
+                if self._loop is not None and not self._loop.is_closed():
+                    asyncio.create_task(
+                        self._verify_and_align_sltp(int(pos.positionId), pending.stop_loss, pending.take_profit)
+                    )
+                else:
+                    self.amend_sl_tp(int(pos.positionId), pending.stop_loss, pending.take_profit)
 
         if cid and cid in self._order_waiters and (exec_type in (EXECUTION_TYPE_ORDER_FILLED, 7, 8) or err_code):
             waiter = self._order_waiters.pop(cid)
@@ -1252,10 +1398,24 @@ class CTraderAdapter(BrokerAdapter):
             raise ValueError(f"clientOrderId exceeds 50 chars: {req.client_order_id}")
         spec = self.symbol_specs.get(req.symbol)
         sid = spec.symbol_id if spec else 1
+        digits = spec.digits if spec else 2
+        min_sl_dist = (spec.sl_distance * spec.tick_size) if (spec and spec.sl_distance > 0) else 0.0
 
-        adj_sl = self._enforce_min_sl_distance(req.symbol, current_price, req.stop_loss, req.direction)
-        sl_dist = abs(current_price - adj_sl)
-        tp_dist = abs(req.take_profit - current_price) if req.take_profit is not None else None
+        ok_sltp, err_sltp, norm_sl, norm_tp = validate_and_normalize_sltp(
+            req.direction,
+            current_price,
+            req.stop_loss if (req.stop_loss and req.stop_loss > 0) else None,
+            req.take_profit if (req.take_profit and req.take_profit > 0) else None,
+            min_sl_dist=min_sl_dist,
+            digits=digits,
+        )
+        if not ok_sltp and err_sltp in ("BUY_SL_MUST_BE_BELOW_ENTRY", "SELL_SL_MUST_BE_ABOVE_ENTRY", "BUY_TP_MUST_BE_ABOVE_ENTRY", "SELL_TP_MUST_BE_BELOW_ENTRY"):
+            raise ValueError(f"Invalid SL/TP side for {req.symbol}: {err_sltp} (ref={current_price}, sl={req.stop_loss}, tp={req.take_profit})")
+
+        eff_sl = norm_sl if norm_sl is not None else self._enforce_min_sl_distance(req.symbol, current_price, req.stop_loss, req.direction)
+        eff_tp = norm_tp if norm_tp is not None else req.take_profit
+        sl_dist = abs(current_price - eff_sl)
+        tp_dist = abs(eff_tp - current_price) if eff_tp is not None else None
         rel_sl, rel_tp = calc_relative_sl_tp(sl_dist, tp_dist)
 
         msg = oa_pb2.ProtoOANewOrderReq()
@@ -1493,7 +1653,14 @@ class CTraderAdapter(BrokerAdapter):
         """Submit MARKET order over _rpc and await broker confirmation or exact rejection."""
         if not self.fsm.trading_enabled:
             raise RuntimeError("Trading gate locked until Startup Reconciliation completes")
-        ref_price = self._last_prices.get(req.symbol, req.stop_loss)
+        ref_price = resolve_entry_reference_price(
+            req.direction,
+            self._last_bids.get(req.symbol),
+            self._last_asks.get(req.symbol),
+            self._last_prices.get(req.symbol),
+        )
+        if ref_price is None or ref_price <= 0:
+            ref_price = req.stop_loss
         self._planned_prices[req.client_order_id] = ref_price
         proto = self.build_market_order_proto(req, current_price=ref_price)
         self._pending_orders[req.client_order_id] = req
@@ -1548,11 +1715,42 @@ class CTraderAdapter(BrokerAdapter):
     ) -> dict[str, Any]:
         _, _, _, _, _, oa_pb2 = _import_ctrader()
         pos = self._open_positions.get(broker_position_id)
-        adj_sl = None if clear_sl else sl
-        if not clear_sl and sl is not None and pos is not None:
-            cur_ref = self._last_prices.get(pos.symbol, pos.entry_price)
-            adj_sl = self._enforce_min_sl_distance(pos.symbol, cur_ref, float(sl), pos.direction)
-        adj_tp = None if clear_tp else tp
+        # Preserve untouched SL/TP so ProtoOAAmendPositionSLTPReq never wipes the other protection level
+        if clear_sl:
+            adj_sl = None
+        elif sl is not None and float(sl) > 0:
+            adj_sl = float(sl)
+        elif pos is not None and pos.stop_loss and pos.stop_loss > 0:
+            adj_sl = float(pos.stop_loss)
+        else:
+            adj_sl = None
+
+        if clear_tp:
+            adj_tp = None
+        elif tp is not None and float(tp) > 0:
+            adj_tp = float(tp)
+        elif pos is not None and pos.take_profit and pos.take_profit > 0:
+            adj_tp = float(pos.take_profit)
+        else:
+            adj_tp = None
+
+        if adj_sl is not None and pos is not None:
+            cur_ref = resolve_exit_reference_price(
+                pos.direction,
+                self._last_bids.get(pos.symbol),
+                self._last_asks.get(pos.symbol),
+                self._last_prices.get(pos.symbol, pos.entry_price),
+            ) or pos.entry_price
+            spec_p = self.symbol_specs.get(pos.symbol.upper())
+            dig_p = spec_p.digits if spec_p else 2
+            if sl is not None and float(sl) > 0:
+                adj_sl = round(self._enforce_min_sl_distance(pos.symbol, cur_ref, adj_sl, pos.direction), dig_p)
+            else:
+                adj_sl = round(adj_sl, dig_p)
+        if adj_tp is not None and pos is not None:
+            spec_p = self.symbol_specs.get(pos.symbol.upper())
+            dig_p = spec_p.digits if spec_p else 2
+            adj_tp = round(adj_tp, dig_p)
 
         req = oa_pb2.ProtoOAAmendPositionSLTPReq()
         req.ctidTraderAccountId = self._account_id()
@@ -1574,8 +1772,8 @@ class CTraderAdapter(BrokerAdapter):
             if et in (7, 8) or ec:
                 return {"ok": False, "error_code": ec or f"EXEC_TYPE_{et}", "description": ec or f"Amend rejected ({et})"}
         if pos is not None:
-            pos.stop_loss = 0.0 if clear_sl else (float(adj_sl) if adj_sl is not None else pos.stop_loss)
-            pos.take_profit = None if clear_tp else (float(adj_tp) if adj_tp is not None else pos.take_profit)
+            pos.stop_loss = 0.0 if clear_sl else (float(adj_sl) if adj_sl is not None else 0.0)
+            pos.take_profit = None if clear_tp else (float(adj_tp) if adj_tp is not None else None)
             if self.on_positions_changed is not None:
                 with contextlib.suppress(Exception):
                     self.on_positions_changed()
@@ -1607,7 +1805,14 @@ class CTraderAdapter(BrokerAdapter):
     def submit_order(self, req: OrderRequest) -> None:
         if not self.fsm.trading_enabled:
             raise RuntimeError("Trading gate locked until Startup Reconciliation completes")
-        ref_price = self._last_prices.get(req.symbol, req.stop_loss)
+        ref_price = resolve_entry_reference_price(
+            req.direction,
+            self._last_bids.get(req.symbol),
+            self._last_asks.get(req.symbol),
+            self._last_prices.get(req.symbol),
+        )
+        if ref_price is None or ref_price <= 0:
+            ref_price = req.stop_loss
         self._planned_prices[req.client_order_id] = ref_price
         proto = self.build_market_order_proto(req, current_price=ref_price)
         self._pending_orders[req.client_order_id] = req
@@ -1638,13 +1843,35 @@ class CTraderAdapter(BrokerAdapter):
         clear_sl: bool = False,
         clear_tp: bool = False,
     ) -> None:
+        """Fire-and-forget SL/TP amend. Preserves untouched leg and NEVER mutates local state before broker ACK."""
         _, _, _, _, _, oa_pb2 = _import_ctrader()
         pos = self._open_positions.get(broker_position_id)
-        adj_sl = None if clear_sl else sl
-        if not clear_sl and sl is not None and pos is not None:
-            cur_ref = self._last_prices.get(pos.symbol, pos.entry_price)
-            adj_sl = self._enforce_min_sl_distance(pos.symbol, cur_ref, float(sl), pos.direction)
-        adj_tp = None if clear_tp else tp
+        if clear_sl:
+            adj_sl = None
+        elif sl is not None and float(sl) > 0:
+            adj_sl = float(sl)
+        elif pos is not None and pos.stop_loss and pos.stop_loss > 0:
+            adj_sl = float(pos.stop_loss)
+        else:
+            adj_sl = None
+
+        if clear_tp:
+            adj_tp = None
+        elif tp is not None and float(tp) > 0:
+            adj_tp = float(tp)
+        elif pos is not None and pos.take_profit and pos.take_profit > 0:
+            adj_tp = float(pos.take_profit)
+        else:
+            adj_tp = None
+
+        if adj_sl is not None and pos is not None and sl is not None and float(sl) > 0:
+            cur_ref = resolve_exit_reference_price(
+                pos.direction,
+                self._last_bids.get(pos.symbol),
+                self._last_asks.get(pos.symbol),
+                self._last_prices.get(pos.symbol, pos.entry_price),
+            ) or pos.entry_price
+            adj_sl = self._enforce_min_sl_distance(pos.symbol, cur_ref, adj_sl, pos.direction)
 
         req = oa_pb2.ProtoOAAmendPositionSLTPReq()
         req.ctidTraderAccountId = self._account_id()
@@ -1655,13 +1882,6 @@ class CTraderAdapter(BrokerAdapter):
             req.takeProfit = float(adj_tp)
         if self._reactor is not None and self._client is not None:
             self._reactor.callFromThread(self._dispatch_client_send, req, None, True)
-
-        if pos is not None:
-            pos.stop_loss = 0.0 if clear_sl else (float(adj_sl) if adj_sl is not None else pos.stop_loss)
-            pos.take_profit = None if clear_tp else (float(adj_tp) if adj_tp is not None else pos.take_profit)
-            if self.on_positions_changed is not None:
-                with contextlib.suppress(Exception):
-                    self.on_positions_changed()
 
     def flatten_all(self) -> int:
         """Close all tracked open broker positions immediately (Kill Switch)."""
@@ -1674,27 +1894,31 @@ class CTraderAdapter(BrokerAdapter):
     def reconcile(self) -> list[BrokerPosition]:
         return list(self._open_positions.values())
 
+    def get_balance(self) -> float:
+        base = self.balance if self.balance > 0 else self.equity
+        return round(float(base), 2)
+
     def get_equity(self) -> float:
         base = self.balance if self.balance > 0 else self.equity
         if not self._open_positions or base <= 0:
             return round(base, 2)
         unrealized = 0.0
         for pos in self._open_positions.values():
-            cur_px = self._last_prices.get(pos.symbol)
+            cur_px = resolve_exit_reference_price(
+                pos.direction,
+                self._last_bids.get(pos.symbol),
+                self._last_asks.get(pos.symbol),
+                self._last_prices.get(pos.symbol),
+            )
             if not cur_px or pos.entry_price <= 0 or pos.volume_cents <= 0:
                 continue
-            spec = self.symbol_specs.get(pos.symbol)
-            lot_size = spec.lot_size if spec else 10_000
-            lots = pos.volume_cents / lot_size if lot_size else 0.0
             sym_u = pos.symbol.upper()
-            if sym_u.startswith("XAU"):
-                unrealized += (cur_px - pos.entry_price) * pos.direction * lots * 100.0
-            elif sym_u.startswith("XAG"):
-                unrealized += (cur_px - pos.entry_price) * pos.direction * lots * 5000.0
-            elif sym_u.endswith("JPY"):
-                unrealized += ((cur_px - pos.entry_price) * pos.direction * lots * 100_000.0) / cur_px
-            else:
-                unrealized += (cur_px - pos.entry_price) * pos.direction * lots * 100_000.0
+            meta = get_symbol_meta(sym_u)
+            spec = self.symbol_specs.get(pos.symbol)
+            lot_size = spec.lot_size if spec else meta.lot_size_cents
+            lots = pos.volume_cents / lot_size if lot_size else 0.0
+            fx = compute_fx_quote_to_acct(sym_u, float(cur_px))
+            unrealized += (float(cur_px) - pos.entry_price) * pos.direction * lots * meta.contract_size * fx
         return round(base + unrealized, 2)
 
     def get_open_positions(self) -> list[BrokerPosition]:

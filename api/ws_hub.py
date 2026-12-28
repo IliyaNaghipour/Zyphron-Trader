@@ -89,16 +89,29 @@ class WebSocketHub:
         reconciled: bool,
         pending_orders: list[dict[str, Any]] | None = None,
         user_id: int | None = None,
+        balance: float | None = None,
+        unrealized_pnl: float | None = None,
+        free_margin: float | None = None,
+        used_margin: float | None = None,
     ) -> None:
+        payload_inner: dict[str, Any] = {
+            "positions": positions,
+            "equity": equity,
+            "broker_connected": broker_connected,
+            "reconciled": reconciled,
+            "pending_orders": pending_orders or [],
+        }
+        if balance is not None:
+            payload_inner["balance"] = balance
+        if unrealized_pnl is not None:
+            payload_inner["unrealized_pnl"] = unrealized_pnl
+        if free_margin is not None:
+            payload_inner["free_margin"] = free_margin
+        if used_margin is not None:
+            payload_inner["used_margin"] = used_margin
         payload = {
             "type": "positions_update",
-            "payload": {
-                "positions": positions,
-                "equity": equity,
-                "broker_connected": broker_connected,
-                "reconciled": reconciled,
-                "pending_orders": pending_orders or [],
-            },
+            "payload": payload_inner,
         }
         if user_id is not None:
             await self.broadcast_to_user(user_id, payload)

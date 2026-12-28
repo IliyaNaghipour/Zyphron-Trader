@@ -9,11 +9,15 @@ import android.content.IntentFilter
 import android.content.pm.PackageInstaller
 import android.net.Uri
 import android.os.Build
+import android.os.Handler
+import android.os.Looper
 import android.os.SystemClock
 import android.provider.Settings
 import androidx.core.content.ContextCompat
 import androidx.core.content.FileProvider
 import ir.zyphron.trader.BuildConfig
+import ir.zyphron.trader.service.LiveAlertService
+import java.util.UUID
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -59,6 +63,8 @@ class InAppUpdater(
         "${context.packageName}.ACTION_APK_INSTALL_RESULT"
     }
 
+    private val mainHandler = Handler(Looper.getMainLooper())
+
     @Volatile
     private var receiverRegistered = false
 
@@ -68,9 +74,31 @@ class InAppUpdater(
     @Volatile
     private var pendingVersionName: String? = null
 
+    @Volatile
+    private var installNonce: String = ""
+
+    @Volatile
+    private var installStartedAtMs: Long = 0L
+
+    @Volatile
+    private var receivedInstallCallback: Boolean = false
+
+    @Volatile
+    private var watchdogRunnable: Runnable? = null
+
+    private fun cancelWatchdog() {
+        watchdogRunnable?.let { mainHandler.removeCallbacks(it) }
+        watchdogRunnable = null
+    }
+
     private val installReceiver = object : BroadcastReceiver() {
         override fun onReceive(ctx: Context?, intent: Intent?) {
             if (intent?.action != actionInstallResult) return
+            val nonce = intent.getStringExtra(EXTRA_INSTALL_NONCE).orEmpty()
+            if (installNonce.isNotEmpty() && nonce != installNonce) return
+            receivedInstallCallback = true
+            cancelWatchdog()
+
             val status = intent.getIntExtra(PackageInstaller.EXTRA_STATUS, PackageInstaller.STATUS_FAILURE)
             val message = intent.getStringExtra(PackageInstaller.EXTRA_STATUS_MESSAGE)
             val apkFile = pendingApkFile
@@ -130,7 +158,7 @@ class InAppUpdater(
                     context,
                     installReceiver,
                     IntentFilter(actionInstallResult),
-                    ContextCompat.RECEIVER_NOT_EXPORTED,
+                    ContextCompat.RECEIVER_EXPORTED,
                 )
                 receiverRegistered = true
             }
@@ -138,6 +166,7 @@ class InAppUpdater(
     }
 
     fun release() {
+        cancelWatchdog()
         synchronized(this) {
             if (receiverRegistered) {
                 runCatching { context.unregisterReceiver(installReceiver) }
@@ -281,6 +310,17 @@ class InAppUpdater(
                     Thread({ installApk(file, st.versionName) }, "zyphron-apk-install").start()
                 }
             }
+        } else if (st is UpdateState.Installing) {
+            val elapsed = SystemClock.elapsedRealtime() - installStartedAtMs
+            if (elapsed > 2_000L) {
+                cancelWatchdog()
+                val file = File(st.filePath)
+                if (file.exists()) {
+                    _state.value = UpdateState.ReadyToInstall(file.absolutePath, st.versionName)
+                } else {
+                    _state.value = UpdateState.Idle
+                }
+            }
         }
     }
 
@@ -345,14 +385,30 @@ class InAppUpdater(
     private fun installApk(apkFile: File, versionName: String) {
         _state.value = UpdateState.Installing(versionName, apkFile.absolutePath)
         ensureReceiverRegistered()
+        cancelWatchdog()
+        receivedInstallCallback = false
+        installStartedAtMs = SystemClock.elapsedRealtime()
+        val nonce = UUID.randomUUID().toString()
+        installNonce = nonce
+
+        // Stop foreground alert service so Android does not stall freezing our process during self-update
+        runCatching { LiveAlertService.stop(context) }
+
         var session: PackageInstaller.Session? = null
         try {
             val installer = context.packageManager.packageInstaller
+            // Abandon any stale/stuck sessions owned by this app before creating a fresh session
+            runCatching {
+                installer.mySessions.forEach { old ->
+                    runCatching { installer.abandonSession(old.sessionId) }
+                }
+            }
+
             val params = PackageInstaller.SessionParams(PackageInstaller.SessionParams.MODE_FULL_INSTALL).apply {
                 setAppPackageName(context.packageName)
                 setSize(apkFile.length())
                 if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
-                    setRequireUserAction(PackageInstaller.SessionParams.USER_ACTION_NOT_REQUIRED)
+                    setRequireUserAction(PackageInstaller.SessionParams.USER_ACTION_REQUIRED)
                 }
             }
             val sessionId = installer.createSession(params)
@@ -360,7 +416,7 @@ class InAppUpdater(
 
             FileInputStream(apkFile).use { input ->
                 session.openWrite("zyphron-update.apk", 0, apkFile.length()).use { out ->
-                    val buf = ByteArray(64 * 1024)
+                    val buf = ByteArray(128 * 1024)
                     while (true) {
                         val n = input.read(buf)
                         if (n <= 0) break
@@ -370,17 +426,32 @@ class InAppUpdater(
                 }
             }
 
-            val resultIntent = Intent(actionInstallResult).setPackage(context.packageName)
+            val resultIntent = Intent(actionInstallResult)
+                .setPackage(context.packageName)
+                .putExtra(EXTRA_INSTALL_NONCE, nonce)
             val piFlags = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
                 PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_MUTABLE
             } else {
                 PendingIntent.FLAG_UPDATE_CURRENT
             }
             val statusReceiver = PendingIntent.getBroadcast(context, sessionId, resultIntent, piFlags)
+
+            // 3.5s watchdog: if system installer broadcast stalls on OEM ROMs, immediately fall back to ACTION_VIEW
+            val wd = Runnable {
+                if (!receivedInstallCallback && _state.value is UpdateState.Installing) {
+                    launchLegacyInstaller(apkFile)
+                }
+            }
+            watchdogRunnable = wd
+            mainHandler.postDelayed(wd, 3_500L)
+
             session.commit(statusReceiver.intentSender)
         } catch (_: Exception) {
+            cancelWatchdog()
             runCatching { session?.abandon() }
             launchLegacyInstaller(apkFile)
+        } finally {
+            runCatching { session?.close() }
         }
     }
 
@@ -405,6 +476,8 @@ class InAppUpdater(
     }
 
     companion object {
+        private const val EXTRA_INSTALL_NONCE = "zyphron_install_nonce"
+
         fun isUpdateAvailable(currentVersionCode: Int, remoteVersionCode: Int): Boolean {
             return remoteVersionCode > currentVersionCode
         }

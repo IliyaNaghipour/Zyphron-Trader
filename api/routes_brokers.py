@@ -67,10 +67,16 @@ def create_brokers_router(require_jwt: Callable[..., dict]) -> APIRouter:
                 c["live_connected"] = bool(getattr(sess.adapter, "connected", False))
                 c["live_reconciled"] = bool(getattr(sess.adapter, "reconciled", False))
                 c["live_equity"] = float(sess.adapter.get_equity()) if sess.adapter else None
+                c["live_balance"] = (
+                    float(sess.adapter.get_balance())
+                    if (sess.adapter and hasattr(sess.adapter, "get_balance"))
+                    else (float(getattr(sess.adapter, "balance", 0.0) or sess.adapter.get_equity()) if sess.adapter else None)
+                )
             else:
                 c["live_connected"] = False
                 c["live_reconciled"] = False
                 c["live_equity"] = None
+                c["live_balance"] = None
 
         return {
             "connections": conns,

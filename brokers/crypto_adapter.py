@@ -265,6 +265,7 @@ class CryptoExchangeAdapter(BrokerAdapter):
                         entry_price=float(p.get("entryPrice", 0.0) or 0.0),
                         stop_loss=0.0,
                         take_profit=None,
+                        open_ts_ms=int(p.get("updateTime", 0) or 0),
                     )
             qs_o = self._binance_signed_params({})
             r_ord = await client.get(f"/fapi/v1/openOrders?{qs_o}", headers={"X-MBX-APIKEY": self.api_key})
@@ -308,6 +309,7 @@ class CryptoExchangeAdapter(BrokerAdapter):
                             entry_price=float(p.get("avgPrice", 0.0) or 0.0),
                             stop_loss=sl_v,
                             take_profit=tp_v if tp_v > 0 else None,
+                            open_ts_ms=int(p.get("createdTime", 0) or p.get("updatedTime", 0) or 0),
                         )
             q_ord = f"category={category}&openOnly=0"
             r_ord = await client.get(f"/v5/order/realtime?{q_ord}", headers=self._bybit_headers(q_ord))
@@ -685,8 +687,62 @@ class CryptoExchangeAdapter(BrokerAdapter):
         pos = self._open_positions.get(broker_position_id)
         if pos is None:
             return {"ok": False, "error_code": "NOT_FOUND", "description": "Position not found"}
+        if self.exchange == "BINANCE" and self.market_type == "FUTURES":
+            client = self._get_http()
+            close_side = "SELL" if pos.direction == 1 else "BUY"
+            existing_stop_types = {"STOP_MARKET", "TAKE_PROFIT_MARKET"}
+            want_sl = clear_sl or (sl is not None and float(sl) > 0)
+            want_tp = clear_tp or (tp is not None and float(tp) > 0)
+            target_cancel_types: set[str] = set()
+            if want_sl:
+                target_cancel_types.add("STOP_MARKET")
+            if want_tp:
+                target_cancel_types.add("TAKE_PROFIT_MARKET")
+            for po in list(self._pending_orders):
+                po_type = str(po.get("order_type", "")).upper()
+                if str(po.get("symbol", "")).upper() == pos.symbol.upper() and po_type in existing_stop_types and po_type in target_cancel_types:
+                    oid = int(po.get("order_id", 0) or 0)
+                    if oid > 0:
+                        with contextlib.suppress(Exception):
+                            qs_del = self._binance_signed_params({"symbol": pos.symbol, "orderId": oid})
+                            await client.delete(f"/fapi/v1/order?{qs_del}", headers={"X-MBX-APIKEY": self.api_key})
+            warnings: list[str] = []
+            if not clear_sl and sl is not None and float(sl) > 0:
+                sl_params = {
+                    "symbol": pos.symbol,
+                    "side": close_side,
+                    "type": "STOP_MARKET",
+                    "stopPrice": self._fmt_price(pos.symbol, float(sl)),
+                    "closePosition": "true",
+                    "newClientOrderId": f"AM-{broker_position_id}-{int(time.time())}-SL"[:36],
+                }
+                qs_sl = self._binance_signed_params(sl_params)
+                r_sl = await client.post(f"/fapi/v1/order?{qs_sl}", headers={"X-MBX-APIKEY": self.api_key})
+                d_sl, e_sl = self._parse_json_safe(r_sl)
+                if e_sl is not None or r_sl.status_code >= 400 or (isinstance(d_sl, dict) and d_sl.get("code", 0) < 0):
+                    msg = e_sl or (d_sl.get("msg", f"HTTP {r_sl.status_code}") if isinstance(d_sl, dict) else f"HTTP {r_sl.status_code}")
+                    warnings.append(f"SL failed: {msg}")
+            if not clear_tp and tp is not None and float(tp) > 0:
+                tp_params = {
+                    "symbol": pos.symbol,
+                    "side": close_side,
+                    "type": "TAKE_PROFIT_MARKET",
+                    "stopPrice": self._fmt_price(pos.symbol, float(tp)),
+                    "closePosition": "true",
+                    "newClientOrderId": f"AM-{broker_position_id}-{int(time.time())}-TP"[:36],
+                }
+                qs_tp = self._binance_signed_params(tp_params)
+                r_tp = await client.post(f"/fapi/v1/order?{qs_tp}", headers={"X-MBX-APIKEY": self.api_key})
+                d_tp, e_tp = self._parse_json_safe(r_tp)
+                if e_tp is not None or r_tp.status_code >= 400 or (isinstance(d_tp, dict) and d_tp.get("code", 0) < 0):
+                    msg = e_tp or (d_tp.get("msg", f"HTTP {r_tp.status_code}") if isinstance(d_tp, dict) else f"HTTP {r_tp.status_code}")
+                    warnings.append(f"TP failed: {msg}")
+            await self.sync_account_state()
+            if warnings:
+                return {"ok": False, "error_code": "BINANCE_SLTP_ERROR", "description": "; ".join(warnings)}
+            return {"ok": True}
         if self.exchange != "BYBIT" or self.market_type != "FUTURES":
-            return {"ok": False, "error_code": "UNSUPPORTED", "description": "In-place SL/TP amend is supported on Bybit Futures; use separate stop orders on Binance."}
+            return {"ok": False, "error_code": "UNSUPPORTED", "description": "In-place SL/TP amend is supported on Futures accounts only."}
         client = self._get_http()
         pos_idx = self._bybit_position_idx.get(broker_position_id, 0)
         body: dict[str, Any] = {"category": "linear", "symbol": pos.symbol, "positionIdx": pos_idx}
@@ -772,6 +828,9 @@ class CryptoExchangeAdapter(BrokerAdapter):
 
     def reconcile(self) -> list[BrokerPosition]:
         return list(self._open_positions.values())
+
+    def get_balance(self) -> float:
+        return round(self.balance or self.equity, 2)
 
     def get_equity(self) -> float:
         return round(self.equity or self.balance, 2)

@@ -190,6 +190,13 @@ export interface TradeProposalItem {
   status: string;
   created_at_utc: number;
   expires_at_utc: number;
+  age_sec?: number;
+  remaining_sec?: number;
+  live_price?: number | null;
+  price_drift_pct?: number | null;
+  price_drift_r?: number | null;
+  price_drift_ok?: boolean;
+  price_drift_reason?: string | null;
 }
 
 export interface LearningSummary {
@@ -317,6 +324,16 @@ export interface UnifiedStatusResponse {
   max_concurrent_positions: number;
   open_positions_count: number;
   last_auto_trade_skip_reason?: string | null;
+  last_scalp_skip_reason?: string | null;
+  scalp_trade?: boolean;
+  scalp_evaluation?: {
+    direction?: number;
+    setup_name?: string;
+    confidence?: number;
+    regime?: string;
+    session?: string;
+    filter_reason?: string | null;
+  } | null;
   evaluation: UnifiedEvaluation | null;
   symbols_summary?: Record<string, { direction: number; confluence_score: number; regime: string; filter_reason: string | null }>;
   module_stats?: { module: string; trades: number; win_rate_pct: number; mean_r: number; multiplier: number }[];
@@ -377,6 +394,7 @@ export interface BrokerConnection {
   live_connected?: boolean;
   live_reconciled?: boolean;
   live_equity?: number | null;
+  live_balance?: number | null;
   created_at_utc: number;
   updated_at_utc: number;
 }
@@ -409,7 +427,11 @@ export interface StatusResponse {
   reconciled: boolean;
   trading_enabled: boolean;
   open_positions_count: number;
+  balance?: number | null;
   equity: number | null;
+  unrealized_pnl?: number | null;
+  free_margin?: number | null;
+  used_margin?: number | null;
   oauth_days_remaining: number | null;
   user_id?: number;
   role?: string;
@@ -867,7 +889,11 @@ export const apiClient = {
   }) => apiFetch<{ status: string; positions?: Record<string, unknown>[]; equity?: number | null }>("/api/v2/quick-order", { method: "POST", body: JSON.stringify(payload) }),
   getPositions: () =>
     apiFetch<{
+      balance?: number | null;
       equity: number | null;
+      unrealized_pnl?: number | null;
+      free_margin?: number | null;
+      used_margin?: number | null;
       broker_connected?: boolean;
       reconciled?: boolean;
       positions: Record<string, unknown>[];
@@ -894,12 +920,17 @@ export const apiClient = {
     tp_price?: number;
   }) => apiFetch<{ ok: boolean; status: string; client_order_id: string }>("/api/v2/orders/pending", { method: "POST", body: JSON.stringify(payload) }),
   getProposals: (status = "PENDING") =>
-    apiFetch<{ proposals: TradeProposalItem[] }>(`/api/v2/proposals?status=${encodeURIComponent(status)}`),
+    apiFetch<{ proposals: TradeProposalItem[]; server_ts_utc?: number }>(
+      status ? `/api/v2/proposals?status=${encodeURIComponent(status)}` : "/api/v2/proposals",
+    ),
   executeProposal: (id: string, lots = 0.01) =>
-    apiFetch<{ ok: boolean; status: string; lots: number }>(`/api/v2/proposals/${encodeURIComponent(id)}/execute`, {
-      method: "POST",
-      body: JSON.stringify({ lots }),
-    }),
+    apiFetch<{ ok: boolean; status: string; lots: number; positions?: Record<string, unknown>[]; equity?: number | null; balance?: number | null }>(
+      `/api/v2/proposals/${encodeURIComponent(id)}/execute`,
+      {
+        method: "POST",
+        body: JSON.stringify({ lots }),
+      },
+    ),
   dismissProposal: (id: string) =>
     apiFetch<{ ok: boolean; status: string }>(`/api/v2/proposals/${encodeURIComponent(id)}/dismiss`, {
       method: "POST",

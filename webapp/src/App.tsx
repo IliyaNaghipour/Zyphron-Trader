@@ -25,6 +25,7 @@ import type { DrawingObject } from "./chart/drawing/types";
 import type { OhlcBar } from "./chart/heikinAshi";
 import type { ZoneItem } from "./chart/zonePrimitive";
 import { getInitialLang, getSavedLangOrNull, persistLang, type AppLanguage } from "./i18n";
+import { estimateUsdPnl } from "./utils/symbolFormat";
 import { BottomTabBar, type NavTab } from "./navigation/BottomTabBar";
 import {
   closeExternalBrowser,
@@ -149,7 +150,11 @@ export function App() {
   const lastLoadMoreAtRef = useRef(0);
   const [strategyCount, setStrategyCount] = useState<number>(0);
   const [envName, setEnvName] = useState("DEMO");
+  const [balance, setBalance] = useState<number | null>(null);
   const [equity, setEquity] = useState<number | null>(null);
+  const [freeMargin, setFreeMargin] = useState<number | null>(null);
+  const [usedMargin, setUsedMargin] = useState<number | null>(null);
+  const lastCandleSyncAtRef = useRef<number>(0);
   const [marketStatus, setMarketStatus] = useState<{ is_open: boolean; status: string; label: string } | null>(null);
   const [openPositions, setOpenPositions] = useState<Record<string, unknown>[]>([]);
   const [pendingOrders, setPendingOrders] = useState<Record<string, unknown>[]>([]);
@@ -191,7 +196,10 @@ export function App() {
         .getPositions()
         .then((r) => {
           setOpenPositions(r.positions);
+          if (typeof r.balance === "number" || r.balance === null) setBalance(r.balance ?? null);
           if (typeof r.equity === "number" || r.equity === null) setEquity(r.equity);
+          if (typeof r.free_margin === "number" || r.free_margin === null) setFreeMargin(r.free_margin ?? null);
+          if (typeof r.used_margin === "number" || r.used_margin === null) setUsedMargin(r.used_margin ?? null);
           if (typeof r.broker_connected === "boolean") setBrokerConnected(r.broker_connected);
         })
         .catch(() => {});
@@ -284,7 +292,10 @@ export function App() {
     setAppLocked(false);
     setOpenPositions([]);
     setPendingOrders([]);
+    setBalance(null);
     setEquity(null);
+    setFreeMargin(null);
+    setUsedMargin(null);
     setBrokerConnected(false);
     setAuthError(null);
     setAuthState("unauthenticated");
@@ -430,6 +441,7 @@ export function App() {
           setIndicators(res.indicators ?? null);
           setRegime(res.regime);
           setHasMoreHistory(Boolean(res.has_more));
+          lastCandleSyncAtRef.current = Date.now();
         })
         .catch(() => {});
     };
@@ -465,17 +477,28 @@ export function App() {
             setBrokerConnected(Boolean(st.broker_connected));
             setEnvName(String(st.env ?? "DEMO"));
             if (!hasBroker) {
+              setBalance(null);
               setEquity(null);
-            } else if (typeof st.equity === "number") {
-              setEquity(st.equity);
+              setFreeMargin(null);
+              setUsedMargin(null);
             } else {
-              setEquity(null);
+              if (typeof st.balance === "number") setBalance(st.balance);
+              if (typeof st.equity === "number") setEquity(st.equity);
+              else setEquity(null);
+              if (typeof st.free_margin === "number") setFreeMargin(st.free_margin);
+              if (typeof st.used_margin === "number") setUsedMargin(st.used_margin);
             }
             if (st.market_status && typeof st.market_status === "object") {
               setMarketStatus(st.market_status);
             }
           }).catch(() => {});
-          void apiClient.getPositions().then((r) => setOpenPositions(r.positions)).catch(() => {});
+          void apiClient.getPositions().then((r) => {
+            setOpenPositions(r.positions);
+            if (typeof r.balance === "number") setBalance(r.balance);
+            if (typeof r.equity === "number" || r.equity === null) setEquity(r.equity);
+            if (typeof r.free_margin === "number") setFreeMargin(r.free_margin);
+            if (typeof r.used_margin === "number") setUsedMargin(r.used_margin);
+          }).catch(() => {});
           void apiClient.getPendingOrders().then((r) => setPendingOrders(r.orders)).catch(() => {});
           void apiClient.getMacro().then((m) => setMacroInfo({ mins_to_tier1: m.snapshot.mins_to_tier1, news_blocked: Boolean(m.snapshot.news_blocked) })).catch(() => {});
           void apiClient.getUnifiedStatus(symbolRef.current).then((u) => { if (u.evaluation) setUnifiedEval(u.evaluation); }).catch(() => {});
@@ -517,12 +540,18 @@ export function App() {
             const pu = ev.payload as {
               positions?: Record<string, unknown>[];
               pending_orders?: Record<string, unknown>[];
+              balance?: number | null;
               equity?: number | null;
+              free_margin?: number | null;
+              used_margin?: number | null;
               broker_connected?: boolean;
             };
             if (Array.isArray(pu.positions)) setOpenPositions(pu.positions);
             if (Array.isArray(pu.pending_orders)) setPendingOrders(pu.pending_orders);
+            if (typeof pu.balance === "number" || pu.balance === null) setBalance(pu.balance ?? null);
             if (typeof pu.equity === "number" || pu.equity === null) setEquity(pu.equity);
+            if (typeof pu.free_margin === "number" || pu.free_margin === null) setFreeMargin(pu.free_margin ?? null);
+            if (typeof pu.used_margin === "number" || pu.used_margin === null) setUsedMargin(pu.used_margin ?? null);
             if (typeof pu.broker_connected === "boolean") setBrokerConnected(pu.broker_connected);
           } else if (ev.type === "order_error" && ev.payload) {
             const oe = ev.payload as { code?: string; description?: string };
@@ -568,6 +597,15 @@ export function App() {
             setLiveBar({ symbol: sym, tf: tfStr, closed: isClosed, bar: b });
             if (sym === symbolRef.current.toUpperCase() && normalizeChartTf(tfStr) === normalizeChartTf(timeframeRef.current) && isClosed) {
               setLastPrice(b.close);
+              setBars((prev) => {
+                if (prev.length === 0) return [b];
+                const last = prev[prev.length - 1];
+                if (b.time < last.time) return prev;
+                if (b.time === last.time) {
+                  return [...prev.slice(0, -1), b];
+                }
+                return [...prev, b];
+              });
             }
           }
         });
@@ -598,6 +636,7 @@ export function App() {
       .then((res) => {
         if (stale) return;
         setBars(res.bars);
+        lastCandleSyncAtRef.current = Date.now();
         setIndicators(res.indicators ?? null);
         setRegime(res.regime);
         setHasMoreHistory(Boolean(res.has_more));
@@ -725,6 +764,77 @@ export function App() {
       });
   }, [hasMoreHistory, bars, timeframe, symbol]);
 
+  // Resync candles cleanly when returning to the chart tab after browsing other tabs
+  useEffect(() => {
+    if (authState !== "authenticated" || tab !== "chart") return;
+    if (Date.now() - lastCandleSyncAtRef.current < 3000) return;
+    const reqSym = symbol;
+    const reqTf = timeframe;
+    let stale = false;
+    void apiClient
+      .getCandles(reqTf, 500, reqSym)
+      .then((res) => {
+        if (stale || reqSym !== symbolRef.current || reqTf !== timeframeRef.current) return;
+        if (res.bars.length > 0) {
+          setBars((prev) => {
+            const incomingLast = res.bars[res.bars.length - 1];
+            if (prev.length > 0 && prev[prev.length - 1].time > incomingLast.time) {
+              const keptNewer = prev.filter((b) => b.time > incomingLast.time);
+              return [...res.bars, ...keptNewer];
+            }
+            return res.bars;
+          });
+          setLastPrice(res.last_price ?? res.bars[res.bars.length - 1].close);
+        }
+        setIndicators(res.indicators ?? null);
+        setRegime(res.regime);
+        setHasMoreHistory(Boolean(res.has_more));
+        lastCandleSyncAtRef.current = Date.now();
+      })
+      .catch(() => {});
+    return () => {
+      stale = true;
+    };
+  }, [authState, tab, symbol, timeframe]);
+
+  // Single Source of Truth live account figures synced across ALL screens
+  const liveAccount = useMemo(() => {
+    let totalUnrealized = 0;
+    for (const p of openPositions) {
+      const symP = String(p.symbol ?? "XAUUSD").toUpperCase();
+      const dirP = Number(p.direction ?? 1);
+      const entryP = Number(p.entry_price ?? p.actual_entry ?? 0);
+      const lotsP = typeof p.lots === "number" ? p.lots : 0.01;
+      const tk = liveTicksBySymbol[symP];
+      const exitPx = tk ? (dirP === 1 ? tk.bid : tk.ask) : typeof p.current_price === "number" ? p.current_price : null;
+      if (exitPx !== null && exitPx > 0 && entryP > 0) {
+        totalUnrealized += estimateUsdPnl(symP, dirP, lotsP, entryP, exitPx);
+      } else if (typeof p.unrealized_pnl === "number") {
+        totalUnrealized += p.unrealized_pnl;
+      }
+    }
+    const unrealizedRounded = Number(totalUnrealized.toFixed(2));
+    const computedEquity =
+      balance !== null && openPositions.length > 0
+        ? Number((balance + unrealizedRounded).toFixed(2))
+        : equity !== null
+          ? Number(equity.toFixed(2))
+          : balance !== null
+            ? Number(balance.toFixed(2))
+            : null;
+    const computedFreeMargin =
+      computedEquity !== null && usedMargin !== null
+        ? Number(Math.max(0, computedEquity - usedMargin).toFixed(2))
+        : freeMargin;
+    return {
+      balance,
+      equity: computedEquity,
+      unrealizedPnl: unrealizedRounded,
+      usedMargin,
+      freeMargin: computedFreeMargin,
+    };
+  }, [balance, equity, usedMargin, freeMargin, openPositions, liveTicksBySymbol]);
+
   const handleSavePrefs = (next: UiPreferences) => {
     setPrefs(next);
     void apiClient.savePreferences(next).catch(() => {});
@@ -821,7 +931,7 @@ export function App() {
           wsConnected={wsConnected}
           strategyCount={strategyCount}
           envName={envName}
-          equity={equity}
+          equity={liveAccount.equity}
           marketStatus={marketStatus}
           openPositions={openPositions}
           pendingOrders={pendingOrders}
@@ -863,15 +973,18 @@ export function App() {
               lang={lang}
               openPositions={openPositions}
               pendingOrders={pendingOrders}
-              equity={equity}
+              balance={liveAccount.balance}
+              equity={liveAccount.equity}
+              unrealizedPnl={liveAccount.unrealizedPnl}
+              freeMargin={liveAccount.freeMargin}
               brokerConnected={brokerConnected}
               liveTick={activeLiveTick}
               liveTicksBySymbol={liveTicksBySymbol}
               onRefreshPositions={refreshPositionsNow}
               onAmendPositionSltp={handleAmendPositionSltp}
               onNotify={notify}
-              onInspectTrade={(tsSec) => {
-                setSymbol("XAUUSD");
+              onInspectTrade={(tsSec, sym) => {
+                if (sym && sym.trim()) setSymbol(sym.trim().toUpperCase());
                 setFocusTimeSec(tsSec);
                 setTab("chart");
               }}
@@ -882,7 +995,15 @@ export function App() {
       {tab === "strategies" && (
         <SectionErrorBoundary sectionName={lang === "fa" ? "استراتژی‌ها" : "Strategies"}>
           <Suspense fallback={<TabSkeleton label={lang === "fa" ? "در حال بارگذاری استراتژی‌ها…" : "Loading strategies…"} />}>
-            <StrategiesScreen lang={lang} onNotify={notify} />
+            <StrategiesScreen
+              lang={lang}
+              onNotify={notify}
+              equity={liveAccount.equity}
+              balance={liveAccount.balance}
+              brokerConnected={brokerConnected}
+              envName={envName}
+              onGoPositions={() => setTab("positions")}
+            />
           </Suspense>
         </SectionErrorBoundary>
       )}
@@ -891,6 +1012,8 @@ export function App() {
           <Suspense fallback={<TabSkeleton label={lang === "fa" ? "در حال بارگذاری بروکر…" : "Loading brokers…"} />}>
             <BrokersScreen
               lang={lang}
+              equity={liveAccount.equity}
+              balance={liveAccount.balance}
               onNotify={notify}
               onBrokerChanged={() => {
                 refreshWatchlist();
@@ -900,11 +1023,16 @@ export function App() {
                   setBrokerConnected(Boolean(st.broker_connected));
                   setEnvName(String(st.env ?? "DEMO"));
                   if (!hasBroker) {
+                    setBalance(null);
                     setEquity(null);
-                  } else if (typeof st.equity === "number") {
-                    setEquity(st.equity);
+                    setFreeMargin(null);
+                    setUsedMargin(null);
                   } else {
-                    setEquity(null);
+                    if (typeof st.balance === "number") setBalance(st.balance);
+                    if (typeof st.equity === "number") setEquity(st.equity);
+                    else setEquity(null);
+                    if (typeof st.free_margin === "number") setFreeMargin(st.free_margin);
+                    if (typeof st.used_margin === "number") setUsedMargin(st.used_margin);
                   }
                 }).catch(() => {});
               }}
@@ -919,9 +1047,21 @@ export function App() {
               lang={lang}
               onChangeLang={handleChangeLang}
               wsConnected={wsConnected}
+              balance={liveAccount.balance}
+              equity={liveAccount.equity}
+              unrealizedPnl={liveAccount.unrealizedPnl}
+              freeMargin={liveAccount.freeMargin}
+              usedMargin={liveAccount.usedMargin}
+              openPositionsCount={openPositions.length}
+              brokerConnected={brokerConnected}
+              envName={envName}
+              marketStatus={marketStatus}
+              macroInfo={macroInfo}
               onNotify={notify}
               onGoBrokers={() => setTab("brokers")}
               onGoWatchlist={() => setTab("watchlist")}
+              onGoPositions={() => setTab("positions")}
+              onGoStrategies={() => setTab("strategies")}
               showSecurityCard={!isTelegramMiniApp()}
               showBiometricOption={isNativeAndroid()}
               biometricEnabled={biometricEnabled}

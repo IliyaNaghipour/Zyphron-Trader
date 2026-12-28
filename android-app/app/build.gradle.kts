@@ -6,8 +6,8 @@ plugins {
     alias(libs.plugins.ksp)
 }
 
-val appVersionName: String = System.getenv("APP_VERSION_NAME")?.takeIf { it.isNotBlank() } ?: "2.0.2"
-val appVersionCode: Int = System.getenv("APP_VERSION_CODE")?.toIntOrNull()?.takeIf { it > 0 } ?: 215
+val appVersionName: String = System.getenv("APP_VERSION_NAME")?.takeIf { it.isNotBlank() } ?: "2.1.0"
+val appVersionCode: Int = System.getenv("APP_VERSION_CODE")?.toIntOrNull()?.takeIf { it > 0 } ?: 220
 val keystorePath: String? = System.getenv("KEYSTORE_PATH")?.takeIf { it.isNotBlank() }
 
 android {

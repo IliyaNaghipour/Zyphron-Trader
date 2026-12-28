@@ -13,10 +13,14 @@ type BrokerTab = "CTRADER" | "BINANCE" | "BYBIT";
 
 export function BrokersScreen({
   lang = "fa",
+  equity: propEquity,
+  balance: propBalance,
   onNotify,
   onBrokerChanged,
 }: {
   lang?: AppLanguage;
+  equity?: number | null;
+  balance?: number | null;
   onNotify: (msg: string) => void;
   onBrokerChanged?: () => void;
 }) {
@@ -374,11 +378,12 @@ export function BrokersScreen({
         </div>
       )}
 
-      {/* Active Broker Summary */}
-      <div className="card" style={{ marginBottom: 10 }}>
+      {/* Active Broker Summary (Synced Hero Equity & Balance) */}
+      <div className="hero-portfolio-card" style={{ marginBottom: 12 }}>
         <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginBottom: 8 }}>
           <span className="section-label" style={{ marginBottom: 0 }}>{t(lang, "brk_active_title")}</span>
           <span className={`pill ${activeConn?.live_connected ? "pill-bull" : activeConn ? "pill-warn" : ""}`}>
+            <span className={`pulse-dot ${activeConn?.live_connected ? "live" : ""}`} />
             {activeConn
               ? activeConn.live_connected
                 ? `${activeConn.broker_type} · ${t(lang, "brk_connected")}`
@@ -389,21 +394,43 @@ export function BrokersScreen({
 
         {activeConn ? (
           <div>
-            <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginBottom: 8 }}>
-              <div>
-                <div style={{ fontWeight: 700, fontSize: 14 }}>{activeConn.label}</div>
+            <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginBottom: 8, gap: 8 }}>
+              <div style={{ minWidth: 0 }}>
+                <div style={{ fontWeight: 800, fontSize: 15 }}>{activeConn.label}</div>
                 <div style={{ fontSize: 11, color: "var(--text-2)" }}>
                   {activeConn.broker_title || activeConn.broker_type} · {activeConn.env} ·{" "}
                   {activeConn.account_id ? `#${activeConn.account_id}` : activeConn.account_mode}
                 </div>
               </div>
               <div style={{ textAlign: "end" }} className="tabular-nums">
-                <div style={{ fontSize: 11, color: "var(--text-3)" }}>{t(lang, "brk_equity")}</div>
-                <div className="ltr-val" style={{ fontSize: 16, fontWeight: 700, color: "var(--bull)" }}>
-                  ${Number(activeConn.live_equity ?? 0).toFixed(2)}
+                <div style={{ fontSize: 10.5, color: "var(--text-3)" }}>{t(lang, "brk_equity")}</div>
+                <div className="ltr-val" style={{ fontSize: 19, fontWeight: 900, color: "#34d399" }}>
+                  ${Number((propEquity !== undefined && propEquity !== null ? propEquity : activeConn.live_equity) ?? 0).toFixed(2)}
                 </div>
+                {(propBalance !== undefined && propBalance !== null) || typeof activeConn.live_balance === "number" ? (
+                  <div className="ltr-val" style={{ fontSize: 11, color: "var(--text-3)" }}>
+                    Bal ${Number((propBalance !== undefined && propBalance !== null ? propBalance : activeConn.live_balance) ?? 0).toFixed(2)}
+                  </div>
+                ) : null}
               </div>
             </div>
+            {activeConn.broker_type === "CTRADER" && activeConn.oauth_days_remaining !== null && (
+              <div style={{ marginBottom: 10 }}>
+                <div style={{ display: "flex", justifyContent: "space-between", fontSize: 10.5, color: "var(--text-3)", marginBottom: 4 }}>
+                  <span>{lang === "fa" ? "اعتبار توکن OAuth" : "OAuth Token Validity"}</span>
+                  <span className="ltr-val">{activeConn.oauth_days_remaining}d / 30d</span>
+                </div>
+                <div className="gauge-bar">
+                  <div
+                    className="gauge-fill"
+                    style={{
+                      width: `${Math.min(100, Math.max(4, (Number(activeConn.oauth_days_remaining) / 30) * 100))}%`,
+                      background: Number(activeConn.oauth_days_remaining) < 5 ? "var(--bear)" : "var(--bull)",
+                    }}
+                  />
+                </div>
+              </div>
+            )}
             <div style={{ display: "flex", gap: 6, alignItems: "center", flexWrap: "wrap" }}>
               <span className={`pill ${activeConn.env === "LIVE" || activeConn.env === "MAINNET" ? "pill-bear" : "pill-bull"}`}>
                 {activeConn.env}

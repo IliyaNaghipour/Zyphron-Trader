@@ -44,7 +44,7 @@ jobs:
           else
             TAG="${GITHUB_REF_NAME#android-v}"
             echo "version_name=${TAG}" >> "$GITHUB_OUTPUT"
-            echo "version_code=$((200 + ${{ github.run_number }}))" >> "$GITHUB_OUTPUT"
+            echo "version_code=$((205 + ${{ github.run_number }}))" >> "$GITHUB_OUTPUT"
           fi
 
       - name: Setup JDK 21

@@ -201,7 +201,7 @@ export function LoginScreen({
 
   return (
     <div
-      className="app-shell"
+      className="app-shell login-hero-bg"
       dir={isFa ? "rtl" : "ltr"}
       style={{ alignItems: "center", justifyContent: "center", padding: 20, overflowY: "auto" }}
     >

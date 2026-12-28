@@ -173,8 +173,10 @@ def test_probe_differential_fx_crypto_jpy_sizing_and_pnl(tmp_path: Path, monkeyp
         r_pos = client.get("/api/v2/positions", headers=hdr)
         assert r_pos.status_code == 200
         pos_map = {p["symbol"]: p for p in r_pos.json()["positions"]}
-        assert pos_map["USDJPY"]["unrealized_pnl"] == pytest.approx((1.5 * 100_000.0) / 151.5, abs=0.2)
-        assert pos_map["BTCUSDT"]["unrealized_pnl"] == pytest.approx(500.0, abs=0.2)
+        # BUY positions are marked-to-market at exit-side BID (151.49, not mid 151.50)
+        assert pos_map["USDJPY"]["unrealized_pnl"] == pytest.approx((1.49 * 100_000.0) / 151.49, abs=0.2)
+        # BUY positions are marked-to-market at exit-side BID (95,995.0, not mid 96,000.0)
+        assert pos_map["BTCUSDT"]["unrealized_pnl"] == pytest.approx((95_995.0 - 95_000.0) * 0.5, abs=0.2)
 
 
 def test_probe_boundary_inputs_risk_calculator() -> None:

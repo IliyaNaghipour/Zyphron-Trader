@@ -304,13 +304,13 @@ class MarketDataService:
                     fmap[tf] = Bar(b_ms, mid, mid, mid, mid, 1.0, tf)
                 elif b_ms > cur.ts_ms:
                     finished = Bar(cur.ts_ms, cur.open, cur.high, cur.low, cur.close, cur.volume, tf)
+                    fmap[tf] = Bar(b_ms, mid, mid, mid, mid, 1.0, tf)
                     if not sub_closed or finished.ts_ms > sub_closed[-1].ts_ms:
                         sub_closed.append(finished)
                         if len(sub_closed) > 600:
                             del sub_closed[:-600]
                         if self.on_subminute_bar_closed is not None:
                             self.on_subminute_bar_closed(sym, finished)
-                    fmap[tf] = Bar(b_ms, mid, mid, mid, mid, 1.0, tf)
                 elif b_ms == cur.ts_ms:
                     cur.high = max(cur.high, mid)
                     cur.low = min(cur.low, mid)
@@ -349,6 +349,64 @@ class MarketDataService:
                 cur.high = max(cur.high, mid)
                 cur.low = min(cur.low, mid)
                 cur.close = mid
+
+    def export_subminute_cache(self) -> dict[str, dict[str, list[dict[str, Any]]]]:
+        """Export real tick-aggregated 10s/30s bars for persistence across restarts."""
+        out: dict[str, dict[str, list[dict[str, Any]]]] = {}
+        for sym, tf_map in self.bars_by_symbol_tf.items():
+            sub: dict[str, list[dict[str, Any]]] = {}
+            for tf in ("10s", "30s"):
+                bars = tf_map.get(tf) or []
+                if bars:
+                    sub[tf] = [
+                        {
+                            "ts_ms": int(b.ts_ms),
+                            "open": float(b.open),
+                            "high": float(b.high),
+                            "low": float(b.low),
+                            "close": float(b.close),
+                            "volume": float(b.volume),
+                        }
+                        for b in bars[-600:]
+                    ]
+            if sub:
+                out[sym] = sub
+        return out
+
+    def import_subminute_cache(self, payload: dict[str, Any] | None) -> int:
+        """Restore persisted real 10s/30s bars cleanly (zero fabricated bars)."""
+        if not isinstance(payload, dict):
+            return 0
+        restored = 0
+        for sym, tf_map in payload.items():
+            if not isinstance(tf_map, dict):
+                continue
+            sym_u = str(sym).upper()
+            dst_map = self.bars_by_symbol_tf.setdefault(
+                sym_u, {tf_k: [] for tf_k in ("10s", "30s", "1m", "5m", "15m", "30m", "1H", "4H", "1D", "1W", "1M")}
+            )
+            for tf in ("10s", "30s"):
+                raw_bars = tf_map.get(tf)
+                if not isinstance(raw_bars, list):
+                    continue
+                bars = [
+                    Bar(
+                        int(b["ts_ms"]),
+                        float(b["open"]),
+                        float(b["high"]),
+                        float(b["low"]),
+                        float(b["close"]),
+                        float(b.get("volume", 1.0)),
+                        tf,
+                    )
+                    for b in raw_bars[-600:]
+                    if isinstance(b, dict) and "ts_ms" in b and "open" in b and "close" in b
+                ]
+                bars.sort(key=lambda x: x.ts_ms)
+                if bars:
+                    dst_map[tf] = bars
+                    restored += len(bars)
+        return restored
 
     def on_live_forming_bar(self, symbol: str, bar: Bar) -> None:
         """Store an in-progress forming bar for live chart visualization (never mutates closed bars)."""

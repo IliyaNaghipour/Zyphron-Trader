@@ -52,6 +52,8 @@ def test_subminute_bucket_alignment_and_causal_tick_rollover() -> None:
 
     # Feed real ticks spanning 35 seconds
     mds.on_live_spot("XAUUSD", 3500.0, 3500.2, b30 + 1_000)   # mid 3500.1
+    assert mds.forming_bars["XAUUSD"]["10s"].close == 3500.1
+    assert mds.forming_bars["XAUUSD"]["30s"].close == 3500.1
     mds.on_live_spot("XAUUSD", 3500.8, 3501.0, b30 + 5_000)   # mid 3500.9
     mds.on_live_spot("XAUUSD", 3499.4, 3499.6, b30 + 9_000)   # mid 3499.5
     # Roll into next 10s bucket (same 30s bucket)
@@ -70,6 +72,14 @@ def test_subminute_bucket_alignment_and_causal_tick_rollover() -> None:
     assert (bar30.open, bar30.high, bar30.low, bar30.close) == (3500.1, 3500.9, 3499.5, 3500.4)
     assert any(e[1] == "10s" for e in closed_events)
     assert any(e[1] == "30s" for e in closed_events)
+
+    # Persistence round-trip preserves real closed 10s/30s bars across restarts
+    snap = mds.export_subminute_cache()
+    mds2 = MarketDataService(csv_path="data/nonexistent.csv")
+    restored = mds2.import_subminute_cache(snap)
+    assert restored == 3
+    assert len(mds2.bars_by_symbol_tf["XAUUSD"]["10s"]) == 2
+    assert len(mds2.bars_by_symbol_tf["XAUUSD"]["30s"]) == 1
 
     # Feature engine recognizes 10s & 30s cleanly
     bars_10s = [Bar(b10 + i * 10_000, 3500.0 + (i % 5) * 0.1, 3500.8, 3499.5, 3500.1 + (i % 5) * 0.1, 5.0, "10s") for i in range(240)]

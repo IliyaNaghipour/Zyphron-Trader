@@ -202,7 +202,7 @@ export function ChartPane({
       },
       timeScale: {
         timeVisible: true,
-        secondsVisible: false,
+        secondsVisible: normalizeChartTf(timeframe) === "10s" || normalizeChartTf(timeframe) === "30s",
         borderColor: "#1e222d",
         rightOffset: 14,
       },
@@ -668,10 +668,11 @@ export function ChartPane({
     const prev = lastLiveBarRef.current ?? (barsRef.current.length > 0 ? barsRef.current[barsRef.current.length - 1] : null);
     const next = applyLiveTickToBar(prev, px, tSec, timeframe);
     if (!next) return;
+    const isFirstSeed = !prev;
     lastLiveBarRef.current = next;
     if (!isVisibleRef.current) return;
     const nowMs = Date.now();
-    if (nowMs - lastHudUpdateRef.current >= 250) {
+    if (isFirstSeed || nowMs - lastHudUpdateRef.current >= 250) {
       lastHudUpdateRef.current = nowMs;
       setLiveHudBar(next);
     }
@@ -699,10 +700,18 @@ export function ChartPane({
       } else {
         series.update({ time: next.time as Time, open: next.open, high: next.high, low: next.low, close: next.close });
       }
+      if (isFirstSeed && barsRef.current.length === 0) {
+        chartRef.current?.timeScale().fitContent();
+      }
     } catch {
       // ignore out-of-order tick
     }
   }, [liveTick, symbol, timeframe, chartType]);
+
+  useEffect(() => {
+    const isSubMin = normalizeChartTf(timeframe) === "10s" || normalizeChartTf(timeframe) === "30s";
+    chartRef.current?.timeScale().applyOptions({ timeVisible: true, secondsVisible: isSubMin });
+  }, [timeframe]);
 
   useEffect(() => {
     const chart = chartRef.current;
@@ -1120,7 +1129,7 @@ export function ChartPane({
         </div>
       )}
 
-      {!chartError && bars.length === 0 && (
+      {!chartError && bars.length === 0 && !liveHudBar && (
         <div
           style={{
             position: "absolute",
@@ -1128,13 +1137,21 @@ export function ChartPane({
             display: "flex",
             alignItems: "center",
             justifyContent: "center",
+            textAlign: "center",
+            padding: "0 20px",
             color: "var(--text-2)",
             fontSize: 12,
             zIndex: 4,
             pointerEvents: "none",
           }}
         >
-          {loading ? `${t(lang, "chart_loading_bars")} ${symbol} ${timeframe}…` : `${t(lang, "chart_waiting_bars")} ${symbol}`}
+          {loading
+            ? `${t(lang, "chart_loading_bars")} ${symbol} ${timeframe}…`
+            : normalizeChartTf(timeframe) === "10s" || normalizeChartTf(timeframe) === "30s"
+              ? lang === "fa"
+                ? `تایم‌فریم ${timeframe} زنده — در انتظار تیک جدید بازار برای رسم کندل (در زمان بسته بودن بازار کندلی تولید نمی‌شود)`
+                : `Live ${timeframe} — waiting for incoming market ticks (no fabricated bars while market is closed)`
+              : `${t(lang, "chart_waiting_bars")} ${symbol}`}
         </div>
       )}
 

@@ -98,5 +98,13 @@ describe("liveCandleSync", () => {
     const next30 = applyLiveTickToBar(prev30, 3500.9, b30 + 32, "30s");
     expect(next30!.time).toBe(b30 + 30);
     expect(next30!.close).toBe(3500.9);
+
+    // Seeds the very first live 10s/30s bar from null prev
+    const seed10 = applyLiveTickToBar(null, 3501.2, b10 + 3, "10s");
+    expect(seed10).toEqual({ time: b10, open: 3501.2, high: 3501.2, low: 3501.2, close: 3501.2 });
+    const seed30 = applyLiveTickToBar(null, 3501.5, b30 + 7, "30s");
+    expect(seed30).toEqual({ time: b30, open: 3501.5, high: 3501.5, low: 3501.5, close: 3501.5 });
+    // Standard TFs still require an existing bar anchor
+    expect(applyLiveTickToBar(null, 3501.5, b30 + 7, "15m")).toBeNull();
   });
 });

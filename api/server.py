@@ -403,6 +403,9 @@ def create_app(
 
         mds = MarketDataService(csv_path=csv_path, mode=cfg.STRATEGY_MODE)
         mds.reload()
+        saved_submin = repo.get_state(app.state.db, "subminute_bars_cache", None)
+        if isinstance(saved_submin, dict):
+            mds.import_subminute_cache(saved_submin)
         app.state.market_data = mds
         ws_hub = WebSocketHub()
         app.state.ws_hub = ws_hub
@@ -2354,6 +2357,9 @@ def create_app(
             _on_bar_live(sym, bar, closed=True)
             sym_u = sym.upper()
             norm_tf = normalize_engine_tf(bar.tf)
+            if norm_tf == "30s":
+                with contextlib.suppress(Exception):
+                    repo.set_state(app.state.db, "subminute_bars_cache", mds.export_subminute_cache())
             if ws_hub.clients:
                 _spawn_bg(
                     ws_hub.broadcast(
@@ -2918,6 +2924,8 @@ def create_app(
                     await cur_adapter.stop_async()
             if bot is not None:
                 await bot.session.close()
+            with contextlib.suppress(Exception):
+                repo.set_state(app.state.db, "subminute_bars_cache", mds.export_subminute_cache())
             app.state.db.close()
 
     app = FastAPI(title="PIP Core 5.3", version="5.3.0", lifespan=lifespan)

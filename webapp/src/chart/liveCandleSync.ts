@@ -58,8 +58,15 @@ export function applyLiveTickToBar(
   tSec: number,
   timeframe: string,
 ): OhlcBar | null {
-  if (!prev || !Number.isFinite(px) || px <= 0) return null;
-  let bucket = alignBucketSec(tSec, timeframe);
+  if (!Number.isFinite(px) || px <= 0) return null;
+  const cleanTf = normalizeChartTf(timeframe);
+  let bucket = alignBucketSec(tSec, cleanTf);
+  if (!prev) {
+    if (cleanTf === "10s" || cleanTf === "30s") {
+      return { time: bucket, open: px, high: px, low: px, close: px };
+    }
+    return null;
+  }
   if (bucket < prev.time) {
     // Allow tiny broker-vs-server clock skew (<= 5s) around bucket open
     if (prev.time - tSec <= 5) {

@@ -56,7 +56,7 @@ def _sample_feat(
         utc_hour=9, day_of_week=2, session="LONDON", is_killzone=True,
         ema20=2601.0, ema50=2596.0, ema200=2581.0, ema_trend=1,
         rsi14=55.0, atr14=4.0, atr_pct=0.15, adx14=28.0, chop14=44.0, ker10=0.55,
-        bb_pos=0.25, donchian_break=0, sweep_dir=0, bos_dir=1, fvg_dir=1,
+        bb_pos=0.25, donchian_break=0, sweep_dir=1, bos_dir=1, fvg_dir=1, fvg_retest_dir=1,
         regime="TRENDING", htf_1h_trend=htf_1h_trend, htf_4h_trend=htf_4h_trend,
         macro_bias=20.0,
         htf_d1_trend=htf_d1_trend, htf_1h_fractal=htf_1h_fractal, htf_4h_fractal=htf_4h_fractal,

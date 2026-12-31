@@ -758,6 +758,95 @@ export function HubScreen({
         </div>
       </div>
 
+      {/* 5b-2. Reward/Penalty Self-Correction Engine & Live Entry Gate Diagnostics */}
+      {(brainInsights?.reward_engine || brainInsights?.entry_gate_diagnostics) && (
+        <div className="card" style={{ marginBottom: 12 }}>
+          <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginBottom: 8 }}>
+            <span className="section-label" style={{ marginBottom: 0 }}>
+              {isFa ? "🏆 موتور امتیازدهی و خوداصلاحی / وضعیت گیت ورود" : "🏆 Reward Engine & Entry Gate Diagnostics"}
+            </span>
+            {brainInsights?.reward_engine && (
+              <button
+                type="button"
+                className="pill"
+                style={{ cursor: "pointer", fontSize: 10.5 }}
+                onClick={() => {
+                  void apiClient.resetRewardEngine().then(() => loadAll()).catch(() => {});
+                }}
+              >
+                {isFa ? "ریست امتیاز" : "Reset Score"}
+              </button>
+            )}
+          </div>
+          {brainInsights?.reward_engine && (() => {
+            const rw = brainInsights.reward_engine;
+            const adj = rw.active_adjustments;
+            const tone = rw.score >= 15 ? "pill-bull" : rw.score <= -15 ? "pill-bear" : "pill-accent";
+            return (
+              <div style={{ marginBottom: brainInsights.entry_gate_diagnostics ? 10 : 0 }}>
+                <div style={{ display: "flex", flexWrap: "wrap", gap: 6, alignItems: "center", marginBottom: 6 }}>
+                  <span className={`pill ltr-val ${tone}`} style={{ fontSize: 11, fontWeight: 700 }}>
+                    {rw.score >= 0 ? "+" : ""}{rw.score.toFixed(1)} · {rw.mode}
+                  </span>
+                  <span className="pill ltr-val" style={{ fontSize: 10.5 }}>
+                    Risk ×{Number(adj?.risk_multiplier ?? 1).toFixed(2)}
+                  </span>
+                  <span className="pill ltr-val" style={{ fontSize: 10.5 }}>
+                    W:{rw.total_wins} / L:{rw.total_losses} / BE:{rw.total_be}
+                  </span>
+                  <span className="pill ltr-val" style={{ fontSize: 10.5 }}>
+                    XP {Math.round(rw.xp)}
+                  </span>
+                </div>
+                <div style={{ fontSize: 11, color: "var(--text-2)" }}>
+                  {rw.quarantined_hours.length > 0 ? (
+                    <span className="ltr-val">
+                      {isFa ? "ساعت‌های قرنطینه (UTC): " : "Quarantined Hours (UTC): "}
+                      {rw.quarantined_hours.join(", ")}
+                    </span>
+                  ) : (
+                    <span>
+                      {isFa ? "هیچ ساعتی قرنطینه نشده · " : "No quarantined hours · "}
+                      <span className="ltr-val">
+                        ConfΔ {adj?.confluence_offset >= 0 ? "+" : ""}{Number(adj?.confluence_offset ?? 0).toFixed(1)} · BEΔ {adj?.be_r_offset >= 0 ? "+" : ""}{Number(adj?.be_r_offset ?? 0).toFixed(2)}R
+                      </span>
+                    </span>
+                  )}
+                </div>
+              </div>
+            );
+          })()}
+          {brainInsights?.entry_gate_diagnostics && (() => {
+            const eg = brainInsights.entry_gate_diagnostics;
+            return (
+              <div style={{ paddingTop: brainInsights.reward_engine ? 8 : 0, borderTop: brainInsights.reward_engine ? "1px solid var(--border)" : "none", fontSize: 11, color: "var(--text-2)" }}>
+                <div style={{ display: "flex", flexWrap: "wrap", gap: 6, marginBottom: 4 }}>
+                  <span className={`pill ltr-val ${eg.trading_enabled && !eg.prop_guard_locked ? "pill-bull" : "pill-bear"}`} style={{ fontSize: 10 }}>
+                    {eg.trading_enabled ? (eg.prop_guard_locked ? "LOCKED" : "READY") : "HALTED"}
+                  </span>
+                  <span className="pill ltr-val" style={{ fontSize: 10 }}>
+                    TFs: {eg.active_timeframes.join("/")}
+                  </span>
+                  <span className="pill ltr-val" style={{ fontSize: 10 }}>
+                    Scalp 5m: {eg.scalp_trade ? "ON" : "OFF"}
+                  </span>
+                  <span className="pill ltr-val" style={{ fontSize: 10 }}>
+                    4H:{eg.htf_warm_status.h4_warm ? "✓" : "…"} D1:{eg.htf_warm_status.d1_warm ? "✓" : "…"}
+                  </span>
+                </div>
+                {(eg.prop_guard_reason || eg.last_auto_trade_skip_reason || eg.last_scalp_skip_reason) && (
+                  <div className="ltr-val" style={{ fontSize: 10.5, color: "var(--text-3)" }}>
+                    {eg.prop_guard_reason ? `Guard: ${eg.prop_guard_reason} ` : ""}
+                    {eg.last_auto_trade_skip_reason ? `Skip: ${eg.last_auto_trade_skip_reason} ` : ""}
+                    {eg.scalp_trade && eg.last_scalp_skip_reason ? `ScalpSkip: ${eg.last_scalp_skip_reason}` : ""}
+                  </div>
+                )}
+              </div>
+            );
+          })()}
+        </div>
+      )}
+
       {/* 5c. Oil/Gold Macro & Active Mistake-Memory Insights */}
       {brainInsights && (
         <div className="card" style={{ marginBottom: 12 }}>

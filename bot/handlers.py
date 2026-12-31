@@ -32,6 +32,7 @@ from bot.chart_snapshot import render_chart_snapshot_png
 from brokers.base import OrderRequest
 from core.execution_fsm import make_client_order_id
 from core.microstructure import check_rollover_blackout
+from core.reward_engine import mode_from_score
 from core.sessions import classify as classify_session
 from fundamental.macro_scorer import evaluate_news_guard
 from fundamental.models import EconomicEvent
@@ -511,13 +512,28 @@ def build_dispatcher(
             rc_st = repo.get_state(db, "risk_controls", None)
             if isinstance(rc_st, dict) and float(rc_st.get("daily_profit_target_usd", 0.0) or 0.0) > 0.0:
                 v4_line += f" | Daily Target: ${float(rc_st['daily_profit_target_usd']):.0f} ({rc_st.get('daily_profit_target_mode', 'HARD_STOP')})"
+        tier_lbl = "MICRO" if eq < 300.0 else ("SMALL" if eq < 1000.0 else "STANDARD")
+        rw_line = f"\nTier: {tier_lbl}"
+        rw_obj = getattr(_u_sess, "reward_engine", None) if _u_sess is not None else None
+        if rw_obj is not None and hasattr(rw_obj, "status_dict"):
+            rw_st = rw_obj.status_dict()
+            rw_adj = rw_st.get("active_adjustments") if isinstance(rw_st.get("active_adjustments"), dict) else {}
+            rw_line += (
+                f" | Reward: {float(rw_st.get('score', 0.0)):+.1f} "
+                f"({rw_st.get('mode', 'NEUTRAL')}, Risk x{float(rw_adj.get('risk_multiplier', 1.0)):.2f})"
+            )
+        elif db is not None:
+            rw_saved = repo.get_state(db, "reward_engine_state", None)
+            if isinstance(rw_saved, dict):
+                rw_score = float(rw_saved.get("score", 0.0) or 0.0)
+                rw_line += f" | Reward: {rw_score:+.1f} ({mode_from_score(rw_score)})"
         await msg.answer(
             f"Zyphron Trader [{u_env}] · {feed}\n"
             f"XAUUSD: {px} | Regime: {reg}\n"
             f"Feed: {'UP' if brk else 'OFF'} | Reconciled: {rec} | Trading: {trd}\n"
             f"Equity: ${eq:.2f} | Open Positions: {pos_cnt}\n"
-            f"auto_trade={u_state.get('auto_trade', True)} | paused={u_state.get('paused', False)} | shadow={u_state.get('shadow', False)}"
-            f"{v4_line}"
+            f"auto_trade={u_state.get('auto_trade', True)} | scalp_trade={u_state.get('scalp_trade', False)} | paused={u_state.get('paused', False)} | shadow={u_state.get('shadow', False)}"
+            f"{rw_line}{v4_line}"
         )
 
     @router.message(Command("stats"))
@@ -706,6 +722,9 @@ def build_dispatcher(
                 pb = getattr(u_sess, "prop_breaker", None) if u_sess is not None else None
                 if pb is not None and hasattr(pb, "configure_daily_target"):
                     pb.configure_daily_target(t_usd, t_mode)
+                if session_manager is not None and hasattr(session_manager, "sync_daily_profit_target"):
+                    trail_pct = float(rc.get("daily_profit_trail_lock_pct", 0.75) or 0.75)
+                    session_manager.sync_daily_profit_target(t_usd, t_mode, trail_pct)
                 await cb.answer(f"Daily target saved: ${t_usd:.2f} ({t_mode})", show_alert=True)
             else:
                 await cb.answer("Failed to save daily target.", show_alert=True)

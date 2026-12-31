@@ -829,7 +829,7 @@ def create_v2_router(require_jwt: Callable[..., dict]) -> APIRouter:
             "min_confirmations": uni_min_confirmations,
             "mtf_snapshot": mtf_snap,
             "empirical_gating": repo.get_state(db, "empirical_gating_profile", None),
-            "scalp_trade": bool(ctrl.get("scalp_trade", getattr(cfg, "SCALP_TRADE_ENABLED", True))),
+            "scalp_trade": bool(ctrl.get("scalp_trade", getattr(cfg, "SCALP_TRADE_ENABLED", False))),
             "auto_be": bool(ctrl.get("auto_be", True)),
             "paused": bool(ctrl.get("paused", False)),
             "shadow": bool(ctrl.get("shadow", False)),

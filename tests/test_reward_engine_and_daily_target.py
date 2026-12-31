@@ -195,3 +195,94 @@ async def test_session_manager_sync_daily_target_and_api_reward_status(tmp_path:
             await app.state.session_manager.disconnect_user(uid)
         finally:
             sm_mod.CryptoExchangeAdapter = orig  # type: ignore[assignment]
+
+
+def test_prop_guard_adaptive_micro_floor_55_usd_vs_strict() -> None:
+    from core.prop_guard import PropFirmCircuitBreaker
+
+    # adaptive_micro_floor=True on $55.11 allows a valid -$3.50 Gold drawdown without false lock
+    cb_micro = PropFirmCircuitBreaker(max_daily_loss_pct=2.5, max_dd_pct=8.0, adaptive_micro_floor=True)
+    st0 = cb_micro.evaluate("2026-12-31", 55.11)
+    assert st0.effective_daily_limit_usd == pytest.approx(4.86)
+    assert st0.effective_dd_limit_usd == pytest.approx(8.64)
+    st_mid = cb_micro.evaluate("2026-12-31", 51.61)  # -$3.50
+    assert st_mid.locked is False
+    st_hit = cb_micro.evaluate("2026-12-31", 50.11)  # -$5.00 >= $4.86
+    assert st_hit.locked is True
+    assert st_hit.breach_kind == "DAILY_LOSS"
+
+    # Above $300 threshold, strict percentage applies even when adaptive_micro_floor=True
+    cb_std = PropFirmCircuitBreaker(max_daily_loss_pct=2.5, max_dd_pct=8.0, adaptive_micro_floor=True)
+    st_std = cb_std.evaluate("2026-12-31", 400.0)
+    assert st_std.effective_daily_limit_usd == pytest.approx(10.0)
+    assert st_std.effective_dd_limit_usd == pytest.approx(32.0)
+
+
+def test_meta_veto_from_dict_disables_under_sampled_models() -> None:
+    from core.quant_brain.meta_veto_filter import MetaVetoFilter
+
+    low_n = MetaVetoFilter.from_dict(
+        {"enabled": True, "threshold": 0.45, "report": {"train": {"base": {"trades": 66.0}}}}
+    )
+    assert low_n.enabled is False
+
+    high_n = MetaVetoFilter.from_dict(
+        {"enabled": True, "threshold": 0.45, "report": {"train": {"base": {"trades": 220.0}}}}
+    )
+    assert high_n.enabled is True
+
+
+@pytest.mark.asyncio
+async def test_telegram_dailytarget_confirm_syncs_session_manager(tmp_path: Path) -> None:
+    from bot.handlers import TwoStepConfirmManager, build_dispatcher
+
+    db = Database(tmp_path / "demo_tg_sync.db")
+    db.init_schema()
+    synced: list[tuple[float, str, float]] = []
+
+    class _FakeSM:
+        def get_session(self, _uid: int):
+            return None
+
+        def get_control_state(self, _uid: int):
+            return {}
+
+        def sync_daily_profit_target(self, target_usd: float, mode: str, trail_lock_pct: float = 0.75) -> int:
+            synced.append((target_usd, mode, trail_lock_pct))
+            return 1
+
+    mgr = TwoStepConfirmManager()
+    # Confirm token helper accepts registered actions; simulate SET_DAILY_TARGET directly
+    dp = build_dispatcher(
+        admin_id=805602761,
+        webapp_url="https://example.com",
+        confirm_mgr=mgr,
+        db=db,
+        session_manager=_FakeSM(),
+    )
+    # Locate registered callback handler for cfm:
+    cb_handler = None
+    for obs in dp.sub_routers[0].callback_query.handlers:
+        if getattr(obs.callback, "__name__", "") == "on_confirm":
+            cb_handler = obs.callback
+            break
+    assert cb_handler is not None
+    orig_confirm = mgr.confirm
+    mgr.confirm = lambda tok, user_id=None: "SET_DAILY_TARGET:25.00:TRAIL_LOCK"  # type: ignore[method-assign]
+    try:
+        answered: list[str] = []
+
+        class _FakeCB:
+            from_user = SimpleNamespace(id=805602761)
+            data = "cfm:deadbeef"
+
+            async def answer(self, text: str = "", show_alert: bool = False):
+                answered.append(text)
+
+        await cb_handler(_FakeCB())
+        assert synced == [(25.0, "TRAIL_LOCK", 0.75)]
+        assert repo.get_state(db, "risk_controls", {})["daily_profit_target_usd"] == 25.0
+        assert any("25.00" in a for a in answered)
+    finally:
+        mgr.confirm = orig_confirm  # type: ignore[method-assign]
+        db.close()

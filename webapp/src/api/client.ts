@@ -1542,7 +1542,56 @@ export const apiClient = {
         };
       };
       training_report_2020: Record<string, unknown> | null;
+      reward_engine?: {
+        score: number;
+        xp: number;
+        mode: string;
+        win_streak: number;
+        loss_streak: number;
+        total_wins: number;
+        total_losses: number;
+        total_be: number;
+        active_adjustments: {
+          risk_multiplier: number;
+          confluence_offset: number;
+          be_r_offset: number;
+          max_cost_r_offset: number;
+          quarantined_hours: number[];
+        };
+        quarantined_hours: number[];
+        recent_events?: {
+          ts_utc: number;
+          strategy_id: string;
+          r_multiple: number;
+          delta: number;
+          score_after: number;
+          mode_after: string;
+          diagnosis: string;
+          correction: string;
+        }[];
+      } | null;
+      entry_gate_diagnostics?: {
+        auto_trade: boolean;
+        scalp_trade: boolean;
+        shadow: boolean;
+        paused: boolean;
+        uni_mode: string;
+        trading_enabled: boolean;
+        prop_guard_locked: boolean;
+        prop_guard_reason: string | null;
+        last_auto_trade_skip_reason: string | null;
+        last_scalp_skip_reason: string | null;
+        active_timeframes: string[];
+        htf_warm_status: {
+          h4_warm: boolean;
+          d1_warm: boolean;
+        };
+      } | null;
     }>("/api/v2/brain/insights"),
+  resetRewardEngine: () =>
+    apiFetch<{ ok: boolean; reward_engine?: Record<string, unknown> }>("/api/v2/brain/reward/reset", {
+      method: "POST",
+    }),
   resetBrainMistakes: (key?: string) =>
     apiFetch<{ ok: boolean; cleared: number }>("/api/v2/brain/mistakes/reset", {
       method: "POST",

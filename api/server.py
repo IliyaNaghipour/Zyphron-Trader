@@ -101,7 +101,7 @@ from storage.db import Database
 from storage.drawings_repo import DrawingsRepository
 
 logger = logging.getLogger(__name__)
-DEFAULT_LIVE_ELIGIBLE_TFS: frozenset[str] = frozenset({"1H", "30m", "15m", "5m", "4H"})
+DEFAULT_LIVE_ELIGIBLE_TFS: frozenset[str] = frozenset({"1H", "30m", "15m"})
 PERMANENT_SHADOW_TFS: frozenset[str] = frozenset({"1D", "1W", "1M"})
 ENABLE_RANGE_SWEEP_LIVE: bool = False
 
@@ -363,6 +363,7 @@ def create_app(
             daily_profit_target_usd=cfg.DAILY_PROFIT_TARGET_USD,
             daily_profit_target_mode=cfg.DAILY_PROFIT_TARGET_MODE,
             daily_profit_trail_lock_pct=cfg.DAILY_PROFIT_TRAIL_LOCK_PCT,
+            adaptive_micro_floor=True,
         )
         saved_rc = repo.get_state(app.state.db, "risk_controls", None)
         if isinstance(saved_rc, dict):
@@ -2437,8 +2438,20 @@ def create_app(
                                     _spawn_bg(notifier.notify_health(f"⏱ [TIME_STOP] {sym_u} {norm_tf} #{op_ts.broker_position_id} closed after {max_hold} bars ({r_now_ts:+.2f}R)"))
             if os.environ.get("PYTEST_CURRENT_TEST") is not None:
                 return
+            approved_tfs = set(repo.get_state(app.state.db, "user_approved_live_tfs", None) or ())
+            if sym_u in auto_syms and norm_tf == "5m":
+                any_scalp_on = any(
+                    bool(_ctrl_sc.get("scalp_trade", cfg.SCALP_TRADE_ENABLED))
+                    for _uid_sc, _ad_sc, _fsm_sc, _pb_sc, _ctrl_sc, _pam_sc, _is_leg_sc in _iter_spot_targets()
+                )
+                if any_scalp_on:
+                    allow_scalp_exec = (
+                        _is_tf_graduated("5m", "PIP_SCALP") or ("5m" in approved_tfs)
+                    )
+                    _spawn_bg(_evaluate_scalp_strategy(sym_u, norm_tf, int(bar.ts_ms), allow_execute=allow_scalp_exec))
+                    if getattr(cfg, "ENABLE_V5_FAST_5M_TRIGGER", True):
+                        _spawn_bg(_evaluate_v5_fast_5m_trigger(sym_u, int(bar.ts_ms), allow_execute=True))
             if sym_u in auto_syms and norm_tf in auto_tfs:
-                approved_tfs = set(repo.get_state(app.state.db, "user_approved_live_tfs", None) or ())
                 allow_exec_tf = (
                     (norm_tf in DEFAULT_LIVE_ELIGIBLE_TFS and _is_tf_graduated(norm_tf, "PIP_UNIFIED"))
                     or (norm_tf in approved_tfs)
@@ -2453,14 +2466,6 @@ def create_app(
                                 rs_feats[-1], rs_feats[-2], timeframe=norm_tf, symbol=sym_u
                             )
                             app.state.range_sweep_eval = rs_ev.to_dict()
-                if norm_tf in ("1m", "5m"):
-                    allow_scalp_exec = (
-                        (norm_tf in DEFAULT_LIVE_ELIGIBLE_TFS and _is_tf_graduated(norm_tf, "PIP_SCALP"))
-                        or (norm_tf in approved_tfs)
-                    )
-                    _spawn_bg(_evaluate_scalp_strategy(sym_u, norm_tf, int(bar.ts_ms), allow_execute=allow_scalp_exec))
-                    if norm_tf == "5m" and getattr(cfg, "ENABLE_V5_FAST_5M_TRIGGER", True):
-                        _spawn_bg(_evaluate_v5_fast_5m_trigger(sym_u, int(bar.ts_ms), allow_execute=True))
                 if norm_tf == "4H":
                     bars_4h = mds.bars_by_symbol_tf.get(sym_u, {}).get("4H", [])
                     if len(bars_4h) >= 210:

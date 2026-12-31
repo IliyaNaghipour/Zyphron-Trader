@@ -192,6 +192,7 @@ class UserSessionManager:
                 daily_profit_target_usd=self.settings.DAILY_PROFIT_TARGET_USD,
                 daily_profit_target_mode=self.settings.DAILY_PROFIT_TARGET_MODE,
                 daily_profit_trail_lock_pct=self.settings.DAILY_PROFIT_TRAIL_LOCK_PCT,
+                adaptive_micro_floor=True,
             )
             saved_rc = repo.get_state(self.db, "risk_controls", None)
             if isinstance(saved_rc, dict):

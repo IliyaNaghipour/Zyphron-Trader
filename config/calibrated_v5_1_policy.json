@@ -13,7 +13,7 @@
     "1H",
     "4H"
   ],
-  "meta_veto_active_count": 4,
+  "meta_veto_active_count": 0,
   "timeframes": {
     "1m": {
       "strategy_id": "PIP_SCALP",
@@ -420,7 +420,7 @@
         "min_be_buffer_pts": 0.3,
         "enable_v5_entry_engine": false,
         "meta_veto_state": {
-          "enabled": true,
+          "enabled": false,
           "c_reg": 0.5,
           "threshold": 0.35,
           "weights": [
@@ -547,7 +547,7 @@
       },
       "meta_veto": {
         "status": "ACTIVE",
-        "enabled": true,
+        "enabled": false,
         "threshold": 0.35,
         "train": {
           "base": {
@@ -785,7 +785,7 @@
         "min_be_buffer_pts": 0.3,
         "enable_v5_entry_engine": false,
         "meta_veto_state": {
-          "enabled": true,
+          "enabled": false,
           "c_reg": 0.5,
           "threshold": 0.45,
           "weights": [
@@ -912,7 +912,7 @@
       },
       "meta_veto": {
         "status": "ACTIVE",
-        "enabled": true,
+        "enabled": false,
         "threshold": 0.45,
         "train": {
           "base": {
@@ -1147,7 +1147,7 @@
         "min_be_buffer_pts": 0.3,
         "enable_v5_entry_engine": false,
         "meta_veto_state": {
-          "enabled": true,
+          "enabled": false,
           "c_reg": 0.5,
           "threshold": 0.45,
           "weights": [
@@ -1274,7 +1274,7 @@
       },
       "meta_veto": {
         "status": "ACTIVE",
-        "enabled": true,
+        "enabled": false,
         "threshold": 0.45,
         "train": {
           "base": {
@@ -1511,7 +1511,7 @@
         "min_be_buffer_pts": 0.3,
         "enable_v5_entry_engine": false,
         "meta_veto_state": {
-          "enabled": true,
+          "enabled": false,
           "c_reg": 0.5,
           "threshold": 0.35,
           "weights": [
@@ -1638,7 +1638,7 @@
       },
       "meta_veto": {
         "status": "ACTIVE",
-        "enabled": true,
+        "enabled": false,
         "threshold": 0.35,
         "train": {
           "base": {
@@ -2678,7 +2678,9 @@
       "date_from": null,
       "date_to": null,
       "best_policy": {},
-      "meta_veto": {},
+      "meta_veto": {
+        "enabled": false
+      },
       "best_train": {},
       "best_val": {},
       "locked_holdout": {},

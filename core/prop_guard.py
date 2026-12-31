@@ -48,6 +48,7 @@ class PropFirmCircuitBreaker:
         daily_profit_target_usd: float = 0.0,
         daily_profit_target_mode: str = "HARD_STOP",
         daily_profit_trail_lock_pct: float = 0.75,
+        adaptive_micro_floor: bool = False,
     ) -> None:
         self.max_daily_loss_pct = float(max_daily_loss_pct)
         self.max_dd_pct = float(max_dd_pct)
@@ -58,6 +59,7 @@ class PropFirmCircuitBreaker:
         mode_u = (daily_profit_target_mode or "HARD_STOP").strip().upper()
         self.daily_profit_target_mode = mode_u if mode_u in VALID_DAILY_TARGET_MODES else "HARD_STOP"
         self.daily_profit_trail_lock_pct = max(0.25, min(0.95, float(daily_profit_trail_lock_pct)))
+        self.adaptive_micro_floor = bool(adaptive_micro_floor)
 
         self.day_utc: str = ""
         self.start_equity: float = 0.0
@@ -131,6 +133,19 @@ class PropFirmCircuitBreaker:
     def _effective_limits_usd(self) -> tuple[float, float]:
         daily_usd = (self.start_equity * self.max_daily_loss_pct) / 100.0 if self.start_equity > 0 else 0.0
         dd_usd = (self.peak_equity * self.max_dd_pct) / 100.0 if self.peak_equity > 0 else 0.0
+        if self.adaptive_micro_floor:
+            from core.adaptive_capital import compute_adaptive_capital_profile
+
+            if 0.0 < self.start_equity < 300.0:
+                prof = compute_adaptive_capital_profile(
+                    equity=self.start_equity, symbol="XAUUSD", sl_dist=3.0
+                )
+                daily_usd = max(daily_usd, round(prof.max_single_trade_risk_usd * 1.35, 2))
+            if 0.0 < self.peak_equity < 300.0:
+                prof_pk = compute_adaptive_capital_profile(
+                    equity=self.peak_equity, symbol="XAUUSD", sl_dist=3.0
+                )
+                dd_usd = max(dd_usd, round(prof_pk.max_single_trade_risk_usd * 2.40, 2))
         return daily_usd, dd_usd
 
     def _compute_realism_warning(self, base_eq: float) -> Optional[str]:

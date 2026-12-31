@@ -267,16 +267,25 @@ class MetaVetoFilter:
         }
 
     @classmethod
-    def from_dict(cls, data: dict[str, Any] | None) -> "MetaVetoFilter":
+    def from_dict(cls, data: dict[str, Any] | None, *, min_train_samples: int = 120) -> "MetaVetoFilter":
         if not isinstance(data, dict):
             return cls(enabled=False)
+        report = dict(data.get("report") or {})
+        enabled = bool(data.get("enabled", False))
+        train_n = float(
+            ((report.get("train") or {}).get("base") or {}).get("trades")
+            or report.get("train_samples")
+            or 0.0
+        )
+        if enabled and 0.0 < train_n < float(min_train_samples):
+            enabled = False
         return cls(
-            enabled=bool(data.get("enabled", False)),
+            enabled=enabled,
             c_reg=float(data.get("c_reg", 0.5)),
             threshold=float(data.get("threshold", 0.45)),
             weights=[float(x) for x in (data.get("weights") or [])],
             bias=float(data.get("bias", 0.0)),
             means=[float(x) for x in (data.get("means") or [])],
             stds=[float(x) for x in (data.get("stds") or [])],
-            report=dict(data.get("report") or {}),
+            report=report,
         )

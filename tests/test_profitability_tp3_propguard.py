@@ -45,6 +45,7 @@ def _feat(**overrides) -> QuantFeatureBar:
         sweep_dir=1,
         bos_dir=0,
         fvg_dir=1,
+        fvg_retest_dir=1,
         regime="TRENDING",
         htf_1h_trend=1,
         htf_4h_trend=1,

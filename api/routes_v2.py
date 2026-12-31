@@ -811,6 +811,14 @@ def create_v2_router(require_jwt: Callable[..., dict]) -> APIRouter:
                 h4_bars=sym_map_u.get("4H"),
                 d1_bars=sym_map_u.get("1D"),
             ).to_dict()
+        saved_uni = repo.get_state(db, "unified_settings", None)
+        uni_min_conf_raw = saved_uni.get("min_confirmations") if isinstance(saved_uni, dict) else None
+        if uni_min_conf_raw is None:
+            uni_min_conf_raw = getattr(cfg, "UNIFIED_MIN_CONFIRMATIONS", 3)
+        try:
+            uni_min_confirmations = max(1, min(5, int(uni_min_conf_raw)))
+        except (TypeError, ValueError):
+            uni_min_confirmations = 3
         return {
             "strategy_id": "PIP_UNIFIED",
             "symbol": sym_u,
@@ -818,6 +826,7 @@ def create_v2_router(require_jwt: Callable[..., dict]) -> APIRouter:
             "auto_trade": bool(ctrl.get("auto_trade", False)),
             "anti_hedge_locked": True,
             "mtf_mode": "STRICT",
+            "min_confirmations": uni_min_confirmations,
             "mtf_snapshot": mtf_snap,
             "empirical_gating": repo.get_state(db, "empirical_gating_profile", None),
             "scalp_trade": bool(ctrl.get("scalp_trade", getattr(cfg, "SCALP_TRADE_ENABLED", True))),
@@ -836,6 +845,30 @@ def create_v2_router(require_jwt: Callable[..., dict]) -> APIRouter:
             "module_stats": mod_stats,
             "calibration": cal_rep,
         }
+
+    @router.post("/unified/settings")
+    async def update_unified_settings(
+        request: Request,
+        _user: Annotated[dict, Depends(require_jwt)],
+    ) -> dict[str, Any]:
+        payload = await request.json()
+        if not isinstance(payload, dict) or "min_confirmations" not in payload:
+            raise HTTPException(status_code=400, detail="min_confirmations is required")
+        try:
+            raw = payload["min_confirmations"]
+            if isinstance(raw, bool):
+                raise ValueError("bool not allowed")
+            val = int(raw)
+        except (TypeError, ValueError) as exc:
+            raise HTTPException(status_code=400, detail="min_confirmations must be an integer between 1 and 5") from exc
+        if not (1 <= val <= 5):
+            raise HTTPException(status_code=400, detail="min_confirmations must be between 1 and 5")
+        db = request.app.state.db
+        prev = repo.get_state(db, "unified_settings", None)
+        next_settings = dict(prev) if isinstance(prev, dict) else {}
+        next_settings["min_confirmations"] = val
+        repo.set_state(db, "unified_settings", next_settings)
+        return {"ok": True, "min_confirmations": val}
 
     @router.get("/house-money")
     async def get_house_money(request: Request, user: Annotated[dict, Depends(require_jwt)]) -> dict[str, Any]:
@@ -2139,6 +2172,16 @@ def create_v2_router(require_jwt: Callable[..., dict]) -> APIRouter:
                 "effective_dd_limit_usd": st.effective_dd_limit_usd,
                 "locked": st.locked,
                 "lock_reason": st.lock_reason,
+                "daily_profit_usd": st.daily_profit_usd,
+                "daily_profit_pct": st.daily_profit_pct,
+                "daily_profit_target_usd": st.daily_profit_target_usd,
+                "daily_profit_target_mode": st.daily_profit_target_mode,
+                "daily_profit_peak_usd": st.daily_profit_peak_usd,
+                "daily_target_reached": st.daily_target_reached,
+                "daily_trail_floor_usd": st.daily_trail_floor_usd,
+                "daily_trail_lock_pct": st.daily_trail_lock_pct,
+                "profit_target_realism_warning": st.profit_target_realism_warning,
+                "risk_scale_multiplier": st.risk_scale_multiplier,
             }
         return {
             "env": env_lbl,
@@ -2520,5 +2563,316 @@ def create_v2_router(require_jwt: Callable[..., dict]) -> APIRouter:
         elif user.get("role") == "admin":
             repo.set_state(db, "control_state", request.app.state.control_state)
         return {"ok": True, "closed": closed_cnt, "trading_enabled": False}
+
+    @router.get("/chart/auto-analysis")
+    async def get_chart_auto_analysis(
+        request: Request,
+        user: Annotated[dict, Depends(require_jwt)],
+        symbol: str = "XAUUSD",
+        tf: str = "15m",
+    ) -> dict[str, Any]:
+        from core.strategy_engine import normalize_engine_tf
+        from core.structure_analyzer import build_auto_analysis_overlays
+
+        mds = request.app.state.market_data
+        sym_u = (symbol or "XAUUSD").strip().upper()
+        norm_tf = normalize_engine_tf(tf)
+        bars = mds.bars_by_symbol_tf.get(sym_u, {}).get(norm_tf, [])
+        if not bars:
+            bars = mds.bars_by_symbol_tf.get(sym_u, {}).get(norm_tf.lower(), [])
+        if not bars:
+            bars = mds.bars_by_symbol_tf.get(sym_u, {}).get(tf, [])
+        armed_dict: dict[str, Any] | None = None
+        v5_engs = getattr(request.app.state, "v5_entry_engines", None) or {}
+        eng = v5_engs.get((sym_u, norm_tf))
+        if eng is not None:
+            st = eng.get_active_setup(sym_u, norm_tf)
+            if st is not None:
+                armed_dict = st.to_dict()
+        return build_auto_analysis_overlays(bars[-1200:], symbol=sym_u, timeframe=norm_tf, armed_setup=armed_dict)
+
+    @router.get("/risk/controls")
+    async def get_risk_controls(
+        request: Request,
+        user: Annotated[dict, Depends(require_jwt)],
+    ) -> dict[str, Any]:
+        db = request.app.state.db
+        cfg = request.app.state.settings
+        adapter, _fsm, breaker, _ctrl, sess = _resolve_ctx(request, user)
+        saved = repo.get_state(db, "risk_controls", None)
+        rc = saved if isinstance(saved, dict) else {}
+        cur_eq = float(adapter.get_equity() or 0.0) if adapter is not None else 0.0
+        day_utc = datetime.now(timezone.utc).strftime("%Y-%m-%d")
+        pg = breaker.evaluate(day_utc, cur_eq) if (breaker is not None and cur_eq > 0) else None
+        return {
+            "daily_profit_target_usd": float(rc.get("daily_profit_target_usd", getattr(cfg, "DAILY_PROFIT_TARGET_USD", 0.0))),
+            "daily_profit_target_mode": str(rc.get("daily_profit_target_mode", getattr(cfg, "DAILY_PROFIT_TARGET_MODE", "HARD_STOP"))),
+            "daily_profit_trail_lock_pct": float(rc.get("daily_profit_trail_lock_pct", getattr(cfg, "DAILY_PROFIT_TRAIL_LOCK_PCT", 0.75))),
+            "max_single_trade_risk_pct": float(rc.get("max_single_trade_risk_pct", getattr(cfg, "PROP_MAX_SINGLE_TRADE_RISK_PCT", 3.0))),
+            "small_account_strict_skip": bool(rc.get("small_account_strict_skip", getattr(cfg, "SMALL_ACCOUNT_STRICT_SKIP", True))),
+            "max_consecutive_losses_session": int(rc.get("max_consecutive_losses_session", getattr(cfg, "MAX_CONSECUTIVE_LOSSES_SESSION", 3))),
+            "auto_be_min_r": float(rc.get("auto_be_min_r", getattr(cfg, "AUTO_BE_MIN_R", 1.0))),
+            "current_equity": round(cur_eq, 2),
+            "daily_profit_usd": pg.daily_profit_usd if pg else 0.0,
+            "daily_profit_pct": pg.daily_profit_pct if pg else 0.0,
+            "daily_target_reached": pg.daily_target_reached if pg else False,
+            "daily_trail_floor_usd": pg.daily_trail_floor_usd if pg else 0.0,
+            "profit_target_realism_warning": pg.profit_target_realism_warning if pg else None,
+            "locked": pg.locked if pg else False,
+            "lock_reason": pg.lock_reason if pg else None,
+            "env": sess.env if sess is not None else cfg.PIP_ENV,
+        }
+
+    @router.post("/risk/controls")
+    async def update_risk_controls(
+        request: Request,
+        user: Annotated[dict, Depends(require_jwt)],
+    ) -> dict[str, Any]:
+        payload = await request.json()
+        if not isinstance(payload, dict):
+            raise HTTPException(status_code=400, detail="JSON object required")
+        db = request.app.state.db
+        cfg = request.app.state.settings
+        prev = repo.get_state(db, "risk_controls", None)
+        rc = dict(prev) if isinstance(prev, dict) else {}
+
+        if "daily_profit_target_usd" in payload:
+            v = float(payload["daily_profit_target_usd"])
+            if not (0.0 <= v <= 100_000.0):
+                raise HTTPException(status_code=400, detail="daily_profit_target_usd must be in [0, 100000]")
+            rc["daily_profit_target_usd"] = round(v, 2)
+        if "daily_profit_target_mode" in payload:
+            m = str(payload["daily_profit_target_mode"]).strip().upper()
+            if m not in ("HARD_STOP", "TRAIL_LOCK"):
+                raise HTTPException(status_code=400, detail="daily_profit_target_mode must be HARD_STOP or TRAIL_LOCK")
+            rc["daily_profit_target_mode"] = m
+        if "daily_profit_trail_lock_pct" in payload:
+            p = float(payload["daily_profit_trail_lock_pct"])
+            if not (0.25 <= p <= 0.95):
+                raise HTTPException(status_code=400, detail="daily_profit_trail_lock_pct must be in [0.25, 0.95]")
+            rc["daily_profit_trail_lock_pct"] = round(p, 2)
+        if "max_single_trade_risk_pct" in payload:
+            r = float(payload["max_single_trade_risk_pct"])
+            if not (0.25 <= r <= 10.0):
+                raise HTTPException(status_code=400, detail="max_single_trade_risk_pct must be in [0.25, 10.0]")
+            rc["max_single_trade_risk_pct"] = round(r, 2)
+        if "small_account_strict_skip" in payload:
+            rc["small_account_strict_skip"] = bool(payload["small_account_strict_skip"])
+        if "max_consecutive_losses_session" in payload:
+            k = int(payload["max_consecutive_losses_session"])
+            if not (1 <= k <= 10):
+                raise HTTPException(status_code=400, detail="max_consecutive_losses_session must be in [1, 10]")
+            rc["max_consecutive_losses_session"] = k
+        if "auto_be_min_r" in payload:
+            b = float(payload["auto_be_min_r"])
+            if not (0.5 <= b <= 2.5):
+                raise HTTPException(status_code=400, detail="auto_be_min_r must be in [0.5, 2.5]")
+            rc["auto_be_min_r"] = round(b, 2)
+
+        repo.set_state(db, "risk_controls", rc)
+        eff_target_usd = float(rc.get("daily_profit_target_usd", getattr(cfg, "DAILY_PROFIT_TARGET_USD", 0.0)))
+        eff_target_mode = str(rc.get("daily_profit_target_mode", getattr(cfg, "DAILY_PROFIT_TARGET_MODE", "HARD_STOP")))
+        eff_trail_pct = float(rc.get("daily_profit_trail_lock_pct", getattr(cfg, "DAILY_PROFIT_TRAIL_LOCK_PCT", 0.75)))
+        sm_rc = getattr(request.app.state, "session_manager", None)
+        if sm_rc is not None and hasattr(sm_rc, "sync_daily_profit_target"):
+            sm_rc.sync_daily_profit_target(eff_target_usd, eff_target_mode, eff_trail_pct)
+        adapter, _fsm, breaker, _ctrl, sess = _resolve_ctx(request, user)
+        if breaker is not None:
+            breaker.configure_daily_target(eff_target_usd, eff_target_mode, eff_trail_pct)
+            cur_eq = float(adapter.get_equity() or 0.0) if adapter is not None else 0.0
+            day_utc = datetime.now(timezone.utc).strftime("%Y-%m-%d")
+            pg = breaker.evaluate(day_utc, cur_eq) if cur_eq > 0 else None
+            if sess is not None and getattr(sess, "connection_id", None) is not None:
+                brokers_repo.set_user_state(db, int(sess.user_id), "prop_guard_state", breaker.export_state())
+            else:
+                repo.set_state(db, "prop_guard_target_state", breaker.export_state())
+        else:
+            pg = None
+        return {
+            "ok": True,
+            **rc,
+            "daily_profit_usd": pg.daily_profit_usd if pg else 0.0,
+            "daily_target_reached": pg.daily_target_reached if pg else False,
+            "profit_target_realism_warning": pg.profit_target_realism_warning if pg else None,
+            "locked": pg.locked if pg else False,
+            "lock_reason": pg.lock_reason if pg else None,
+        }
+
+    @router.get("/brain/insights")
+    async def get_brain_insights(
+        request: Request,
+        user: Annotated[dict, Depends(require_jwt)],
+    ) -> dict[str, Any]:
+        from fundamental.macro_proxies import compute_oil_gold_metrics
+
+        db = request.app.state.db
+        ol = getattr(request.app.state, "online_learner", None)
+        mistakes = ol.get_mistake_insights() if ol is not None and hasattr(ol, "get_mistake_insights") else {
+            "total_fingerprints": 0,
+            "total_excursion_samples": 0,
+            "blocked_patterns": [],
+            "throttled_patterns": [],
+            "lessons": [],
+        }
+
+        # Real Oil/Gold intermarket calculation strictly from broker feed bars (with 15m->1H causal resample fallback)
+        from backtest.iterative_trainer_2020 import resample_ohlcv_bars
+        from core.quant_brain.feature_engine import extract_quant_features
+
+        mds = request.app.state.market_data
+        oil_candidates = ("USOIL", "UKBRENT", "USCRUDE", "WTI", "XTIUSD", "UKOIL", "BRENT")
+        oil_info: dict[str, Any] = {"available": False, "source": "UNAVAILABLE"}
+        gold_map = mds.bars_by_symbol_tf.get("XAUUSD", {})
+        gold_1h = gold_map.get("1H", []) or gold_map.get("1h", [])
+        if len(gold_1h) < 6:
+            gold_15m = gold_map.get("15m", [])
+            if gold_15m:
+                gold_1h = resample_ohlcv_bars(gold_15m[-400:], "1H")
+        oil_sym = next((s for s in oil_candidates if s in mds.bars_by_symbol_tf), None)
+        oil_1h_bars: list[Any] = []
+        if oil_sym and gold_1h:
+            omap = mds.bars_by_symbol_tf[oil_sym]
+            oil_1h_bars = omap.get("1H", []) or omap.get("1h", [])
+            if len(oil_1h_bars) < 6:
+                oil_15m = omap.get("15m", [])
+                if oil_15m:
+                    oil_1h_bars = resample_ohlcv_bars(oil_15m[-400:], "1H")
+            if len(oil_1h_bars) >= 6 and len(gold_1h) >= 6:
+                om = compute_oil_gold_metrics([b.close for b in gold_1h], [b.close for b in oil_1h_bars])
+                oil_info = {
+                    "available": om.available,
+                    "source": oil_sym,
+                    "gold_oil_ratio": om.gold_oil_ratio,
+                    "gold_oil_ratio_z": om.gold_oil_ratio_z,
+                    "oil_chg_5d_pct": om.oil_chg_5d_pct,
+                    "oil_intraday_pct": om.oil_intraday_pct,
+                    "oil_gold_corr_20": om.oil_gold_corr_20,
+                    "regime": om.regime,
+                    "oil_macro_bias": om.oil_macro_bias,
+                }
+
+        # Real-data Bull/Bear Market Index (0-100) from XAUUSD MTF + Structure + RSI + Macro/Oil
+        bull_bear: dict[str, Any] = {
+            "available": False,
+            "score": 50.0,
+            "label": "Mild Bear",
+            "fa_label": "خنثی / متعادل",
+            "symbol": "XAUUSD",
+        }
+        g_15m = gold_map.get("15m", [])
+        if len(g_15m) >= 210:
+            feats_bb = extract_quant_features(
+                g_15m[-280:],
+                h1_bars=gold_map.get("1H"),
+                h4_bars=gold_map.get("4H"),
+                d1_bars=gold_map.get("1D"),
+                oil_bars=oil_1h_bars if len(oil_1h_bars) >= 6 else None,
+            )
+            if feats_bb:
+                last_f = feats_bb[-1]
+                mtf_s = max(0.0, min(100.0, (float(last_f.mtf_consensus_score) + 100.0) / 2.0))
+                struct_s = max(0.0, min(100.0, 50.0 + float(last_f.struct_bias) * 30.0 + float(last_f.ema_trend) * 20.0))
+                mom_s = max(0.0, min(100.0, float(last_f.rsi14)))
+                macro_snap = getattr(request.app.state, "macro_snapshot", None) or {}
+                raw_macro = float(macro_snap.get("macro_score", 0.0) or 0.0)
+                raw_oil = float(oil_info.get("oil_macro_bias", 0.0) or 0.0) if oil_info.get("available") else 0.0
+                macro_oil_s = max(0.0, min(100.0, 50.0 + (raw_macro * 0.5 + raw_oil * 0.3)))
+                score = round(max(0.0, min(100.0, 0.45 * mtf_s + 0.25 * struct_s + 0.15 * mom_s + 0.15 * macro_oil_s)), 1)
+                if score < 20.0:
+                    lbl_en, lbl_fa = "Strong Bear", "نزولی شدید"
+                elif score < 40.0:
+                    lbl_en, lbl_fa = "Bear", "نزولی"
+                elif score < 60.0:
+                    lbl_en, lbl_fa = "Mild Bear", "متعادل"
+                elif score < 80.0:
+                    lbl_en, lbl_fa = "Mild Bull", "صعودی ملایم"
+                else:
+                    lbl_en, lbl_fa = "Bull", "صعودی قوی"
+                bull_bear = {
+                    "available": True,
+                    "score": score,
+                    "label": lbl_en,
+                    "fa_label": lbl_fa,
+                    "symbol": "XAUUSD",
+                    "components": {
+                        "mtf": round(mtf_s, 1),
+                        "structure": round(struct_s, 1),
+                        "momentum": round(mom_s, 1),
+                        "macro_oil": round(macro_oil_s, 1),
+                    },
+                }
+
+        train_rep = repo.get_state(db, "iterative_training_report_2020", None)
+        _ad_d, fsm_d, pb_d, ctrl_d, sess_d = _resolve_ctx(request, user)
+        rw_d = (getattr(sess_d, "reward_engine", None) if (sess_d is not None and getattr(sess_d, "connection_id", None) is not None) else None) or getattr(request.app.state, "reward_engine", None)
+        mode_map_d = repo.get_state(db, "strategy_modes", {})
+        cfg_d = getattr(request.app.state, "settings", None)
+        entry_diag = {
+            "auto_trade": bool(ctrl_d.get("auto_trade", False)) if isinstance(ctrl_d, dict) else False,
+            "scalp_trade": bool(ctrl_d.get("scalp_trade", False)) if isinstance(ctrl_d, dict) else False,
+            "shadow": bool(ctrl_d.get("shadow", True)) if isinstance(ctrl_d, dict) else True,
+            "paused": bool(ctrl_d.get("paused", False)) if isinstance(ctrl_d, dict) else False,
+            "uni_mode": mode_map_d.get("PIP_UNIFIED", "SHADOW") if isinstance(mode_map_d, dict) else "SHADOW",
+            "trading_enabled": bool(getattr(fsm_d, "trading_enabled", False)) if fsm_d is not None else False,
+            "prop_guard_locked": bool(getattr(pb_d, "locked", False)) if pb_d is not None else False,
+            "prop_guard_reason": getattr(pb_d, "lock_reason", None) if pb_d is not None else None,
+            "last_auto_trade_skip_reason": getattr(request.app.state, "last_auto_trade_skip_reason", None),
+            "last_scalp_skip_reason": getattr(request.app.state, "last_scalp_skip_reason", None),
+            "active_timeframes": list(getattr(cfg_d, "AUTO_TRADE_TIMEFRAMES", ("15m", "30m", "1H"))),
+            "htf_warm_status": {
+                "h4_warm": bool((getattr(request.app.state, "unified_eval", None) or {}).get("htf_4h_trend", 0) != 0),
+                "d1_warm": bool((getattr(request.app.state, "unified_eval", None) or {}).get("htf_d1_trend", 0) != 0),
+            },
+        }
+        return {
+            "mistake_memory": mistakes,
+            "reward_engine": rw_d.status_dict() if rw_d is not None and hasattr(rw_d, "status_dict") else None,
+            "entry_gate_diagnostics": entry_diag,
+            "oil_gold_macro": oil_info,
+            "bull_bear_index": bull_bear,
+            "training_report_2020": train_rep if isinstance(train_rep, dict) else None,
+        }
+
+    @router.get("/brain/status")
+    async def get_brain_status(
+        request: Request,
+        user: Annotated[dict, Depends(require_jwt)],
+    ) -> dict[str, Any]:
+        return await get_brain_insights(request, user)
+
+    @router.post("/brain/reward/reset")
+    async def reset_brain_reward(
+        request: Request,
+        user: Annotated[dict, Depends(require_jwt)],
+    ) -> dict[str, Any]:
+        _ad_r, _fsm_r, _pb_r, _ctrl_r, sess_r = _resolve_ctx(request, user)
+        if sess_r is not None and getattr(sess_r, "connection_id", None) is not None and getattr(sess_r, "reward_engine", None) is not None:
+            sess_r.reward_engine.reset()
+            brokers_repo.set_user_state(request.app.state.db, int(sess_r.user_id), "reward_engine_state", sess_r.reward_engine.export_state())
+            return {"ok": True, "reward_engine": sess_r.reward_engine.status_dict()}
+        rw = getattr(request.app.state, "reward_engine", None)
+        if rw is None or not hasattr(rw, "reset"):
+            return {"ok": False}
+        rw.reset()
+        repo.set_state(request.app.state.db, "reward_engine_state", rw.export_state())
+        return {"ok": True, "reward_engine": rw.status_dict()}
+
+    @router.post("/brain/mistakes/reset")
+    async def reset_brain_mistakes(
+        request: Request,
+        user: Annotated[dict, Depends(require_jwt)],
+    ) -> dict[str, Any]:
+        payload = {}
+        try:
+            payload = await request.json()
+        except Exception:
+            payload = {}
+        key = payload.get("key") if isinstance(payload, dict) else None
+        ol = getattr(request.app.state, "online_learner", None)
+        if ol is None or not hasattr(ol, "reset_mistake_memory"):
+            return {"ok": False, "cleared": 0}
+        cleared = ol.reset_mistake_memory(str(key) if key else None)
+        repo.set_state(request.app.state.db, "online_learner_state", ol.export_state())
+        return {"ok": True, "cleared": cleared}
 
     return router

@@ -104,12 +104,12 @@ def test_scalp_strategy_session_regime_and_spread_gates() -> None:
     strat = GoldScalpStrategy()
     prev = _feat(low=2649.5, close=2650.5, atr14=2.5)
 
-    # Illiquid hour still runs first
+    # Outside peak killzone runs first in V3
     ev_hr = strat.evaluate(_feat(utc_hour=22, session="OFF", atr14=2.5), prev)
     assert ev_hr.direction == 0
-    assert ev_hr.filter_reason is not None and "SCALP_ILLIQUID_HOUR" in ev_hr.filter_reason
+    assert ev_hr.filter_reason is not None and "SCALP_OUTSIDE_KILLZONE" in ev_hr.filter_reason
 
-    # OFF / ASIA blocked inside liquid hours
+    # OFF / ASIA blocked inside peak killzone hours
     ev_off = strat.evaluate(_feat(utc_hour=10, session="OFF", atr14=2.5), prev)
     assert ev_off.direction == 0
     assert ev_off.filter_reason == "SCALP_OFF_SESSION:OFF"
@@ -118,16 +118,20 @@ def test_scalp_strategy_session_regime_and_spread_gates() -> None:
     assert ev_asia.direction == 0
     assert ev_asia.filter_reason == "SCALP_OFF_SESSION:ASIA"
 
-    # LONDON + TRENDING gated by empirical rule
-    ev_ldn_tr = strat.evaluate(
+    # Optional LONDON + TRENDING gate works when explicitly enabled
+    ev_ldn_tr = GoldScalpStrategy(block_trending_london=True).evaluate(
         _feat(utc_hour=10, session="LONDON", regime="TRENDING", atr14=2.5, open=2650.0, close=2652.0),
         prev,
     )
     assert ev_ldn_tr.direction == 0
     assert ev_ldn_tr.filter_reason == "SCALP_GATED_LONDON_TRENDING"
 
-    # LONDON + RANGING BB MR still allowed
-    ev_ldn_rng = strat.evaluate(
+    # BB MR disabled by default in V3; works when explicitly opted in
+    ev_ldn_rng = GoldScalpStrategy(
+        enable_bb_mr=True,
+        allowed_regimes=("TRENDING", "VOLATILE", "RANGING"),
+        min_mtf_consensus=0.0,
+    ).evaluate(
         _feat(
             utc_hour=10,
             session="LONDON",
@@ -135,17 +139,28 @@ def test_scalp_strategy_session_regime_and_spread_gates() -> None:
             bb_pos=-0.88,
             rsi14=30.0,
             atr14=2.5,
+            htf_15m_trend=1,
             htf_1h_trend=0,
             htf_4h_trend=0,
+            mtf_consensus_score=0.0,
+            sweep_dir=0,
+            wick_sweep_dir=0,
+            range_pos=0.18,
+            range_zone="DISCOUNT",
+            is_mid_range=False,
         ),
         prev,
     )
     assert ev_ldn_rng.direction == 1
     assert ev_ldn_rng.setup_name == "SCALP_BB_MR"
 
-    # Wide spread vs ATR blocked; tight spread allowed
+    # Wide spread vs ATR blocked (> 0.06 * ATR); tight spread allowed at Discount
     ev_wide = strat.evaluate(
-        _feat(utc_hour=14, session="NEWYORK", atr14=2.5, open=2650.0, close=2652.0),
+        _feat(
+            utc_hour=14, session="NEWYORK", atr14=2.5, open=2650.0, close=2652.0,
+            range_pos=0.22, range_zone="DISCOUNT", is_mid_range=False,
+            wick_ratio_lower=0.50, htf_15m_trend=1, htf_15m_warm=True, mtf_consensus_score=80.0,
+        ),
         prev,
         spread_pts=0.50,
     )
@@ -153,9 +168,13 @@ def test_scalp_strategy_session_regime_and_spread_gates() -> None:
     assert ev_wide.filter_reason is not None and ev_wide.filter_reason.startswith("SCALP_WIDE_SPREAD:")
 
     ev_tight = strat.evaluate(
-        _feat(utc_hour=14, session="NEWYORK", atr14=2.5, open=2650.0, close=2652.0),
+        _feat(
+            utc_hour=14, session="NEWYORK", atr14=2.5, open=2650.0, close=2652.0,
+            range_pos=0.22, range_zone="DISCOUNT", is_mid_range=False,
+            wick_ratio_lower=0.50, htf_15m_trend=1, htf_15m_warm=True, mtf_consensus_score=80.0,
+        ),
         prev,
-        spread_pts=0.25,
+        spread_pts=0.10,
     )
     assert ev_tight.direction == 1
 

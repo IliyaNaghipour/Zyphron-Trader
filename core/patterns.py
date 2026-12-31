@@ -150,6 +150,14 @@ class FlagSignal:
     channel_bottom: float = 0.0
     breakout_confirm: bool = False
     volume_confirm: bool = False
+    pole_start_idx: int = 0
+    pole_end_idx: int = 0
+    channel_start_idx: int = 0
+    channel_top_start: float = 0.0
+    channel_top_end: float = 0.0
+    channel_bot_start: float = 0.0
+    channel_bot_end: float = 0.0
+    channel_slope: float = 0.0
 
 
 class FlagDetector:
@@ -181,14 +189,25 @@ class FlagDetector:
         if atr_val is None or atr_val <= 0 or bar_idx < self.min_cons_bars + 6:
             return FlagSignal()
         cons_bars = min(5, self.max_cons_bars)
-        pole_end = bar_idx - cons_bars - 1
+        c_start = bar_idx - cons_bars
+        pole_end = c_start - 1
         pole_start = max(0, pole_end - 5)
         pole_up = closes[pole_end] - closes[pole_start]
         pole_dn = closes[pole_start] - closes[pole_end]
 
-        cons_hi = max(highs[bar_idx - cons_bars:bar_idx])
-        cons_lo = min(lows[bar_idx - cons_bars:bar_idx])
+        seg_hi = highs[c_start:bar_idx]
+        seg_lo = lows[c_start:bar_idx]
+        cons_hi = max(seg_hi)
+        cons_lo = min(seg_lo)
         cons_rng = cons_hi - cons_lo
+
+        # Sloped channel endpoints for chart auto-drawing (first half vs second half of consolidation)
+        half = max(1, len(seg_hi) // 2)
+        top_start = max(seg_hi[:half])
+        top_end = max(seg_hi[half:]) if seg_hi[half:] else top_start
+        bot_start = min(seg_lo[:half])
+        bot_end = min(seg_lo[half:]) if seg_lo[half:] else bot_start
+        slope = ((top_end + bot_end) * 0.5 - (top_start + bot_start) * 0.5) / max(1, cons_bars - 1)
 
         avg_vol = sum(volumes[max(0, bar_idx - 20):bar_idx]) / max(1, min(20, bar_idx))
         vol_ok = volumes[bar_idx] >= avg_vol if avg_vol > 0 else True
@@ -205,6 +224,14 @@ class FlagDetector:
                     channel_bottom=cons_lo,
                     breakout_confirm=True,
                     volume_confirm=vol_ok,
+                    pole_start_idx=pole_start,
+                    pole_end_idx=pole_end,
+                    channel_start_idx=c_start,
+                    channel_top_start=top_start,
+                    channel_top_end=top_end,
+                    channel_bot_start=bot_start,
+                    channel_bot_end=bot_end,
+                    channel_slope=slope,
                 )
 
         if pole_dn > atr_val * self.pole_atr and pole_dn > 0:
@@ -219,6 +246,14 @@ class FlagDetector:
                     channel_bottom=cons_lo,
                     breakout_confirm=True,
                     volume_confirm=vol_ok,
+                    pole_start_idx=pole_start,
+                    pole_end_idx=pole_end,
+                    channel_start_idx=c_start,
+                    channel_top_start=top_start,
+                    channel_top_end=top_end,
+                    channel_bot_start=bot_start,
+                    channel_bot_end=bot_end,
+                    channel_slope=slope,
                 )
 
         return FlagSignal()

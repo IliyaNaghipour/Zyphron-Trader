@@ -37,7 +37,7 @@ from storage.db import Database
 
 logger = logging.getLogger(__name__)
 
-DEFAULT_SYMBOLS = ("XAUUSD", "XAGUSD", "EURUSD", "GBPUSD", "USDJPY")
+DEFAULT_SYMBOLS = ("XAUUSD", "XAGUSD", "EURUSD", "GBPUSD", "USDJPY", "UKBRENT")
 EXECUTION_TYPE_ORDER_FILLED = 3
 TRADE_SIDE_BUY = 1
 TRADE_SIDE_SELL = 2

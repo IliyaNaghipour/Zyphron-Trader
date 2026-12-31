@@ -3,7 +3,9 @@
 import asyncio
 import contextlib
 import html
+import json
 import logging
+import math
 import os
 import secrets
 import socket
@@ -47,16 +49,24 @@ from brokers.ctrader_oauth import OAuthTokenManager, build_authorize_url, exchan
 from brokers.ctrader_scaling import split_two_legs
 from brokers.session_manager import UserSessionManager
 from config.settings import Settings
+from core.adaptive_capital import compute_adaptive_capital_profile
 from core.drawing_alert_engine import DrawingAlertEngine, DrawingAlertSpec
 from core.execution_fsm import ExecutionFSM, make_client_order_id
 from core.execution_service import resolve_exit_reference_price
 from core.house_money import HouseMoneyManager
 from core.indicators import tv_atr
-from core.microstructure import check_opening_range_blackout, check_spread_guard, check_weekend_guard
+from core.microstructure import (
+    check_opening_range_blackout,
+    check_rollover_blackout,
+    check_spread_guard,
+    check_triple_swap_guard,
+    check_weekend_guard,
+)
 from core.models import Signal
 from core.portfolio_risk import (
     OpenExposure,
     PortfolioRiskManager,
+    atr_volatility_scale,
     compute_real_be_buffer,
     find_opposite_pending_ids,
     is_position_risk_free,
@@ -70,8 +80,15 @@ from core.quant_brain import (
     UnifiedConfluenceStrategy,
     extract_quant_features,
 )
+from core.quant_brain.meta_veto_filter import MetaVetoFilter, extract_meta_features
+from core.quant_brain.online_learner import TradeMistakeFingerprint
+from core.quant_brain.range_sweep_strategy import RangeSweepStrategy
 from core.quant_brain.scalp_strategy import GoldScalpStrategy
+from core.quant_brain.structure_entry_engine import DualPathEntryEngine, get_v5_profile
+from core.quant_brain.swing_strategy import StructuralSwingStrategy
 from core.risk_calculator import compute_fx_quote_to_acct, get_symbol_meta
+from core.risk_engine import RiskEngine
+from core.reward_engine import RewardSelfCorrectionEngine
 from core.sessions import in_rollover_blackout
 from core.strategy_engine import ALL_TIMEFRAMES, MarketSnapshot, SingleEngineOrchestrator, normalize_engine_tf, should_time_stop
 from fundamental.macro_scorer import evaluate_news_guard
@@ -84,7 +101,29 @@ from storage.db import Database
 from storage.drawings_repo import DrawingsRepository
 
 logger = logging.getLogger(__name__)
-WATCHED_SYMBOLS: tuple[str, ...] = ("XAUUSD", "XAGUSD", "EURUSD", "GBPUSD", "USDJPY")
+DEFAULT_LIVE_ELIGIBLE_TFS: frozenset[str] = frozenset({"1H", "30m", "15m", "5m", "4H"})
+PERMANENT_SHADOW_TFS: frozenset[str] = frozenset({"1D", "1W", "1M"})
+ENABLE_RANGE_SWEEP_LIVE: bool = False
+
+
+def evaluate_tf_equity_viability(
+    tf_key: str,
+    account_equity: float,
+    graduated: bool,
+    min_map: dict[str, float] | None = None,
+) -> tuple[bool, str, float]:
+    """Guard 0 (Equity Viability Guard): returns (live_allowed, effective_mode, min_required_equity)."""
+    norm_tf = normalize_engine_tf(tf_key)
+    defaults = {"5m": 500.0, "15m": 500.0, "30m": 750.0, "1H": 1000.0, "4H": 2000.0}
+    eff_map = min_map if min_map else defaults
+    min_req = float(eff_map.get(norm_tf, defaults.get(norm_tf, 500.0)))
+    if not graduated:
+        return False, "SHADOW", min_req
+    if account_equity > 0.0 and account_equity < min_req:
+        return False, "SHADOW_EQUITY_GUARD", min_req
+    return True, "LIVE", min_req
+WATCHED_SYMBOLS: tuple[str, ...] = ("XAUUSD", "XAGUSD", "EURUSD", "GBPUSD", "USDJPY", "UKBRENT")
+OIL_SYMBOL_CANDIDATES: tuple[str, ...] = ("USOIL", "UKBRENT", "USCRUDE", "WTI", "XTIUSD", "UKOIL", "BRENT")
 
 
 def calc_unrealized_pnl(
@@ -259,6 +298,20 @@ def create_app(
         app.state.db.init_schema()
         if admin_id > 0:
             brokers_repo.upsert_user(app.state.db, admin_id, role="admin", is_approved=True)
+        # Auto-seed calibrated V5.1 policy (fallback to V4) & MetaVeto weights on fresh DBs
+        if repo.get_state(app.state.db, "iterative_training_report_2020", None) is None:
+            from pathlib import Path as _Path
+
+            v51_pol_path = _Path("config/calibrated_v5_1_policy.json")
+            pol_path = v51_pol_path if v51_pol_path.exists() else _Path("config/calibrated_v4_policy.json")
+            if pol_path.exists():
+                try:
+                    pol_payload = json.loads(pol_path.read_text(encoding="utf-8"))
+                    if isinstance(pol_payload, dict) and isinstance(pol_payload.get("timeframes"), dict):
+                        repo.set_state(app.state.db, "iterative_training_report_2020", pol_payload)
+                        logger.info("Auto-seeded calibrated policies from %s", pol_path)
+                except Exception as exc:
+                    logger.exception("Failed to auto-seed calibrated policies from %s: %s", pol_path, exc)
 
         saved_ctrl = repo.get_state(
             app.state.db,
@@ -269,7 +322,7 @@ def create_app(
                 "auto_trade": False,
                 "scalp_trade": False,
                 "auto_be": True,
-                "trailing_sl": False,
+                "trailing_sl": True,
             },
         )
         ctrl_dict = saved_ctrl if isinstance(saved_ctrl, dict) else {}
@@ -281,7 +334,7 @@ def create_app(
         else:
             ctrl_dict.setdefault("auto_trade", False)
         ctrl_dict.setdefault("auto_be", True)
-        ctrl_dict.setdefault("trailing_sl", False)
+        ctrl_dict.setdefault("trailing_sl", True)
         ctrl_dict.setdefault("scalp_trade", bool(cfg.SCALP_TRADE_ENABLED))
         app.state.control_state = ctrl_dict
 
@@ -307,9 +360,20 @@ def create_app(
             min_daily_loss_usd=cfg.PROP_MIN_DAILY_LOSS_USD,
             min_max_dd_usd=cfg.PROP_MIN_MAX_DD_USD,
             small_account_threshold_usd=cfg.PROP_SMALL_ACCOUNT_THRESHOLD_USD,
+            daily_profit_target_usd=cfg.DAILY_PROFIT_TARGET_USD,
+            daily_profit_target_mode=cfg.DAILY_PROFIT_TARGET_MODE,
+            daily_profit_trail_lock_pct=cfg.DAILY_PROFIT_TRAIL_LOCK_PCT,
         )
+        saved_rc = repo.get_state(app.state.db, "risk_controls", None)
+        if isinstance(saved_rc, dict):
+            prop_breaker.configure_daily_target(
+                float(saved_rc.get("daily_profit_target_usd", cfg.DAILY_PROFIT_TARGET_USD) or 0.0),
+                str(saved_rc.get("daily_profit_target_mode", cfg.DAILY_PROFIT_TARGET_MODE) or "HARD_STOP"),
+                float(saved_rc.get("daily_profit_trail_lock_pct", cfg.DAILY_PROFIT_TRAIL_LOCK_PCT) or 0.75),
+            )
         today_utc = datetime.now(timezone.utc).strftime("%Y-%m-%d")
         saved_risk = quant_repo.get_daily_risk_state(app.state.db, today_utc)
+        saved_target_st = repo.get_state(app.state.db, "prop_guard_target_state", None)
         if saved_risk is not None:
             prop_breaker.load_state(
                 day_utc=str(saved_risk["day_utc"]),
@@ -317,14 +381,23 @@ def create_app(
                 peak_equity=float(saved_risk["peak_equity"]),
                 locked=bool(saved_risk["locked"]),
                 lock_reason=saved_risk.get("lock_reason"),
+                daily_profit_peak_usd=float(saved_target_st.get("daily_profit_peak_usd", 0.0)) if isinstance(saved_target_st, dict) and saved_target_st.get("day_utc") == str(saved_risk["day_utc"]) else 0.0,
+                daily_target_reached=bool(saved_target_st.get("daily_target_reached", False)) if isinstance(saved_target_st, dict) and saved_target_st.get("day_utc") == str(saved_risk["day_utc"]) else False,
             )
         app.state.pos_auto_mgr = pos_auto_mgr
         app.state.prop_breaker = prop_breaker
+        app.state.swing_eval = None
+        app.state.oil_macro_snapshot = {"available": False, "source": "UNAVAILABLE"}
         online_learner = OnlineAdaptiveLearner()
         saved_ol = repo.get_state(app.state.db, "online_learner_state", None)
         if saved_ol:
             online_learner.load_state(saved_ol)
         app.state.online_learner = online_learner
+        reward_engine = RewardSelfCorrectionEngine()
+        saved_rw = repo.get_state(app.state.db, "reward_engine_state", None)
+        if isinstance(saved_rw, dict):
+            reward_engine.load_state(saved_rw)
+        app.state.reward_engine = reward_engine
 
         mds = MarketDataService(csv_path=csv_path, mode=cfg.STRATEGY_MODE)
         mds.reload()
@@ -365,6 +438,9 @@ def create_app(
         app.state.unified_eval = None
         app.state.unified_eval_by_symbol = {}
         app.state.last_auto_trade_skip_reason = None
+        app.state.v5_entry_engines = {}
+        app.state.v5_consumed_setup_ids = set()
+        app.state.v5_status_by_symbol = {}
         position_modules: dict[str, list[str]] = {}
         app.state.position_modules = position_modules
         saved_pm = repo.get_state(app.state.db, "position_meta", {})
@@ -535,11 +611,39 @@ def create_app(
         feed_source = "OFFLINE_CSV"
         last_tick_by_sym: dict[str, float] = {}
 
-        last_prop_check_ts = 0.0
-        last_prop_breach_notified: tuple[str, str] | None = None
-        last_pos_check_by_sym: dict[str, float] = {}
+        last_prop_check_by_uid: dict[int, float] = {}
+        last_prop_breach_notified_by_uid: dict[int, tuple[str, str]] = {}
+        last_pos_check_by_uid_sym: dict[tuple[int, str], float] = {}
         pos_amend_cooldown: dict[int, float] = {}
         pos_amend_failures: dict[int, int] = {}
+        closed_group_pnl: dict[str, list[float]] = {}
+        closed_group_seen: set[str] = set()
+
+        def _iter_spot_targets() -> list[tuple[int, Any, Any, Any, dict[str, Any], PositionAutoManager, bool]]:
+            out_t: list[tuple[int, Any, Any, Any, dict[str, Any], PositionAutoManager, bool]] = []
+            seen_ads: set[int] = set()
+            sm_s = getattr(app.state, "session_manager", None)
+            if sm_s is not None:
+                for sess in list(sm_s.sessions.values()):
+                    if sess.adapter is not None:
+                        seen_ads.add(id(sess.adapter))
+                        is_leg = sess.connection_id is None
+                        pam = pos_auto_mgr if is_leg else (getattr(sess, "pos_auto_mgr", None) or pos_auto_mgr)
+                        out_t.append((sess.user_id, sess.adapter, sess.fsm, sess.prop_breaker, sess.control_state, pam, is_leg))
+            leg_ad = getattr(app.state, "adapter", None)
+            if leg_ad is not None and id(leg_ad) not in seen_ads:
+                out_t.append(
+                    (
+                        admin_id,
+                        leg_ad,
+                        getattr(app.state, "fsm", None) or fsm,
+                        getattr(app.state, "prop_breaker", None) or prop_breaker,
+                        app.state.control_state,
+                        pos_auto_mgr,
+                        True,
+                    )
+                )
+            return out_t
 
         async def _apply_auto_amend(
             ad: Any,
@@ -582,7 +686,6 @@ def create_app(
                 )
 
         def _on_spot(sym: str, bid: float, ask: float, ts_ms: int) -> None:
-            nonlocal last_prop_check_ts, last_prop_breach_notified
             mds.on_live_spot(sym, bid, ask, ts_ms)
             mid = (bid + ask) / 2.0
             prev = app.state.last_spot_mid.get(sym)
@@ -590,82 +693,106 @@ def create_app(
             if prev is not None:
                 _spawn_bg(_process_drawing_alerts(sym, prev, mid, int(ts_ms // 1000)))
             now = time.monotonic()
-            cur_adapter = getattr(app.state, "adapter", None)
-            cur_fsm = getattr(app.state, "fsm", None) or fsm
-            cur_pb = getattr(app.state, "prop_breaker", None) or prop_breaker
-            # Prop-Firm Circuit Breaker (every 2s)
-            if cur_adapter is not None and (now - last_prop_check_ts >= 2.0):
-                last_prop_check_ts = now
-                cur_eq = float(cur_adapter.get_equity() or 0.0)
-                if cur_eq > 0:
-                    d_utc = datetime.now(timezone.utc).strftime("%Y-%m-%d")
-                    pg = cur_pb.evaluate(d_utc, cur_eq)
-                    if not pg.locked:
-                        last_prop_breach_notified = None
-                    if pg.breached:
-                        cur_fsm.halt_trading()
-                        flattened_cnt = 0
-                        if pg.breach_kind == "MAX_DD":
-                            if hasattr(cur_adapter, "flatten_all"):
-                                flattened_cnt = int(cur_adapter.flatten_all())
-                        elif getattr(cur_adapter, "reconciled", False) and hasattr(cur_adapter, "amend_sl_tp"):
-                            # Protect winning open trades instead of closing profitable positions for pennies
-                            specs_pg = getattr(cur_adapter, "symbol_specs", {})
-                            for op_pg in cur_adapter.get_open_positions():
-                                if op_pg.stop_loss and op_pg.stop_loss > 0:
-                                    r_dist = abs(op_pg.entry_price - op_pg.stop_loss)
-                                    px_pg = mds.last_price(op_pg.symbol)
-                                    if r_dist > 0 and px_pg is not None:
-                                        open_r = ((float(px_pg) - op_pg.entry_price) * op_pg.direction) / r_dist
-                                        if open_r >= 0.5:
-                                            s_pg = op_pg.symbol.upper()
-                                            dig_pg = specs_pg[op_pg.symbol].digits if op_pg.symbol in specs_pg else (2 if s_pg.startswith("XAU") else 5)
-                                            buf_pg = 0.25 if s_pg.startswith("XAU") else (0.02 if s_pg.startswith("XAG") or "JPY" in s_pg else 0.0002)
-                                            be_pg = round(op_pg.entry_price + op_pg.direction * buf_pg, dig_pg)
-                                            if (op_pg.direction == 1 and op_pg.stop_loss < be_pg) or (op_pg.direction == -1 and op_pg.stop_loss > be_pg):
-                                                with contextlib.suppress(Exception):
-                                                    cur_adapter.amend_sl_tp(op_pg.broker_position_id, be_pg, op_pg.take_profit)
-                        quant_repo.upsert_daily_risk_state(
-                            app.state.db,
-                            {
-                                "day_utc": pg.day_utc,
-                                "start_equity": pg.start_equity,
-                                "peak_equity": pg.peak_equity,
-                                "locked": True,
-                                "lock_reason": pg.lock_reason,
-                            },
-                        )
-                        breach_key = (str(pg.day_utc), str(pg.lock_reason or ""))
-                        if notifier is not None and breach_key != last_prop_breach_notified:
-                            last_prop_breach_notified = breach_key
-                            action_msg = (
-                                f"Emergency flattened {flattened_cnt} positions."
-                                if pg.breach_kind == "MAX_DD"
-                                else "New entries halted (profitable positions protected to Risk-Free; existing SL kept)."
-                            )
-                            _spawn_bg(notifier.notify_health(f"CRITICAL PROP GUARD BREACH: {pg.lock_reason}. {action_msg}"))
-            # Per-symbol TP1->Risk-Free->TP2->TP3 & Trailing Stop (every 2s per symbol)
             sym_u = sym.upper()
-            if cur_adapter is not None and (now - last_pos_check_by_sym.get(sym_u, 0.0) >= 2.0):
-                last_pos_check_by_sym[sym_u] = now
-                auto_be_on = bool(app.state.control_state.get("auto_be", True))
-                trail_on = bool(app.state.control_state.get("trailing_sl", False))
-                is_crypto_sym = sym_u.endswith("USDT") or sym_u.endswith("BUSD") or sym_u.endswith("USDC")
-                mkt_open = True
-                if not is_crypto_sym:
-                    now_utc_mkt = datetime.now(timezone.utc)
-                    mkt_st = _compute_market_status(now_utc_mkt, last_tick_ts_ms=ts_ms)
-                    mkt_open = bool(mkt_st.get("is_open")) and not in_rollover_blackout(now_utc_mkt)
-                if mkt_open and (auto_be_on or trail_on) and getattr(cur_adapter, "reconciled", False):
-                    open_ps = cur_adapter.get_open_positions()
-                    alive_ids = {p.broker_position_id for p in open_ps}
-                    pos_auto_mgr.clear_closed(alive_ids)
-                    for dead_id in [pid for pid in pos_amend_cooldown if pid not in alive_ids]:
-                        pos_amend_cooldown.pop(dead_id, None)
-                        pos_amend_failures.pop(dead_id, None)
-                    specs = getattr(cur_adapter, "symbol_specs", {})
-                    for op in open_ps:
-                        if op.symbol.upper() == sym_u:
+            is_crypto_sym = sym_u.endswith("USDT") or sym_u.endswith("BUSD") or sym_u.endswith("USDC")
+            mkt_open = True
+            if not is_crypto_sym:
+                now_utc_mkt = datetime.now(timezone.utc)
+                mkt_st = _compute_market_status(now_utc_mkt, last_tick_ts_ms=ts_ms)
+                mkt_open = bool(mkt_st.get("is_open")) and not in_rollover_blackout(now_utc_mkt)
+            d_utc = datetime.now(timezone.utc).strftime("%Y-%m-%d")
+
+            for uid_s, cur_adapter, cur_fsm, cur_pb, s_ctrl, s_pam, is_leg_s in _iter_spot_targets():
+                # Prop-Firm Circuit Breaker (every 2s per active session)
+                if cur_pb is not None and (now - last_prop_check_by_uid.get(uid_s, 0.0) >= 2.0):
+                    last_prop_check_by_uid[uid_s] = now
+                    cur_eq = float(cur_adapter.get_equity() or 0.0)
+                    if cur_eq > 0:
+                        pg = cur_pb.evaluate(d_utc, cur_eq)
+                        if not pg.locked:
+                            last_prop_breach_notified_by_uid.pop(uid_s, None)
+                        if pg.breached:
+                            cur_fsm.halt_trading()
+                            flattened_cnt = 0
+                            if pg.breach_kind == "MAX_DD":
+                                if hasattr(cur_adapter, "flatten_all"):
+                                    flattened_cnt = int(cur_adapter.flatten_all())
+                            elif getattr(cur_adapter, "reconciled", False) and hasattr(cur_adapter, "amend_sl_tp"):
+                                specs_pg = getattr(cur_adapter, "symbol_specs", {})
+                                for op_pg in cur_adapter.get_open_positions():
+                                    if op_pg.stop_loss and op_pg.stop_loss > 0:
+                                        r_dist = abs(op_pg.entry_price - op_pg.stop_loss)
+                                        q_pg = mds.live_quotes.get(op_pg.symbol.upper())
+                                        px_pg = resolve_exit_reference_price(
+                                            op_pg.direction,
+                                            q_pg[0] if q_pg else None,
+                                            q_pg[1] if q_pg else None,
+                                            mds.last_price(op_pg.symbol),
+                                        )
+                                        if r_dist > 0 and px_pg is not None:
+                                            open_r = ((float(px_pg) - op_pg.entry_price) * op_pg.direction) / r_dist
+                                            if open_r >= 0.8:
+                                                s_pg = op_pg.symbol.upper()
+                                                dig_pg = specs_pg[op_pg.symbol].digits if op_pg.symbol in specs_pg else (2 if s_pg.startswith("XAU") else 5)
+                                                buf_pg = max(compute_real_be_buffer(s_pg), round(r_dist * 0.12, dig_pg))
+                                                be_pg = round(op_pg.entry_price + op_pg.direction * buf_pg, dig_pg)
+                                                if (op_pg.direction == 1 and op_pg.stop_loss < be_pg) or (op_pg.direction == -1 and op_pg.stop_loss > be_pg):
+                                                    with contextlib.suppress(Exception):
+                                                        cur_adapter.amend_sl_tp(op_pg.broker_position_id, be_pg, op_pg.take_profit)
+                            if is_leg_s:
+                                quant_repo.upsert_daily_risk_state(
+                                    app.state.db,
+                                    {
+                                        "day_utc": pg.day_utc,
+                                        "start_equity": pg.start_equity,
+                                        "peak_equity": pg.peak_equity,
+                                        "locked": True,
+                                        "lock_reason": pg.lock_reason,
+                                    },
+                                )
+                                with contextlib.suppress(Exception):
+                                    repo.set_state(app.state.db, "prop_guard_target_state", cur_pb.export_state())
+                            else:
+                                with contextlib.suppress(Exception):
+                                    brokers_repo.set_user_state(app.state.db, uid_s, "prop_guard_state", cur_pb.export_state())
+                            breach_key = (str(pg.day_utc), str(pg.lock_reason or ""))
+                            if is_leg_s and notifier is not None and breach_key != last_prop_breach_notified_by_uid.get(uid_s):
+                                last_prop_breach_notified_by_uid[uid_s] = breach_key
+                                action_msg = (
+                                    f"Emergency flattened {flattened_cnt} positions."
+                                    if pg.breach_kind == "MAX_DD"
+                                    else "New entries halted (profitable positions protected to Risk-Free; existing SL kept)."
+                                )
+                                _spawn_bg(notifier.notify_health(f"CRITICAL PROP GUARD BREACH: {pg.lock_reason}. {action_msg}"))
+                        elif not is_leg_s:
+                            # Persist peak_equity / daily baseline updates for non-legacy users
+                            with contextlib.suppress(Exception):
+                                brokers_repo.set_user_state(app.state.db, uid_s, "prop_guard_state", cur_pb.export_state())
+
+                # Per-symbol TP1->Risk-Free->StepLock->TP2->TP3 & Trailing Stop (every 2s per user/symbol)
+                us_key = (uid_s, sym_u)
+                if now - last_pos_check_by_uid_sym.get(us_key, 0.0) >= 2.0:
+                    last_pos_check_by_uid_sym[us_key] = now
+                    auto_be_on = bool(s_ctrl.get("auto_be", True))
+                    trail_on = bool(s_ctrl.get("trailing_sl", True))
+                    if mkt_open and (auto_be_on or trail_on) and getattr(cur_adapter, "reconciled", False):
+                        open_ps = cur_adapter.get_open_positions()
+                        alive_ids = {p.broker_position_id for p in open_ps}
+                        s_pam.clear_closed(alive_ids)
+                        if is_leg_s:
+                            for dead_id in [pid for pid in pos_amend_cooldown if pid not in alive_ids]:
+                                pos_amend_cooldown.pop(dead_id, None)
+                                pos_amend_failures.pop(dead_id, None)
+                        specs = getattr(cur_adapter, "symbol_specs", {})
+                        rc_be = repo.get_state(app.state.db, "risk_controls", None)
+                        user_min_be_r = (
+                            float(rc_be.get("auto_be_min_r", getattr(cfg, "AUTO_BE_MIN_R", 1.0)))
+                            if isinstance(rc_be, dict)
+                            else float(getattr(cfg, "AUTO_BE_MIN_R", 1.0))
+                        )
+                        for op in open_ps:
+                            if op.symbol.upper() != sym_u:
+                                continue
                             if now < pos_amend_cooldown.get(op.broker_position_id, 0.0):
                                 continue
                             sp = specs.get(op.symbol)
@@ -685,18 +812,23 @@ def create_app(
                                 swing_lvl = (
                                     min(b.low for b in bars_s[-6:-1]) if op.direction == 1 else max(b.high for b in bars_s[-6:-1])
                                 )
-                            q_be = mds.live_quotes.get(sym_u)
-                            live_spd = max(0.0, float(q_be[1]) - float(q_be[0])) if (q_be is not None and len(q_be) >= 2) else 0.0
+                            live_spd = max(0.0, float(ask) - float(bid))
                             be_buf = compute_real_be_buffer(sym_u, live_spread=live_spd, commission_usd_per_lot_rt=7.0)
+                            if op.stop_loss and op.stop_loss > 0:
+                                be_buf = max(be_buf, round(abs(op.entry_price - op.stop_loss) * 0.12, digits_s))
                             if meta_op.get("be_lock_price"):
                                 be_buf = max(be_buf, abs(float(meta_op["be_lock_price"]) - op.entry_price))
-                            act = pos_auto_mgr.evaluate_position_v2(
+                            is_split_leg = str(meta_op.get("leg_tag") or "").startswith(("L1", "L2")) or op.client_order_id.endswith(("-L1", "-L2"))
+                            eff_partial_ratio = float(meta_op.get("partial_tp1_pct", 0.35))
+                            eff_min_be_r = max(0.75, float(meta_op.get("min_be_r", user_min_be_r)))
+                            exit_px = resolve_exit_reference_price(op.direction, bid, ask, mid) or mid
+                            act = s_pam.evaluate_position_v2(
                                 op.broker_position_id,
                                 op.entry_price,
                                 op.stop_loss,
                                 op.take_profit,
                                 op.direction,
-                                mid,
+                                exit_px,
                                 volume_cents=op.volume_cents,
                                 min_volume=min_v,
                                 atr=atr_v,
@@ -704,18 +836,23 @@ def create_app(
                                 be_buffer=be_buf,
                                 auto_be=auto_be_on,
                                 trailing=trail_on,
-                                partial_tp1=True,
+                                partial_tp1=(not is_split_leg),
                                 tp1_price=meta_op.get("tp1_price"),
                                 tp2_price=meta_op.get("tp2_price"),
                                 tp3_price=meta_op.get("tp3_price"),
+                                min_be_r=eff_min_be_r,
+                                partial_close_ratio=eff_partial_ratio,
+                                is_split_leg=is_split_leg,
+                                step_lock_trigger_r=float(meta_op.get("step_lock_trigger_r", 0.0)),
+                                step_lock_sl_r=float(meta_op.get("step_lock_sl_r", 0.50)),
                             )
-                            if act.close_half and hasattr(cur_adapter, "close_position"):
-                                half_v = max(min_v, ((op.volume_cents // 2) // step_v) * step_v)
-                                if half_v > 0 and op.volume_cents - half_v >= min_v:
+                            if act.close_ratio > 0.0 and hasattr(cur_adapter, "close_position"):
+                                close_v = max(min_v, math.floor((op.volume_cents * act.close_ratio) / step_v) * step_v)
+                                if close_v > 0 and op.volume_cents - close_v >= min_v:
                                     pos_amend_cooldown[op.broker_position_id] = now + 30.0
-                                    cur_adapter.close_position(op.broker_position_id, half_v)
-                                    if notifier is not None:
-                                        _spawn_bg(notifier.notify_health(f"[PARTIAL_TP1] {op.symbol} #{op.broker_position_id} closed 50%"))
+                                    cur_adapter.close_position(op.broker_position_id, close_v)
+                                    if is_leg_s and notifier is not None:
+                                        _spawn_bg(notifier.notify_health(f"[PARTIAL_TP1] {op.symbol} #{op.broker_position_id} closed {round(act.close_ratio*100)}%"))
                             if act.new_sl is not None:
                                 sl_r = round(act.new_sl, digits_s)
                                 pos_amend_cooldown[op.broker_position_id] = now + 30.0
@@ -801,15 +938,32 @@ def create_app(
                         cancelled += 1
             return cancelled
 
-        def _build_symbol_exposures(open_pos_list: list[Any]) -> list[OpenExposure]:
+        def _build_symbol_exposures(
+            open_pos_list: list[Any],
+            equity: float = 0.0,
+            cur_adapter: Any = None,
+        ) -> list[OpenExposure]:
             out_e: list[OpenExposure] = []
+            specs_e = getattr(cur_adapter, "symbol_specs", {}) if cur_adapter is not None else {}
             for op in open_pos_list:
                 s_op = op.symbol.upper()
                 q_op = mds.live_quotes.get(s_op)
                 spd_op = max(0.0, float(q_op[1]) - float(q_op[0])) if (q_op is not None and len(q_op) >= 2) else 0.0
                 be_b = compute_real_be_buffer(s_op, live_spread=spd_op, commission_usd_per_lot_rt=7.0)
                 is_rf = is_position_risk_free(op.direction, op.entry_price, op.stop_loss, be_b)
-                out_e.append(OpenExposure(s_op, "LIVE", op.direction, 0.5, is_risk_free=is_rf))
+                if is_rf:
+                    real_risk_pct = 0.0
+                elif op.stop_loss and op.stop_loss > 0 and equity > 0:
+                    meta_e = get_symbol_meta(s_op)
+                    sp_e = specs_e.get(op.symbol) or specs_e.get(s_op)
+                    lot_sz_e = float(sp_e.lot_size) if (sp_e and sp_e.lot_size > 0) else float(meta_e.lot_size_cents)
+                    lots_e = float(op.volume_cents) / max(1.0, lot_sz_e)
+                    fx_e = compute_fx_quote_to_acct(s_op, op.entry_price, mds.live_quotes)
+                    risk_usd_e = abs(op.entry_price - op.stop_loss) * lots_e * meta_e.contract_size * fx_e
+                    real_risk_pct = round((risk_usd_e / float(equity)) * 100.0, 4)
+                else:
+                    real_risk_pct = 0.5
+                out_e.append(OpenExposure(s_op, "LIVE", op.direction, real_risk_pct, is_risk_free=is_rf))
             return out_e
 
         def _iter_exec_targets() -> list[tuple[int, Any, Any, Any, dict[str, Any], HouseMoneyManager, bool]]:
@@ -846,8 +1000,31 @@ def create_app(
                 )
             return targets
 
-        def _build_unified_strategy() -> UnifiedConfluenceStrategy:
+        def _load_calibrated_policy(tf_key: str, strat_id: str) -> dict[str, Any]:
+            rep = repo.get_state(app.state.db, "iterative_training_report_2020", None)
+            if isinstance(rep, dict):
+                tfs_map = rep.get("timeframes") or {}
+                lookup_key = f"{tf_key}_RANGE" if strat_id == "PIP_RANGE_SWEEP" else tf_key
+                entry = tfs_map.get(lookup_key) or {}
+                pol = entry.get("best_policy")
+                if isinstance(pol, dict):
+                    return pol
+            return {}
+
+        def _get_unified_min_confirmations() -> int:
+            raw_val: Any = getattr(cfg, "UNIFIED_MIN_CONFIRMATIONS", 3)
+            saved_uni = repo.get_state(app.state.db, "unified_settings", None)
+            if isinstance(saved_uni, dict) and saved_uni.get("min_confirmations") is not None:
+                raw_val = saved_uni["min_confirmations"]
+            try:
+                return max(1, min(5, int(raw_val)))
+            except (TypeError, ValueError):
+                return 3
+
+        def _build_unified_strategy(timeframe: str = "15m") -> UnifiedConfluenceStrategy:
+            tf_norm = normalize_engine_tf(timeframe)
             cal = repo.get_state(app.state.db, "unified_calibrated_params", None)
+            pol = _load_calibrated_policy(tf_norm, "PIP_UNIFIED")
             base_w = dict(UnifiedConfluenceStrategy.DEFAULT_WEIGHTS)
             thresh = 70.0
             if isinstance(cal, dict):
@@ -857,11 +1034,204 @@ def create_app(
                             base_w[k] = float(v)
                 if cal.get("min_confluence_score"):
                     thresh = float(cal["min_confluence_score"])
+            if isinstance(pol.get("module_weights"), dict):
+                for k, v in pol["module_weights"].items():
+                    if k in base_w and float(v) > 0:
+                        base_w[k] = float(v)
+            if pol.get("min_confluence"):
+                thresh = float(pol["min_confluence"])
             mults = online_learner.get_module_multipliers()
             eff_w = {k: round(v * mults.get(k, 1.0), 2) for k, v in base_w.items()}
-            return UnifiedConfluenceStrategy(module_weights=eff_w, min_confluence_score=thresh)
+            return UnifiedConfluenceStrategy(
+                module_weights=eff_w,
+                min_confluence_score=thresh,
+                sl_atr_mult=float(pol.get("sl_atr_mult", 1.35)),
+                tp1_r=float(pol.get("tp1_r", 1.5)),
+                tp2_r=float(pol.get("tp2_r", 2.2)),
+                tp3_r=float(pol.get("tp3_r", 3.0)),
+                blocked_hours=pol.get("blocked_hours") or (),
+                blocked_sessions=tuple(pol.get("blocked_sessions") or ()),
+                allowed_regimes=pol.get("allowed_regimes") or (),
+                blocked_regimes=tuple(pol.get("blocked_regimes") or ()),
+                max_sl_atr_cap=float(pol.get("max_sl_atr_cap", 1.40)),
+                partial_tp1_pct=float(pol.get("partial_tp1_pct", 0.25)),
+                min_be_r=float(pol.get("min_be_r", 1.15)),
+                min_confirmations=_get_unified_min_confirmations(),
+            )
 
-        async def _evaluate_unified_strategy(sym: str, tf: str, bar_ts_ms: int, allow_execute: bool = True) -> None:
+        def _is_tf_graduated(tf_key: str, strat_id: str = "PIP_UNIFIED") -> bool:
+            if tf_key in PERMANENT_SHADOW_TFS:
+                return False
+            rep = repo.get_state(app.state.db, "iterative_training_report_2020", None)
+            if isinstance(rep, dict):
+                tfs_map = rep.get("timeframes") or {}
+                lookup_key = f"{tf_key}_RANGE" if strat_id == "PIP_RANGE_SWEEP" else tf_key
+                entry = tfs_map.get(lookup_key)
+                if isinstance(entry, dict) and "graduation_passed" in entry:
+                    passed = bool(entry.get("graduation_passed", False))
+                    entry_sid = str(entry.get("strategy_id") or strat_id).upper()
+                    if entry_sid != strat_id.upper():
+                        return False
+                    return passed
+            # If no report exists yet, only allow V2 graduated baseline tf ("1H") unless user explicitly approves
+            return tf_key in ("1H",)
+
+        def _build_scalp_strategy(timeframe: str = "5m") -> GoldScalpStrategy:
+            tf_norm = normalize_engine_tf(timeframe)
+            pol = _load_calibrated_policy(tf_norm, "PIP_SCALP")
+            return GoldScalpStrategy(
+                blocked_sessions=tuple(pol.get("blocked_sessions") or ()),
+                sl_atr_mult=float(pol.get("sl_atr_mult", 1.30)),
+                tp1_r=float(pol.get("tp1_r", 1.65)),
+                tp2_r=float(pol.get("tp2_r", 2.50)),
+                tp3_r=float(pol.get("tp3_r", 3.50)),
+                min_be_r=float(pol.get("min_be_r", 1.25)),
+                partial_tp1_pct=float(pol.get("partial_tp1_pct", 0.25)),
+                enforce_anti_mid_range=bool(pol.get("enforce_anti_mid_range", True)),
+                min_adx_trend=max(16.0, float(pol.get("min_adx", 16.0))),
+                min_mtf_consensus=float(pol.get("min_mtf_consensus", 35.0)),
+                blocked_hours=tuple(pol.get("blocked_hours") or ()),
+                allowed_regimes=tuple(pol.get("allowed_regimes") or ("TRENDING", "VOLATILE")),
+                blocked_regimes=tuple(pol.get("blocked_regimes") or ()),
+            )
+
+        def _build_swing_strategy(timeframe: str = "4H") -> StructuralSwingStrategy:
+            tf_norm = normalize_engine_tf(timeframe)
+            pol = _load_calibrated_policy(tf_norm, "PIP_SWING")
+            return StructuralSwingStrategy(
+                sl_atr_mult=float(pol.get("sl_atr_mult", 1.55)),
+                tp1_r=float(pol.get("tp1_r", 2.00)),
+                tp2_r=float(pol.get("tp2_r", 3.00)),
+                tp3_r=float(pol.get("tp3_r", 4.20)),
+                min_adx=float(pol.get("min_adx", 0.0)),
+            )
+
+        def _build_range_sweep_strategy(timeframe: str = "15m") -> RangeSweepStrategy:
+            tf_norm = normalize_engine_tf(timeframe)
+            pol = _load_calibrated_policy(tf_norm, "PIP_RANGE_SWEEP")
+            return RangeSweepStrategy(
+                sl_atr_mult=float(pol.get("sl_atr_mult", 1.25)),
+                tp1_r=float(pol.get("tp1_r", 0.90)),
+                tp2_r=float(pol.get("tp2_r", 1.50)),
+                tp3_r=float(pol.get("tp3_r", 1.60)),
+                partial_tp1_pct=float(pol.get("partial_tp1_pct", 0.70)),
+                min_be_r=float(pol.get("min_be_r", 0.85)),
+            )
+
+        def _get_v5_engine(sym_u: str, tf_key: str) -> DualPathEntryEngine:
+            key = (sym_u.upper(), tf_key)
+            eng = app.state.v5_entry_engines.get(key)
+            if eng is None:
+                eng = DualPathEntryEngine(
+                    ttl_bars=8,
+                    enable_entry3_rejection=bool(getattr(cfg, "ENABLE_V5_ENTRY3_REJECTION", False)),
+                    profile=get_v5_profile(tf_key),
+                )
+                app.state.v5_entry_engines[key] = eng
+            return eng
+
+        def _update_v5_status(sym_u: str, tf_key: str, *, structure_state: str = "", entry_path: str = "", cur_bar_idx: int | None = None) -> None:
+            active_list = []
+            for k_tf in ("15m", "30m", "1H", "5m"):
+                e_k = app.state.v5_entry_engines.get((sym_u, k_tf))
+                if e_k is not None:
+                    for st in e_k.list_active_setups(sym_u):
+                        active_list.append(st.to_dict(cur_bar_idx=cur_bar_idx))
+            prev_st = app.state.v5_status_by_symbol.get(sym_u) or {}
+            app.state.v5_status_by_symbol[sym_u] = {
+                "structure_state": structure_state or prev_st.get("structure_state", "RANGING"),
+                "timeframe": tf_key,
+                "last_entry_path": entry_path or prev_st.get("last_entry_path", "NONE"),
+                "active_armed_setups": active_list,
+                "consumed_count": len(app.state.v5_consumed_setup_ids),
+            }
+
+        async def _evaluate_v5_fast_5m_trigger(sym: str, bar_ts_ms: int, allow_execute: bool = True) -> None:
+            if not getattr(cfg, "ENABLE_V5_FAST_5M_TRIGGER", True):
+                return
+            sym_u = sym.upper()
+            active_pairs: list[tuple[str, DualPathEntryEngine, Any]] = []
+            for parent_tf in ("15m", "30m"):
+                eng = app.state.v5_entry_engines.get((sym_u, parent_tf))
+                if eng is None:
+                    continue
+                st = eng.get_active_setup(sym_u, parent_tf)
+                if st is not None and st.setup_id not in app.state.v5_consumed_setup_ids:
+                    active_pairs.append((parent_tf, eng, st))
+            if not active_pairs:
+                return
+            bars_5m = mds.bars_by_symbol_tf.get(sym_u, {}).get("5m", [])[-260:]
+            if len(bars_5m) < 220:
+                return
+            feats_5m = extract_quant_features(bars_5m)
+            if len(feats_5m) < 2:
+                return
+            f5, p5 = feats_5m[-1], feats_5m[-2]
+            digits = 2 if sym_u.startswith("XAU") else (3 if sym_u.startswith("XAG") or "JPY" in sym_u else 5)
+            min_sl_v = 2.4 if sym_u.startswith("XAU") else (0.15 if sym_u.startswith("XAG") or "JPY" in sym_u else 0.0015)
+
+            for parent_tf, eng, st in active_pairs:
+                pol_p = _load_calibrated_policy(parent_tf, "PIP_UNIFIED")
+                dec = eng.evaluate_armed_on_bar(
+                    st,
+                    f5,
+                    p5,
+                    sl_atr_mult=float(pol_p.get("sl_atr_mult", 1.35)),
+                    tp1_r=float(pol_p.get("tp1_r", 1.7)),
+                    tp2_r=float(pol_p.get("tp2_r", 2.6)),
+                    tp3_r=float(pol_p.get("tp3_r", 3.6)),
+                    max_sl_atr_cap=float(pol_p.get("max_sl_atr_cap", 1.40)),
+                    min_sl=min_sl_v,
+                    digits=digits,
+                    current_bar_idx=st.created_bar_idx + max(1, int((bar_ts_ms - st.created_ts_ms) // (900_000 if parent_tf == "15m" else 1_800_000))),
+                    consume=False,
+                )
+                if dec.action != "TRIGGER":
+                    continue
+                logger.info(
+                    "V5_FAST_5M_TRIGGER [%s %s<-5m] setup=%s path=%s dir=%+d entry=%.2f sl=%.2f tp1=%.2f reason=%s",
+                    sym_u, parent_tf, st.setup_id, dec.entry_path, dec.direction,
+                    dec.entry_price, dec.sl_price, dec.tp1_price, dec.reason,
+                )
+                _update_v5_status(sym_u, parent_tf, structure_state=f5.structure_state, entry_path=dec.entry_path)
+                if not allow_execute:
+                    continue
+                # Guard 3: MetaVetoFilter (SQLite) before atomic claim
+                mv_p = MetaVetoFilter.from_dict(pol_p.get("meta_veto_state"))
+                if mv_p.enabled:
+                    mv_x = extract_meta_features(f5, dec.direction, abs(dec.entry_price - dec.sl_price))
+                    mv_veto, mv_prob = mv_p.should_veto(mv_x)
+                    if mv_veto:
+                        logger.info("V5_FAST_5M [%s %s] META_VETO_BLOCKED(p=%.3f)", sym_u, parent_tf, mv_prob)
+                        continue
+                async with _auto_trade_lock:
+                    # Guard 1: Idempotency Lock (setup_id)
+                    if st.setup_id in app.state.v5_consumed_setup_ids or eng.is_consumed(st.setup_id):
+                        continue
+                    # Guard 2: Live Spread & Slippage Guard
+                    q_live = mds.live_quotes.get(sym_u)
+                    if q_live is not None:
+                        spread_5m = max(0.0, float(q_live[1]) - float(q_live[0]))
+                        sl_dist_5m = abs(dec.entry_price - dec.sl_price)
+                        if (f5.atr14 > 0 and spread_5m > 0.18 * f5.atr14) or (sl_dist_5m > 0 and spread_5m > 0.10 * sl_dist_5m):
+                            logger.info("V5_FAST_5M [%s %s] SPREAD_GUARD_BLOCKED(spread=%.3f)", sym_u, parent_tf, spread_5m)
+                            continue
+                    # Mark consumed atomically so subsequent 15m/30m bar close cannot duplicate
+                    eng.consume_setup(st.setup_id)
+                    app.state.v5_consumed_setup_ids.add(st.setup_id)
+                    _update_v5_status(sym_u, parent_tf, structure_state=f5.structure_state, entry_path=dec.entry_path)
+                    # Route into existing unified pipeline (Guards 4 & 5: VolScale + Portfolio Heat & Anti-Hedge)
+                    await _evaluate_unified_strategy(
+                        sym_u, parent_tf, bar_ts_ms, allow_execute=True, v5_forced_decision=dec
+                    )
+
+        async def _evaluate_unified_strategy(
+            sym: str,
+            tf: str,
+            bar_ts_ms: int,
+            allow_execute: bool = True,
+            v5_forced_decision: Any = None,
+        ) -> None:
             sym_u = sym.upper()
             tf_key = normalize_engine_tf(tf)
             if allow_execute and last_proposal_bar_ts.get((sym_u, tf_key)) == bar_ts_ms:
@@ -874,11 +1244,14 @@ def create_app(
                 bars = sym_map_all.get("15m", [])[-400:]
             if len(bars) < 220:
                 return
+            oil_sym_u = next((s for s in OIL_SYMBOL_CANDIDATES if s in mds.bars_by_symbol_tf), None)
+            oil_bars_u = (mds.bars_by_symbol_tf[oil_sym_u].get("1H", []) if oil_sym_u else None) or None
             feats = extract_quant_features(
                 bars,
                 h1_bars=sym_map_all.get("1H"),
                 h4_bars=sym_map_all.get("4H"),
                 d1_bars=sym_map_all.get("1D"),
+                oil_bars=oil_bars_u,
             )
             if len(feats) < 2:
                 return
@@ -915,7 +1288,7 @@ def create_app(
                 sym_news_blocked = ng_sym.entry_blocked
                 sym_news_reason = ng_sym.reason
 
-            strat_inst = _build_unified_strategy()
+            strat_inst = _build_unified_strategy(tf_key)
             ev = strat_inst.evaluate(
                 feats[-1],
                 feats[-2],
@@ -950,6 +1323,84 @@ def create_app(
                 proposal_id=prop_id,
             )
             ev = gate_res.evaluation
+            pol_uni = _load_calibrated_policy(tf_key, "PIP_UNIFIED")
+            v5_on = bool(pol_uni.get("enable_v5_entry_engine", False) or getattr(cfg, "ENABLE_V5_ENTRY_ENGINE", False))
+            v5_entry_path = "V4_DIRECT"
+            v5_setup_id = ""
+            if v5_forced_decision is not None:
+                ev.direction = int(v5_forced_decision.direction)
+                ev.entry_price = float(v5_forced_decision.entry_price)
+                ev.sl_price = float(v5_forced_decision.sl_price)
+                ev.tp1_price = float(v5_forced_decision.tp1_price)
+                ev.tp2_price = float(v5_forced_decision.tp2_price)
+                ev.tp3_price = float(v5_forced_decision.tp3_price)
+                ev.filter_reason = None
+                v5_entry_path = str(v5_forced_decision.entry_path)
+                v5_setup_id = str(v5_forced_decision.setup_id or "")
+                ev.reasons = list(ev.reasons) + [f"V5={v5_entry_path} ({v5_setup_id})"]
+            elif v5_on and allow_execute:
+                v5_eng = _get_v5_engine(sym_u, tf_key)
+                digits_u = 2 if sym_u.startswith("XAU") else (3 if sym_u.startswith("XAG") or "JPY" in sym_u else 5)
+                min_sl_u = 2.4 if sym_u.startswith("XAU") else (0.15 if sym_u.startswith("XAG") or "JPY" in sym_u else 0.0015)
+                active_st = v5_eng.get_active_setup(sym_u, tf_key)
+                if active_st is not None and active_st.setup_id not in app.state.v5_consumed_setup_ids:
+                    v5_dec = v5_eng.evaluate_armed_on_bar(
+                        active_st,
+                        feats[-1],
+                        feats[-2],
+                        sl_atr_mult=float(pol_uni.get("sl_atr_mult", 1.35)),
+                        tp1_r=float(pol_uni.get("tp1_r", 1.7)),
+                        tp2_r=float(pol_uni.get("tp2_r", 2.6)),
+                        tp3_r=float(pol_uni.get("tp3_r", 3.6)),
+                        max_sl_atr_cap=float(pol_uni.get("max_sl_atr_cap", 1.40)),
+                        min_sl=min_sl_u,
+                        digits=digits_u,
+                        current_bar_idx=int(feats[-1].idx),
+                    )
+                    if v5_dec.action == "TRIGGER":
+                        ev.direction = int(v5_dec.direction)
+                        ev.entry_price = float(v5_dec.entry_price)
+                        ev.sl_price = float(v5_dec.sl_price)
+                        ev.tp1_price = float(v5_dec.tp1_price)
+                        ev.tp2_price = float(v5_dec.tp2_price)
+                        ev.tp3_price = float(v5_dec.tp3_price)
+                        ev.filter_reason = None
+                        v5_entry_path = str(v5_dec.entry_path)
+                        v5_setup_id = str(v5_dec.setup_id or "")
+                        app.state.v5_consumed_setup_ids.add(v5_setup_id)
+                        ev.reasons = list(ev.reasons) + [f"V5={v5_entry_path} ({v5_setup_id})"]
+                elif ev.direction != 0:
+                    v5_g = v5_eng.check_clearance_and_arm(
+                        feats[-1],
+                        feats[-2],
+                        ev.direction,
+                        ev.confluence_score,
+                        symbol=sym_u,
+                        timeframe=tf_key,
+                        sl_dist=abs(ev.entry_price - ev.sl_price),
+                        tp1_r=float(pol_uni.get("tp1_r", 1.7)),
+                        tp2_r=float(pol_uni.get("tp2_r", 2.6)),
+                        tp3_r=float(pol_uni.get("tp3_r", 3.6)),
+                        max_sl_atr_cap=float(pol_uni.get("max_sl_atr_cap", 1.40)),
+                        digits=digits_u,
+                    )
+                    if v5_g.action == "ARMED":
+                        ev.direction = 0
+                        ev.filter_reason = v5_g.reason
+                        ev.reasons = list(ev.reasons) + [f"V5_ARMED={v5_g.setup_id}"]
+                    elif v5_g.action == "TRIGGER":
+                        ev.tp1_price = v5_g.tp1_price
+                        ev.tp2_price = v5_g.tp2_price
+                        ev.tp3_price = v5_g.tp3_price
+                        v5_entry_path = "V4_DIRECT"
+
+            _update_v5_status(
+                sym_u,
+                tf_key,
+                structure_state=getattr(feats[-1], "structure_state", "RANGING"),
+                entry_path=v5_entry_path if ev.direction != 0 else "",
+                cur_bar_idx=int(feats[-1].idx),
+            )
             if allow_execute and getattr(cfg, "PREDICTIVE_SHADOW_LOG", True):
                 s_rec = gate_res.shadow_record
                 if s_rec["unified_direction"] != 0 or (s_rec["path_a_dir"] != 0 and s_rec["path_a_prob"] >= 0.60):
@@ -957,19 +1408,26 @@ def create_app(
                         quant_repo.insert_predictive_shadow_log(app.state.db, s_rec)
 
             ev_dict = ev.to_dict()
-            app.state.unified_eval_by_symbol[sym_u] = ev_dict
-            if sym_u == "XAUUSD":
-                app.state.unified_eval = ev_dict
-            if ws_hub.clients and sym_u == "XAUUSD":
-                await ws_hub.broadcast_unified_status(ev_dict)
+            ev_dict["structure_state"] = getattr(feats[-1], "structure_state", "RANGING")
+            ev_dict["entry_path"] = v5_entry_path if ev.direction != 0 else "NONE"
+            should_publish_eval = allow_execute or tf_key == "15m" or sym_u not in app.state.unified_eval_by_symbol
+            if should_publish_eval:
+                app.state.unified_eval_by_symbol[sym_u] = ev_dict
+                if sym_u == "XAUUSD":
+                    app.state.unified_eval = ev_dict
+                if ws_hub.clients and sym_u == "XAUUSD":
+                    await ws_hub.broadcast_unified_status(ev_dict)
 
             logger.info(
-                "PIP_UNIFIED [%s %s] dir=%+d score=%.1f modules=%d/5 regime=%s session=%s mtf=(1H:%+d,4H:%+d,D1:%+d,F1:%+d,F4:%+d) gate=%s",
+                "PIP_UNIFIED [%s %s] dir=%+d path=%s struct=%s score=%.1f modules=%d/%d regime=%s session=%s mtf=(1H:%+d,4H:%+d,D1:%+d,F1:%+d,F4:%+d) gate=%s",
                 sym_u,
                 tf,
                 ev.direction,
+                v5_entry_path if ev.direction != 0 else "NONE",
+                getattr(feats[-1], "structure_state", "RANGING"),
                 ev.confluence_score,
                 ev.agreeing_modules,
+                ev.min_confirmations,
                 ev.regime,
                 ev.session,
                 ev.htf_1h_trend,
@@ -979,8 +1437,27 @@ def create_app(
                 ev.htf_4h_fractal,
                 ev.filter_reason or "PASS",
             )
-            if not allow_execute or ev.direction == 0:
+            if ev.direction == 0:
                 return
+            if not allow_execute:
+                logger.info(
+                    "PIP_UNIFIED [%s %s] SIGNAL_SHADOW_ONLY (allow_execute=False) dir=%+d score=%.1f modules=%d/%d",
+                    sym_u,
+                    tf_key,
+                    ev.direction,
+                    ev.confluence_score,
+                    ev.agreeing_modules,
+                    ev.min_confirmations,
+                )
+                return
+            mv_uni = MetaVetoFilter.from_dict(pol_uni.get("meta_veto_state"))
+            if mv_uni.enabled:
+                mv_x = extract_meta_features(feats[-1], ev.direction, abs(ev.entry_price - ev.sl_price))
+                mv_veto, mv_p = mv_uni.should_veto(mv_x)
+                if mv_veto:
+                    app.state.last_auto_trade_skip_reason = f"META_VETO_BLOCKED:{mv_p:.2f}"
+                    logger.info("PIP_UNIFIED [%s %s] META_VETO_BLOCKED(p=%.3f)", sym_u, tf_key, mv_p)
+                    return
             rec = {
                 "proposal_id": prop_id,
                 "symbol": ev.symbol,
@@ -1030,23 +1507,32 @@ def create_app(
 
                     now_dt = datetime.now(timezone.utc)
                     wg = check_weekend_guard(now_dt, "PIP_UNIFIED", is_new_entry=True)
+                    orb_u = check_opening_range_blackout(now_dt)
+                    roll_u = check_rollover_blackout(now_dt)
+                    htf_warm_ok = not (tf_key in ("15m", "30m", "1H") and (not feats[-1].htf_4h_warm or not feats[-1].htf_d1_warm))
                     q_live = mds.live_quotes.get(sym_u)
                     quote_stale = False
                     wide_spread = False
                     spread_reason: str | None = None
+                    live_spread_u = 0.0
+                    quote_ts_u: float | None = None
                     if q_live is not None:
-                        q_age_s = (time.time() * 1000.0 - float(q_live[2])) / 1000.0
-                        spread = max(0.0, float(q_live[1]) - float(q_live[0]))
-                        if q_age_s > 120.0:
+                        quote_ts_u = float(q_live[2])
+                        q_age_s = (time.time() * 1000.0 - quote_ts_u) / 1000.0
+                        live_spread_u = max(0.0, float(q_live[1]) - float(q_live[0]))
+                        if q_age_s > 10.0:
                             quote_stale = True
                         else:
-                            sg = check_spread_guard(sym_u, spread, 0.0, abs(ev.entry_price - ev.sl_price))
+                            sg = check_spread_guard(sym_u, live_spread_u, 0.0, abs(ev.entry_price - ev.sl_price))
                             if not sg.allowed:
                                 wide_spread = True
                                 spread_reason = sg.reason
-                            elif feats[-1].atr14 > 0 and spread > 0.35 * feats[-1].atr14:
+                            elif feats[-1].atr14 > 0 and live_spread_u > 0.35 * feats[-1].atr14:
                                 wide_spread = True
                                 spread_reason = "WIDE_SPREAD"
+                            elif v5_on and abs(ev.entry_price - ev.sl_price) > 0 and live_spread_u > 0.10 * abs(ev.entry_price - ev.sl_price):
+                                wide_spread = True
+                                spread_reason = "V5_SPREAD_SL_GUARD"
 
                     cur_eq_pre = float(cur_adapter.get_equity() or 0.0) if cur_adapter is not None else 0.0
                     if cur_eq_pre > 0 and t_hm.principal_baseline_usd <= 0:
@@ -1056,27 +1542,112 @@ def create_app(
                                 repo.set_state(app.state.db, "house_money_state", t_hm.export_state())
                             else:
                                 brokers_repo.set_user_state(app.state.db, uid_t, "house_money_state", t_hm.export_state())
+                    fx_u = compute_fx_quote_to_acct(sym_u, ev.entry_price, mds.live_quotes)
+                    mult_usd_pre = get_symbol_meta(sym_u).contract_size * fx_u
                     base_lot_hm = float(getattr(cfg, "AUTO_TRADE_LOT_SIZE", 0.01))
-                    mult_usd_pre = 100.0 if sym_u.startswith("XAU") else (5000.0 if sym_u.startswith("XAG") else 100_000.0)
                     if getattr(cfg, "HOUSE_MONEY_ENABLED", True) and cur_eq_pre > 0:
                         hm_dec = t_hm.evaluate_lot(cur_eq_pre, abs(ev.entry_price - ev.sl_price), mult_usd_pre)
                         base_lot_hm = hm_dec.lots
-                    lot_cfg_pre = max(0.01, round(base_lot_hm * gate_res.lot_multiplier, 2))
-                    if cfg.PIP_ENV == "LIVE" and t_hm.total_trades < cfg.MICRO_LIVE_TRADES_GATE:
-                        lot_cfg_pre = min(lot_cfg_pre, cfg.MICRO_LIVE_MAX_LOTS)
-                    est_risk_usd = abs(ev.entry_price - ev.sl_price) * (lot_cfg_pre * mult_usd_pre)
-                    if sym_u.endswith("JPY") and ev.entry_price > 0:
-                        est_risk_usd /= ev.entry_price
-                    max_single_risk_pct = float(getattr(cfg, "PROP_MAX_SINGLE_TRADE_RISK_PCT", 15.0))
-                    risk_too_high = cur_eq_pre > 0 and ((est_risk_usd / cur_eq_pre) * 100.0) > max_single_risk_pct
+                    sm_gate_early = getattr(app.state, "session_manager", None)
+                    t_sess_early = sm_gate_early.get_session(uid_t) if (sm_gate_early is not None and not is_legacy) else None
+                    t_rw_u = (getattr(t_sess_early, "reward_engine", None) if (t_sess_early is not None and not is_legacy) else None) or reward_engine
+                    rw_adj_u = t_rw_u.get_adjustments()
+                    rw_hour_blocked_u = feats[-1].utc_hour in rw_adj_u.quarantined_hours
+                    day_utc_uni = datetime.now(timezone.utc).strftime("%Y-%m-%d")
+                    pb_st_uni = cur_pb.evaluate(day_utc_uni, cur_eq_pre) if (cur_pb is not None and cur_eq_pre > 0) else None
+                    if pb_st_uni is not None:
+                        with contextlib.suppress(Exception):
+                            if is_legacy:
+                                repo.set_state(app.state.db, "prop_guard_target_state", cur_pb.export_state())
+                            else:
+                                brokers_repo.set_user_state(app.state.db, uid_t, "prop_guard_state", cur_pb.export_state())
+                    target_pacing_mult_u = 1.0
+                    target_be_offset_u = 0.0
+                    if pb_st_uni is not None:
+                        target_pacing_mult_u *= float(getattr(pb_st_uni, "risk_scale_multiplier", 1.0) or 1.0)
+                        if (
+                            pb_st_uni.daily_profit_target_usd > 0.0
+                            and not pb_st_uni.daily_target_reached
+                            and pb_st_uni.daily_profit_usd >= 0.80 * pb_st_uni.daily_profit_target_usd
+                        ):
+                            target_pacing_mult_u *= 0.75
+                            target_be_offset_u = -0.10
 
-                    # Live free-margin & same-direction concentration cap
-                    margin_low = False
-                    margin_msg = ""
+                    rc_uni = repo.get_state(app.state.db, "risk_controls", None)
+                    rc_u_dict = rc_uni if isinstance(rc_uni, dict) else {}
+                    max_consec_losses = int(rc_u_dict.get("max_consecutive_losses_session", getattr(cfg, "MAX_CONSECUTIVE_LOSSES_SESSION", 3)))
+                    loss_throttle_at = int(getattr(cfg, "LOSS_STREAK_THROTTLE_AT", 2))
+                    risk_mult_u = float(gate_res.lot_multiplier) * rw_adj_u.risk_multiplier * target_pacing_mult_u
+                    if t_hm.consecutive_losses >= loss_throttle_at:
+                        risk_mult_u *= 0.5
+                    vol_scale_uni = min(1.0, atr_volatility_scale(feats[-1].atr14, getattr(feats[-1], "atr_avg_60", feats[-1].atr14)))
+                    risk_mult_u *= vol_scale_uni
+                    mm_ok_uni, mm_mult_uni, mm_reason_uni = online_learner.check_entry_veto(
+                        "PIP_UNIFIED", ev.session, ev.regime, getattr(ev, "range_zone", "UNKNOWN"), "HIGH" if wide_spread else "NORMAL"
+                    )
+                    if mm_ok_uni and mm_mult_uni < 1.0:
+                        risk_mult_u *= mm_mult_uni
                     spec_m = getattr(cur_adapter, "symbol_specs", {}).get(sym_u) if cur_adapter is not None else None
                     lot_sz_m = spec_m.lot_size if spec_m else 10_000
                     step_v_m = spec_m.step_volume if spec_m else 100
                     min_v_m = spec_m.min_volume if spec_m else 100
+                    min_lot_u = max(0.01, round(min_v_m / max(1, lot_sz_m), 4))
+                    acp_u = compute_adaptive_capital_profile(
+                        equity=cur_eq_pre,
+                        symbol=sym_u,
+                        sl_dist=abs(ev.entry_price - ev.sl_price),
+                        base_risk_pct=float(getattr(cfg, "AUTO_TRADE_MAX_RISK_PCT", 1.0)),
+                        risk_multiplier=risk_mult_u,
+                        house_money_lot=base_lot_hm,
+                        min_lot=min_lot_u,
+                        max_lot=float(getattr(cfg, "HOUSE_MONEY_MAX_LOT", 0.05)),
+                        fx_quote_to_acct=fx_u,
+                    )
+                    eff_conf_req_u = max(
+                        55.0,
+                        min(
+                            90.0,
+                            (acp_u.min_confluence_override if acp_u.tier == "MICRO" else float(getattr(strat_inst, "min_confluence_score", 65.0)))
+                            + rw_adj_u.confluence_offset,
+                        ),
+                    )
+                    eff_min_be_u = round(max(0.75, acp_u.min_be_r + rw_adj_u.be_r_offset + target_be_offset_u), 2)
+                    eff_max_cost_r_u = max(0.08, acp_u.max_cost_r + rw_adj_u.max_cost_r_offset)
+                    lot_cfg_pre = acp_u.lot_size
+                    if cfg.PIP_ENV == "LIVE" and t_hm.total_trades < cfg.MICRO_LIVE_TRADES_GATE:
+                        lot_cfg_pre = min(lot_cfg_pre, cfg.MICRO_LIVE_MAX_LOTS)
+                    loss_streak_blocked = max_consec_losses > 0 and t_hm.consecutive_losses >= max_consec_losses
+                    est_risk_usd = abs(ev.entry_price - ev.sl_price) * (lot_cfg_pre * mult_usd_pre)
+                    actual_risk_pct_uni = ((est_risk_usd / cur_eq_pre) * 100.0) if cur_eq_pre > 0 else 0.5
+                    tswap_u = check_triple_swap_guard(
+                        now_dt,
+                        ev.direction,
+                        float(getattr(spec_m, "swap_long", 0.0) or 0.0) if spec_m else 0.0,
+                        float(getattr(spec_m, "swap_short", 0.0) or 0.0) if spec_m else 0.0,
+                        int(getattr(spec_m, "swap_rollover_3days", 2) or 2) if spec_m else 2,
+                        est_risk_usd,
+                        is_open_swing=False,
+                    )
+                    rk_u = RiskEngine(
+                        max_auto_risk_pct=max(0.25, acp_u.max_single_trade_risk_pct),
+                        max_cost_r=eff_max_cost_r_u,
+                        max_quote_age_sec=10.0,
+                    ).evaluate(
+                        symbol=sym_u,
+                        direction=ev.direction,
+                        entry_price=ev.entry_price,
+                        sl_price=ev.sl_price,
+                        equity=max(1.0, cur_eq_pre),
+                        requested_risk_pct=max(0.01, actual_risk_pct_uni),
+                        spread_usd=live_spread_u,
+                        quote_ts_ms=quote_ts_u,
+                        enforce_quote_age=(quote_ts_u is not None),
+                        fx_quote_to_acct=fx_u,
+                    ) if cur_eq_pre > 0 else None
+
+                    # Live free-margin & same-direction concentration cap
+                    margin_low = False
+                    margin_msg = ""
                     vol_c_m = max(min_v_m, int(round(lot_cfg_pre * lot_sz_m / step_v_m)) * step_v_m)
                     if cur_adapter is not None and hasattr(cur_adapter, "get_margin_status") and hasattr(cur_adapter, "estimate_order_margin"):
                         m_st = cur_adapter.get_margin_status()
@@ -1085,7 +1656,8 @@ def create_app(
                             margin_low = True
                             margin_msg = f"INSUFFICIENT_FREE_MARGIN:${m_st['free_margin']:.2f}<${est_m*1.25:.2f}"
                     same_dir_cnt = sum(1 for op in open_pos_list if op.symbol.upper() == sym_u and op.direction == ev.direction)
-                    max_same_dir = 2 if (cur_eq_pre > 0 and cur_eq_pre < 250.0) else 4
+                    max_same_dir = min(acp_u.max_concurrent_positions, 2 if (cur_eq_pre > 0 and cur_eq_pre < 250.0) else 4)
+                    eff_max_pos = min(max_pos, acp_u.max_concurrent_positions)
 
                     pend_list_uni = cur_adapter.get_pending_orders() if (cur_adapter is not None and hasattr(cur_adapter, "get_pending_orders")) else []
                     pending_exps_uni = [
@@ -1098,7 +1670,7 @@ def create_app(
                         )
                         for po in pend_list_uni
                     ]
-                    exposures = _build_symbol_exposures(open_pos_list)
+                    exposures = _build_symbol_exposures(open_pos_list, cur_eq_pre, cur_adapter)
                     prm = PortfolioRiskManager(
                         max_portfolio_heat_pct=cfg.HARD_MAX_PORTFOLIO_HEAT_PCT,
                         max_symbol_heat_pct=cfg.HARD_MAX_SYMBOL_HEAT_PCT,
@@ -1106,7 +1678,7 @@ def create_app(
                     )
                     prm_ok = prm.evaluate(
                         Signal("PIP_UNIFIED", sym_u, ev.direction, "UNIFIED", ev.entry_price, ev.sl_price, ev.tp1_price, ev.tp2_price, bar_ts_ms),
-                        0.5,
+                        max(0.01, actual_risk_pct_uni),
                         exposures,
                         pending_orders=pending_exps_uni,
                         require_risk_free_for_pyramid=True,
@@ -1142,10 +1714,18 @@ def create_app(
                         t_skip = "PAUSED"
                     elif is_shadow:
                         t_skip = "SHADOW_MODE"
+                    elif not htf_warm_ok:
+                        t_skip = "HTF_NOT_WARMED_UP"
                     elif emp_skip is not None:
                         t_skip = emp_skip
                     elif already_exec_bar or shared_cd:
                         t_skip = "DUPLICATE_BAR"
+                    elif not orb_u.allowed:
+                        t_skip = orb_u.reason
+                    elif not roll_u.allowed:
+                        t_skip = roll_u.reason
+                    elif not tswap_u.allowed:
+                        t_skip = tswap_u.reason
                     elif not wg.allowed:
                         t_skip = wg.reason
                     elif not ev.news_guard_ok:
@@ -1158,18 +1738,28 @@ def create_app(
                         t_skip = "NOT_RECONCILED"
                     elif cur_pb.locked:
                         t_skip = f"PROP_GUARD_LOCKED:{cur_pb.lock_reason or ''}"
+                    elif loss_streak_blocked:
+                        t_skip = f"LOSS_STREAK_PAUSED:{t_hm.consecutive_losses}/{max_consec_losses}"
+                    elif rw_hour_blocked_u:
+                        t_skip = f"REWARD_QUARANTINED_HOUR:{feats[-1].utc_hour:02d}"
+                    elif not mm_ok_uni:
+                        t_skip = mm_reason_uni or "MISTAKE_MEMORY_BLOCK"
+                    elif not acp_u.allowed:
+                        t_skip = acp_u.reject_reason or f"ADAPTIVE_CAPITAL_REJECT:{acp_u.tier}"
+                    elif ev.confluence_score < eff_conf_req_u:
+                        t_skip = f"REWARD_CONFLUENCE_LOW:{ev.confluence_score:.1f}<{eff_conf_req_u:.0f}"
+                    elif rk_u is not None and not rk_u.approved:
+                        t_skip = f"RISK_ENGINE:{rk_u.reason}"
                     elif margin_low:
                         t_skip = margin_msg
                     elif same_dir_cnt >= max_same_dir:
                         t_skip = f"SAME_DIR_CAP:{same_dir_cnt}/{max_same_dir}"
-                    elif risk_too_high:
-                        t_skip = f"SINGLE_TRADE_RISK_HIGH:${est_risk_usd:.2f}"
                     elif quote_stale:
                         t_skip = "STALE_QUOTE"
                     elif wide_spread:
                         t_skip = spread_reason or "WIDE_SPREAD"
-                    elif len(distinct_groups) >= max_pos:
-                        t_skip = f"MAX_CONCURRENT_POSITIONS:{len(distinct_groups)}/{max_pos}"
+                    elif len(distinct_groups) >= eff_max_pos:
+                        t_skip = f"MAX_CONCURRENT_POSITIONS:{len(distinct_groups)}/{eff_max_pos}"
                     elif not prm_ok.approved:
                         t_skip = f"RISK_REJECTED:{prm_ok.reason}"
                         if is_legacy and notifier is not None and prm_ok.reason in ("NO_HEDGE_OPPOSITE_OPEN", "NO_HEDGE_OPPOSITE_PENDING", "PYRAMID_WAIT_RISK_FREE"):
@@ -1193,8 +1783,10 @@ def create_app(
                             min_v = spec.min_volume if spec else 100
                             lot_cfg = lot_cfg_pre
                             vol_c = max(min_v, int(round(lot_cfg * lot_sz / step_v)) * step_v)
-                            tp_final = ev.tp3_price if (ev.tp3_price and ev.tp3_price > 0) else ev.tp2_price
+                            tp_runner = ev.tp3_price if (ev.tp3_price and ev.tp3_price > 0) else ev.tp2_price
+                            tp_single = ev.tp2_price if (acp_u.single_leg_tp_mode == "TP2" and ev.tp2_price > 0) else tp_runner
                             cids: list[str] = []
+                            leg_vols: dict[str, int] = {}
                             rpc_failed: str | None = None
 
                             if hasattr(cur_adapter, "submit_market_order_rpc"):
@@ -1203,11 +1795,11 @@ def create_app(
                                     legs: list[tuple[str, int, float, str]] = []
                                     if v1 > 0 and v2 > 0:
                                         legs.append(("L1", v1, ev.tp1_price, "L1_TP1"))
-                                        legs.append(("L2", v2, tp_final, "L2_TP3"))
+                                        legs.append(("L2", v2, tp_runner, "L2_TP3"))
                                     elif vol_c >= min_v:
-                                        legs.append(("S1", vol_c, tp_final, "SINGLE"))
+                                        legs.append(("S1", vol_c, tp_single, "SINGLE"))
                                 else:
-                                    legs = [("S1", vol_c, tp_final, "SINGLE")]
+                                    legs = [("S1", vol_c, tp_single, "SINGLE")]
                                 for leg_suffix, leg_vol, leg_tp, leg_tag in legs:
                                     cid = make_client_order_id(gid, leg_suffix)
                                     rpc_res = await cur_adapter.submit_market_order_rpc(
@@ -1217,10 +1809,13 @@ def create_app(
                                         rpc_failed = f"{rpc_res.get('error_code', 'ERR')}: {rpc_res.get('description', 'Rejected')}"
                                         break
                                     cids.append(cid)
+                                    leg_vols[cid] = leg_vol
                             else:
                                 cids = cur_adapter.submit_two_leg_entry(
-                                    gid, "PIP_UNIFIED", sym_u, ev.direction, vol_c, ev.sl_price, ev.tp1_price, tp_final
+                                    gid, "PIP_UNIFIED", sym_u, ev.direction, vol_c, ev.sl_price, ev.tp1_price, tp_single
                                 )
+                                for ck in cids:
+                                    leg_vols[ck] = max(1, vol_c // max(1, len(cids)))
 
                             if rpc_failed is not None:
                                 if is_legacy:
@@ -1236,17 +1831,34 @@ def create_app(
                             if is_legacy:
                                 app.state.last_auto_trade_skip_reason = None
                             agreeing_mods = [m.module for m in ev.modules if m.direction == ev.direction]
-                            risk_usd = est_risk_usd
                             for cid_k in cids:
+                                leg_lbl = "L1" if cid_k.endswith("-L1") else ("L2" if cid_k.endswith("-L2") else "S1")
+                                leg_share = float(leg_vols.get(cid_k, vol_c)) / max(1.0, float(vol_c))
+                                leg_risk_usd = round(est_risk_usd * leg_share, 2)
                                 position_modules[cid_k] = agreeing_mods
                                 position_meta[cid_k] = {
                                     "strategy_id": "PIP_UNIFIED",
-                                    "risk_usd": max(0.25, round(risk_usd, 2)),
+                                    "position_group_id": gid,
+                                    "risk_usd": max(0.10, leg_risk_usd),
                                     "modules": agreeing_mods,
                                     "tf": tf_key,
+                                    "leg_tag": leg_lbl,
+                                    "entry_session": ev.session,
+                                    "entry_regime": ev.regime,
+                                    "entry_utc_hour": int(feats[-1].utc_hour),
+                                    "entry_spread_bucket": "HIGH" if wide_spread else "NORMAL",
+                                    "entry_bar_ts_ms": int(bar_ts_ms) if bar_ts_ms > 0 else int(now_s * 1000),
+                                    "max_hold_bars": 96,
+                                    "partial_tp1_pct": float(getattr(strat_inst, "partial_tp1_pct", 0.35)),
+                                    "min_be_r": float(eff_min_be_u),
+                                    "step_lock_trigger_r": float(acp_u.step_lock_trigger_r),
+                                    "step_lock_sl_r": float(acp_u.step_lock_sl_r),
+                                    "capital_tier": acp_u.tier,
+                                    "range_zone": getattr(ev, "range_zone", "UNKNOWN"),
+                                    "struct_leg_num": int(getattr(ev, "struct_leg_num", 0)),
                                     "tp1_price": ev.tp1_price,
                                     "tp2_price": ev.tp2_price,
-                                    "tp3_price": tp_final,
+                                    "tp3_price": tp_runner,
                                 }
                             with contextlib.suppress(Exception):
                                 repo.set_state(app.state.db, "position_meta", position_meta)
@@ -1255,9 +1867,9 @@ def create_app(
                                 await _broadcast_positions()
                                 if notifier is not None:
                                     await notifier.notify_health(
-                                        f"🤖 AUTO-EXECUTED [PIP_UNIFIED {tf}] {lot_cfg:.2f} {sym_u} {'BUY' if ev.direction == 1 else 'SELL'} "
-                                        f"@ {ev.entry_price} | SL {ev.sl_price} | TP1 {ev.tp1_price} | TP2 {ev.tp2_price} | TP3 {tp_final} "
-                                        f"(Score {ev.confluence_score:.0f}%, {ev.agreeing_modules} modules)"
+                                        f"🤖 AUTO-EXECUTED [PIP_UNIFIED {tf} · {acp_u.tier}] {lot_cfg:.2f} {sym_u} {'BUY' if ev.direction == 1 else 'SELL'} "
+                                        f"@ {ev.entry_price} | SL {ev.sl_price} | TP1 {ev.tp1_price} | TP2 {ev.tp2_price} | TP3 {tp_runner} "
+                                        f"(Score {ev.confluence_score:.0f}%, Risk ${est_risk_usd:.2f})"
                                     )
                             else:
                                 await _broadcast_positions_for_user(uid_t, cur_adapter)
@@ -1319,7 +1931,7 @@ def create_app(
                         reply_markup=kb,
                     )
 
-        async def _evaluate_scalp_strategy(sym: str, tf: str, bar_ts_ms: int) -> None:
+        async def _evaluate_scalp_strategy(sym: str, tf: str, bar_ts_ms: int, allow_execute: bool = True) -> None:
             sym_u = sym.upper()
             tf_key = normalize_engine_tf(tf)
             if tf_key not in ("1m", "5m"):
@@ -1370,7 +1982,7 @@ def create_app(
 
             live_q = app.state.market_data.live_quotes.get(sym_u)
             live_spread_pts = float(live_q[1] - live_q[0]) if (live_q is not None and len(live_q) >= 2 and live_q[1] > live_q[0] > 0) else None
-            sc = GoldScalpStrategy().evaluate(
+            sc = _build_scalp_strategy(tf_key).evaluate(
                 feats[-1],
                 feats[-2],
                 news_blocked=sym_news_blocked,
@@ -1381,11 +1993,19 @@ def create_app(
             )
             app.state.scalp_eval = sc.to_dict()
             logger.info(
-                "PIP_SCALP [%s 5m] dir=%+d setup=%s conf=%.1f mtf=(1H:%+d,4H:%+d,D1:%+d) gate=%s",
-                sym_u, sc.direction, sc.setup_name, sc.confidence, sc.htf_1h_trend, sc.htf_4h_trend, sc.htf_d1_trend, sc.filter_reason or "PASS",
+                "PIP_SCALP [%s %s] dir=%+d setup=%s conf=%.1f mtf=(15m:%+d,1H:%+d,4H:%+d,D1:%+d,C=%.0f) gate=%s",
+                sym_u, tf_key, sc.direction, sc.setup_name, sc.confidence, sc.htf_15m_trend, sc.htf_1h_trend, sc.htf_4h_trend, sc.htf_d1_trend, sc.mtf_consensus_score, sc.filter_reason or "PASS",
             )
-            if sc.direction == 0:
+            if not allow_execute or sc.direction == 0:
                 return
+            pol_sc = _load_calibrated_policy(tf_key, "PIP_SCALP")
+            mv_sc = MetaVetoFilter.from_dict(pol_sc.get("meta_veto_state"))
+            if mv_sc.enabled:
+                mv_x_sc = extract_meta_features(feats[-1], sc.direction, abs(sc.entry_price - sc.sl_price))
+                mv_veto_sc, mv_p_sc = mv_sc.should_veto(mv_x_sc)
+                if mv_veto_sc:
+                    logger.info("PIP_SCALP [%s %s] META_VETO_BLOCKED(p=%.3f)", sym_u, tf_key, mv_p_sc)
+                    return
 
             async with _auto_trade_lock:
                 for uid_t, cur_adapter, cur_fsm, cur_pb, t_ctrl, t_hm, is_legacy in _iter_exec_targets():
@@ -1411,16 +2031,20 @@ def create_app(
                     now_dt = datetime.now(timezone.utc)
                     wg = check_weekend_guard(now_dt, "PIP_SCALP", is_new_entry=True)
                     orb = check_opening_range_blackout(now_dt)
+                    roll_sc = check_rollover_blackout(now_dt)
 
                     q_live = mds.live_quotes.get(sym_u)
                     wide_spread = False
                     quote_stale = False
+                    live_spread_sc = 0.0
+                    quote_ts_sc: float | None = None
                     if q_live is not None:
-                        q_age_s = (time.time() * 1000.0 - float(q_live[2])) / 1000.0
-                        spread = max(0.0, float(q_live[1]) - float(q_live[0]))
-                        if q_age_s > 120.0:
+                        quote_ts_sc = float(q_live[2])
+                        q_age_s = (time.time() * 1000.0 - quote_ts_sc) / 1000.0
+                        live_spread_sc = max(0.0, float(q_live[1]) - float(q_live[0]))
+                        if q_age_s > 10.0:
                             quote_stale = True
-                        elif feats[-1].atr14 > 0 and spread > 0.35 * feats[-1].atr14:
+                        elif feats[-1].atr14 > 0 and live_spread_sc > 0.35 * feats[-1].atr14:
                             wide_spread = True
 
                     cur_eq = float(cur_adapter.get_equity() or 0.0) if cur_adapter is not None else 0.0
@@ -1432,24 +2056,92 @@ def create_app(
                             else:
                                 brokers_repo.set_user_state(app.state.db, uid_t, "house_money_state", t_hm.export_state())
                     sl_d = abs(sc.entry_price - sc.sl_price)
-                    mult_usd = 100.0 if sym_u.startswith("XAU") else 100_000.0
+                    fx_sc = compute_fx_quote_to_acct(sym_u, sc.entry_price, mds.live_quotes)
+                    mult_usd = get_symbol_meta(sym_u).contract_size * fx_sc
                     hm_dec = (
                         t_hm.evaluate_lot(cur_eq, sl_d, mult_usd)
                         if (getattr(cfg, "HOUSE_MONEY_ENABLED", True) and cur_eq > 0)
                         else None
                     )
-                    lot_cfg = hm_dec.lots if hm_dec is not None else float(getattr(cfg, "AUTO_TRADE_LOT_SIZE", 0.01))
-                    if cfg.PIP_ENV == "LIVE" and t_hm.total_trades < cfg.MICRO_LIVE_TRADES_GATE:
-                        lot_cfg = min(lot_cfg, cfg.MICRO_LIVE_MAX_LOTS)
-                    est_risk_usd = sl_d * (lot_cfg * mult_usd)
-                    risk_too_high = cur_eq > 0 and ((est_risk_usd / cur_eq) * 100.0) > float(getattr(cfg, "PROP_MAX_SINGLE_TRADE_RISK_PCT", 15.0))
+                    sm_sc_early = getattr(app.state, "session_manager", None)
+                    t_sess_sc = sm_sc_early.get_session(uid_t) if (sm_sc_early is not None and not is_legacy) else None
+                    t_rw_sc = (getattr(t_sess_sc, "reward_engine", None) if (t_sess_sc is not None and not is_legacy) else None) or reward_engine
+                    rw_adj_sc = t_rw_sc.get_adjustments()
+                    rw_hour_blocked_sc = feats[-1].utc_hour in rw_adj_sc.quarantined_hours
+                    day_utc_sc = datetime.now(timezone.utc).strftime("%Y-%m-%d")
+                    pb_st_sc = cur_pb.evaluate(day_utc_sc, cur_eq) if (cur_pb is not None and cur_eq > 0) else None
+                    if pb_st_sc is not None:
+                        with contextlib.suppress(Exception):
+                            if is_legacy:
+                                repo.set_state(app.state.db, "prop_guard_target_state", cur_pb.export_state())
+                            else:
+                                brokers_repo.set_user_state(app.state.db, uid_t, "prop_guard_state", cur_pb.export_state())
+                    target_pacing_mult_sc = 1.0
+                    target_be_offset_sc = 0.0
+                    if pb_st_sc is not None:
+                        target_pacing_mult_sc *= float(getattr(pb_st_sc, "risk_scale_multiplier", 1.0) or 1.0)
+                        if (
+                            pb_st_sc.daily_profit_target_usd > 0.0
+                            and not pb_st_sc.daily_target_reached
+                            and pb_st_sc.daily_profit_usd >= 0.80 * pb_st_sc.daily_profit_target_usd
+                        ):
+                            target_pacing_mult_sc *= 0.75
+                            target_be_offset_sc = -0.10
 
-                    margin_low = False
-                    margin_msg = ""
+                    rc_sc = repo.get_state(app.state.db, "risk_controls", None)
+                    rc_s_dict = rc_sc if isinstance(rc_sc, dict) else {}
+                    max_consec_sc = int(rc_s_dict.get("max_consecutive_losses_session", getattr(cfg, "MAX_CONSECUTIVE_LOSSES_SESSION", 3)))
+                    risk_mult_sc = (0.5 if t_hm.consecutive_losses >= int(getattr(cfg, "LOSS_STREAK_THROTTLE_AT", 2)) else 1.0) * rw_adj_sc.risk_multiplier * target_pacing_mult_sc
+                    vol_scale_sc = min(1.0, atr_volatility_scale(feats[-1].atr14, getattr(feats[-1], "atr_avg_60", feats[-1].atr14)))
+                    risk_mult_sc *= vol_scale_sc
+                    mm_ok_sc, mm_mult_sc, mm_reason_sc = online_learner.check_entry_veto(
+                        "PIP_SCALP", sc.session, sc.regime, getattr(sc, "range_zone", "UNKNOWN"), "HIGH" if wide_spread else "NORMAL"
+                    )
+                    if mm_ok_sc and mm_mult_sc < 1.0:
+                        risk_mult_sc *= mm_mult_sc
                     spec_m = getattr(cur_adapter, "symbol_specs", {}).get(sym_u) if cur_adapter is not None else None
                     lot_sz_m = spec_m.lot_size if spec_m else 10_000
                     step_v_m = spec_m.step_volume if spec_m else 100
                     min_v_m = spec_m.min_volume if spec_m else 100
+                    min_lot_sc = max(0.01, round(min_v_m / max(1, lot_sz_m), 4))
+                    acp_sc = compute_adaptive_capital_profile(
+                        equity=cur_eq,
+                        symbol=sym_u,
+                        sl_dist=sl_d,
+                        base_risk_pct=float(getattr(cfg, "AUTO_TRADE_MAX_RISK_PCT", 1.0)),
+                        risk_multiplier=risk_mult_sc,
+                        house_money_lot=(hm_dec.lots if hm_dec is not None else None),
+                        min_lot=min_lot_sc,
+                        max_lot=float(getattr(cfg, "HOUSE_MONEY_MAX_LOT", 0.05)),
+                        fx_quote_to_acct=fx_sc,
+                    )
+                    eff_min_be_sc = round(max(0.75, acp_sc.min_be_r + rw_adj_sc.be_r_offset + target_be_offset_sc), 2)
+                    eff_max_cost_r_sc = max(0.08, acp_sc.max_cost_r + rw_adj_sc.max_cost_r_offset)
+                    lot_cfg = acp_sc.lot_size
+                    if cfg.PIP_ENV == "LIVE" and t_hm.total_trades < cfg.MICRO_LIVE_TRADES_GATE:
+                        lot_cfg = min(lot_cfg, cfg.MICRO_LIVE_MAX_LOTS)
+                    loss_streak_sc_blocked = max_consec_sc > 0 and t_hm.consecutive_losses >= max_consec_sc
+                    est_risk_usd = sl_d * (lot_cfg * mult_usd)
+                    actual_risk_pct_sc = ((est_risk_usd / cur_eq) * 100.0) if cur_eq > 0 else 0.5
+                    rk_sc = RiskEngine(
+                        max_auto_risk_pct=max(0.25, acp_sc.max_single_trade_risk_pct),
+                        max_cost_r=eff_max_cost_r_sc,
+                        max_quote_age_sec=10.0,
+                    ).evaluate(
+                        symbol=sym_u,
+                        direction=sc.direction,
+                        entry_price=sc.entry_price,
+                        sl_price=sc.sl_price,
+                        equity=max(1.0, cur_eq),
+                        requested_risk_pct=max(0.01, actual_risk_pct_sc),
+                        spread_usd=live_spread_sc,
+                        quote_ts_ms=quote_ts_sc,
+                        enforce_quote_age=(quote_ts_sc is not None),
+                        fx_quote_to_acct=fx_sc,
+                    ) if cur_eq > 0 else None
+
+                    margin_low = False
+                    margin_msg = ""
                     vol_c_m = max(min_v_m, int(round(lot_cfg * lot_sz_m / step_v_m)) * step_v_m)
                     if cur_adapter is not None and hasattr(cur_adapter, "get_margin_status") and hasattr(cur_adapter, "estimate_order_margin"):
                         m_st = cur_adapter.get_margin_status()
@@ -1458,7 +2150,8 @@ def create_app(
                             margin_low = True
                             margin_msg = f"INSUFFICIENT_FREE_MARGIN:${m_st['free_margin']:.2f}<${est_m*1.25:.2f}"
                     same_dir_cnt = sum(1 for op in open_pos_list if op.symbol.upper() == sym_u and op.direction == sc.direction)
-                    max_same_dir = 2 if (cur_eq > 0 and cur_eq < 250.0) else 4
+                    max_same_dir = min(acp_sc.max_concurrent_positions, 2 if (cur_eq > 0 and cur_eq < 250.0) else 4)
+                    eff_max_total = min(max_total_pos, acp_sc.max_concurrent_positions)
 
                     pend_list_sc = cur_adapter.get_pending_orders() if (cur_adapter is not None and hasattr(cur_adapter, "get_pending_orders")) else []
                     pending_exps_sc = [
@@ -1471,7 +2164,7 @@ def create_app(
                         )
                         for po in pend_list_sc
                     ]
-                    sc_exposures = _build_symbol_exposures(open_pos_list)
+                    sc_exposures = _build_symbol_exposures(open_pos_list, cur_eq, cur_adapter)
                     sc_prm = PortfolioRiskManager(
                         max_portfolio_heat_pct=cfg.HARD_MAX_PORTFOLIO_HEAT_PCT,
                         max_symbol_heat_pct=cfg.HARD_MAX_SYMBOL_HEAT_PCT,
@@ -1479,7 +2172,7 @@ def create_app(
                     )
                     sc_prm_ok = sc_prm.evaluate(
                         Signal("PIP_SCALP", sym_u, sc.direction, "SCALP", sc.entry_price, sc.sl_price, sc.tp1_price, sc.tp2_price, bar_ts_ms),
-                        0.5,
+                        max(0.01, actual_risk_pct_sc),
                         sc_exposures,
                         pending_orders=pending_exps_sc,
                         require_risk_free_for_pyramid=True,
@@ -1499,6 +2192,8 @@ def create_app(
                         t_skip = "SCALP_COOLDOWN"
                     elif not orb.allowed:
                         t_skip = orb.reason
+                    elif not roll_sc.allowed:
+                        t_skip = roll_sc.reason
                     elif not wg.allowed:
                         t_skip = wg.reason
                     elif not sc.news_guard_ok:
@@ -1509,6 +2204,16 @@ def create_app(
                         t_skip = "NOT_RECONCILED"
                     elif cur_pb.locked:
                         t_skip = f"PROP_GUARD_LOCKED:{cur_pb.lock_reason or ''}"
+                    elif loss_streak_sc_blocked:
+                        t_skip = f"LOSS_STREAK_PAUSED:{t_hm.consecutive_losses}/{max_consec_sc}"
+                    elif rw_hour_blocked_sc:
+                        t_skip = f"REWARD_QUARANTINED_HOUR:{feats[-1].utc_hour:02d}"
+                    elif not mm_ok_sc:
+                        t_skip = mm_reason_sc or "MISTAKE_MEMORY_BLOCK"
+                    elif not acp_sc.allowed:
+                        t_skip = acp_sc.reject_reason or f"ADAPTIVE_CAPITAL_REJECT:{acp_sc.tier}"
+                    elif rk_sc is not None and not rk_sc.approved:
+                        t_skip = f"RISK_ENGINE:{rk_sc.reason}"
                     elif margin_low:
                         t_skip = margin_msg
                     elif same_dir_cnt >= max_same_dir:
@@ -1517,10 +2222,8 @@ def create_app(
                         t_skip = "STALE_QUOTE"
                     elif wide_spread:
                         t_skip = "WIDE_SPREAD"
-                    elif risk_too_high:
-                        t_skip = f"SINGLE_TRADE_RISK_HIGH:${est_risk_usd:.2f}"
-                    elif len(all_groups) >= max_total_pos:
-                        t_skip = f"MAX_CONCURRENT_POSITIONS:{len(all_groups)}/{max_total_pos}"
+                    elif len(all_groups) >= eff_max_total:
+                        t_skip = f"MAX_CONCURRENT_POSITIONS:{len(all_groups)}/{eff_max_total}"
                     elif len(scalp_groups) >= max_scalp:
                         t_skip = f"MAX_SCALP_POSITIONS:{len(scalp_groups)}/{max_scalp}"
                     elif not sc_prm_ok.approved:
@@ -1542,19 +2245,22 @@ def create_app(
                             last_any_exec_ts_by_sym[(uid_t, sym_u)] = bar_ts_ms
                         gid = f"SCL{now_s}" if (getattr(cfg, "SCALP_USE_LIMIT_PULLBACK", True) and sc.order_type == "LIMIT" and sc.limit_price > 0 and hasattr(cur_adapter, "submit_pending_order_rpc")) else f"SC{now_s}"
                         vol_c = vol_c_m
+                        sc_tp_single = sc.tp2_price if (acp_sc.single_leg_tp_mode == "TP2" and sc.tp2_price > 0) else sc.tp3_price
                         cids: list[str] = []
+                        leg_vols_sc: dict[str, int] = {}
                         rpc_failed: str | None = None
                         used_limit = False
 
                         if gid.startswith("SCL") and hasattr(cur_adapter, "submit_pending_order_rpc"):
                             rpc_res = await cur_adapter.submit_pending_order_rpc(
-                                gid, "PIP_SCALP", sym_u, sc.direction, "LIMIT", vol_c, sc.limit_price, sc.sl_price, sc.tp3_price
+                                gid, "PIP_SCALP", sym_u, sc.direction, "LIMIT", vol_c, sc.limit_price, sc.sl_price, sc_tp_single
                             )
                             if not rpc_res.get("ok"):
                                 rpc_failed = f"{rpc_res.get('error_code', 'ERR')}: {rpc_res.get('description', 'Rejected')}"
                             else:
                                 cid_l = str(rpc_res.get("client_order_id") or f"{gid}-P1")
                                 cids.append(cid_l)
+                                leg_vols_sc[cid_l] = vol_c
                                 pending_scalp_orders[cid_l] = (now_s, cur_adapter, sym_u)
                                 used_limit = True
                         elif hasattr(cur_adapter, "submit_market_order_rpc"):
@@ -1565,9 +2271,9 @@ def create_app(
                                     legs.append(("L1", v1, sc.tp1_price, "L1_TP1"))
                                     legs.append(("L2", v2, sc.tp3_price, "L2_TP3"))
                                 else:
-                                    legs.append(("S1", vol_c, sc.tp3_price, "SINGLE"))
+                                    legs.append(("S1", vol_c, sc_tp_single, "SINGLE"))
                             else:
-                                legs = [("S1", vol_c, sc.tp3_price, "SINGLE")]
+                                legs = [("S1", vol_c, sc_tp_single, "SINGLE")]
                             for leg_suffix, leg_vol, leg_tp, leg_tag in legs:
                                 cid = make_client_order_id(gid, leg_suffix)
                                 rpc_res = await cur_adapter.submit_market_order_rpc(
@@ -1577,10 +2283,13 @@ def create_app(
                                     rpc_failed = f"{rpc_res.get('error_code', 'ERR')}: {rpc_res.get('description', 'Rejected')}"
                                     break
                                 cids.append(cid)
+                                leg_vols_sc[cid] = leg_vol
                         else:
                             cids = cur_adapter.submit_two_leg_entry(
-                                gid, "PIP_SCALP", sym_u, sc.direction, vol_c, sc.sl_price, sc.tp1_price, sc.tp3_price
+                                gid, "PIP_SCALP", sym_u, sc.direction, vol_c, sc.sl_price, sc.tp1_price, sc_tp_single
                             )
+                            for ck in cids:
+                                leg_vols_sc[ck] = max(1, vol_c // max(1, len(cids)))
 
                         if rpc_failed is not None:
                             if is_legacy:
@@ -1589,12 +2298,31 @@ def create_app(
 
                         if is_legacy:
                             app.state.last_scalp_skip_reason = None
+                        eff_sc_partial = float(pol_sc.get("partial_tp1_pct", 0.15))
                         for cid_k in cids:
+                            leg_lbl = "L1" if cid_k.endswith("-L1") else ("L2" if cid_k.endswith("-L2") else "S1")
+                            leg_share = float(leg_vols_sc.get(cid_k, vol_c)) / max(1.0, float(vol_c))
+                            leg_risk_usd = round(est_risk_usd * leg_share, 2)
                             position_meta[cid_k] = {
                                 "strategy_id": "PIP_SCALP",
-                                "risk_usd": max(0.25, round(est_risk_usd, 2)),
+                                "position_group_id": gid,
+                                "risk_usd": max(0.10, leg_risk_usd),
                                 "modules": [sc.setup_name],
-                                "tf": "5m",
+                                "tf": tf_key,
+                                "leg_tag": leg_lbl,
+                                "entry_session": sc.session,
+                                "entry_regime": sc.regime,
+                                "entry_utc_hour": int(feats[-1].utc_hour),
+                                "entry_spread_bucket": "HIGH" if wide_spread else "NORMAL",
+                                "entry_bar_ts_ms": int(bar_ts_ms) if bar_ts_ms > 0 else int(now_s * 1000),
+                                "max_hold_bars": 48,
+                                "partial_tp1_pct": eff_sc_partial,
+                                "min_be_r": float(eff_min_be_sc),
+                                "step_lock_trigger_r": float(acp_sc.step_lock_trigger_r),
+                                "step_lock_sl_r": float(acp_sc.step_lock_sl_r),
+                                "capital_tier": acp_sc.tier,
+                                "range_zone": getattr(sc, "range_zone", "UNKNOWN"),
+                                "struct_leg_num": int(getattr(sc, "struct_leg_num", 0)),
                                 "tp1_price": sc.tp1_price,
                                 "tp2_price": sc.tp2_price,
                                 "tp3_price": sc.tp3_price,
@@ -1624,6 +2352,27 @@ def create_app(
             _on_bar_live(sym, bar, closed=True)
             sym_u = sym.upper()
             norm_tf = normalize_engine_tf(bar.tf)
+            if ws_hub.clients:
+                _spawn_bg(
+                    ws_hub.broadcast(
+                        {
+                            "type": "heatmap_refresh",
+                            "symbol": sym_u,
+                            "tf": norm_tf,
+                            "bar_ts_ms": int(bar.ts_ms),
+                        }
+                    )
+                )
+                _spawn_bg(
+                    ws_hub.broadcast(
+                        {
+                            "type": "auto_analysis_refresh",
+                            "symbol": sym_u,
+                            "tf": norm_tf,
+                            "bar_ts_ms": int(bar.ts_ms),
+                        }
+                    )
+                )
             auto_syms = {s.upper() for s in getattr(cfg, "AUTO_TRADE_SYMBOLS", ("XAUUSD",))}
             auto_tfs = {normalize_engine_tf(t) for t in getattr(cfg, "AUTO_TRADE_TIMEFRAMES", ("1m", "5m", "15m", "30m", "1H", "4H"))}
             if norm_tf in ALL_TIMEFRAMES:
@@ -1650,14 +2399,84 @@ def create_app(
                     ]
                     app.state.last_strategy_intents_by_key[(sym_u, norm_tf)] = ser
                     app.state.last_strategy_intents = ser
-            _ = should_time_stop
+            # Real Time-Stop: close stagnant positions after max_hold_bars when not in strong profit (r_now < 0.8)
+            tf_min_map = {"1m": 1, "5m": 5, "15m": 15, "30m": 30, "1H": 60, "4H": 240, "1D": 1440}
+            tf_mins = tf_min_map.get(norm_tf, 0)
+            if tf_mins > 0 and os.environ.get("PYTEST_CURRENT_TEST") is None:
+                cur_ts_ms = int(bar.ts_ms)
+                for _uid_ts, cur_ad_ts, _fsm_ts, _pb_ts, _ctrl_ts, _pam_ts, is_leg_ts in _iter_spot_targets():
+                    if not getattr(cur_ad_ts, "reconciled", False) or not hasattr(cur_ad_ts, "close_position"):
+                        continue
+                    for op_ts in cur_ad_ts.get_open_positions():
+                        if op_ts.symbol.upper() != sym_u:
+                            continue
+                        meta_ts = position_meta.get(op_ts.client_order_id) or {}
+                        if normalize_engine_tf(str(meta_ts.get("tf") or "")) != norm_tf:
+                            continue
+                        entry_bar_ms = int(meta_ts.get("entry_bar_ts_ms") or 0)
+                        max_hold = int(meta_ts.get("max_hold_bars") or (48 if norm_tf in ("1m", "5m") else 96))
+                        if entry_bar_ms <= 0 or not should_time_stop(entry_bar_ms, cur_ts_ms, tf_minutes=tf_mins, max_hold_bars=max_hold):
+                            continue
+                        sl_d_ts = abs(op_ts.entry_price - op_ts.stop_loss) if op_ts.stop_loss else 0.0
+                        q_ts = mds.live_quotes.get(sym_u)
+                        exit_ts = resolve_exit_reference_price(
+                            op_ts.direction,
+                            q_ts[0] if q_ts else None,
+                            q_ts[1] if q_ts else None,
+                            bar.close,
+                        ) or bar.close
+                        r_now_ts = (((exit_ts - op_ts.entry_price) * op_ts.direction) / sl_d_ts) if sl_d_ts > 0 else 0.0
+                        if r_now_ts < 0.8:
+                            with contextlib.suppress(Exception):
+                                cur_ad_ts.close_position(op_ts.broker_position_id, op_ts.volume_cents)
+                                logger.info(
+                                    "[TIME_STOP] %s %s #%s held>=%d bars (r_now=%.2fR) -> closed",
+                                    sym_u, norm_tf, op_ts.broker_position_id, max_hold, r_now_ts,
+                                )
+                                if is_leg_ts and notifier is not None:
+                                    _spawn_bg(notifier.notify_health(f"⏱ [TIME_STOP] {sym_u} {norm_tf} #{op_ts.broker_position_id} closed after {max_hold} bars ({r_now_ts:+.2f}R)"))
             if os.environ.get("PYTEST_CURRENT_TEST") is not None:
                 return
             if sym_u in auto_syms and norm_tf in auto_tfs:
-                _spawn_bg(_evaluate_unified_strategy(sym_u, norm_tf, int(bar.ts_ms), allow_execute=True))
+                approved_tfs = set(repo.get_state(app.state.db, "user_approved_live_tfs", None) or ())
+                allow_exec_tf = (
+                    (norm_tf in DEFAULT_LIVE_ELIGIBLE_TFS and _is_tf_graduated(norm_tf, "PIP_UNIFIED"))
+                    or (norm_tf in approved_tfs)
+                )
+                _spawn_bg(_evaluate_unified_strategy(sym_u, norm_tf, int(bar.ts_ms), allow_execute=allow_exec_tf))
+                if ENABLE_RANGE_SWEEP_LIVE and norm_tf in ("15m", "30m"):
+                    rs_bars = mds.bars_by_symbol_tf.get(sym_u, {}).get(norm_tf, [])
+                    if len(rs_bars) >= 220:
+                        rs_feats = extract_quant_features(rs_bars[-260:])
+                        if len(rs_feats) >= 2 and rs_feats[-1].regime in ("RANGING", "QUIET"):
+                            rs_ev = _build_range_sweep_strategy(norm_tf).evaluate(
+                                rs_feats[-1], rs_feats[-2], timeframe=norm_tf, symbol=sym_u
+                            )
+                            app.state.range_sweep_eval = rs_ev.to_dict()
                 if norm_tf in ("1m", "5m"):
-                    _spawn_bg(_evaluate_scalp_strategy(sym_u, norm_tf, int(bar.ts_ms)))
-            elif sym_u in WATCHED_SYMBOLS and norm_tf == "15m":
+                    allow_scalp_exec = (
+                        (norm_tf in DEFAULT_LIVE_ELIGIBLE_TFS and _is_tf_graduated(norm_tf, "PIP_SCALP"))
+                        or (norm_tf in approved_tfs)
+                    )
+                    _spawn_bg(_evaluate_scalp_strategy(sym_u, norm_tf, int(bar.ts_ms), allow_execute=allow_scalp_exec))
+                    if norm_tf == "5m" and getattr(cfg, "ENABLE_V5_FAST_5M_TRIGGER", True):
+                        _spawn_bg(_evaluate_v5_fast_5m_trigger(sym_u, int(bar.ts_ms), allow_execute=True))
+                if norm_tf == "4H":
+                    bars_4h = mds.bars_by_symbol_tf.get(sym_u, {}).get("4H", [])
+                    if len(bars_4h) >= 210:
+                        oil_sym = next((s for s in OIL_SYMBOL_CANDIDATES if s in mds.bars_by_symbol_tf), None)
+                        oil_b = (mds.bars_by_symbol_tf[oil_sym].get("1H", []) if oil_sym else None) or None
+                        sw_feats = extract_quant_features(bars_4h[-260:], oil_bars=oil_b)
+                        if len(sw_feats) >= 2:
+                            sw_ev = _build_swing_strategy("4H").evaluate(sw_feats[-1], sw_feats[-2], timeframe="4H", symbol=sym_u)
+                            sw_dict = sw_ev.to_dict()
+                            sw_pol = _load_calibrated_policy("4H", "PIP_SWING")
+                            sw_dict["v5_enabled"] = bool(sw_pol.get("enable_v5_entry_engine", False) or getattr(cfg, "ENABLE_V5_ENTRY_ENGINE", False))
+                            sw_eq = float(getattr(app.state, "adapter", None).get_equity() or 0.0) if getattr(app.state, "adapter", None) is not None else 0.0
+                            sw_ok, sw_mode, sw_req = evaluate_tf_equity_viability("4H", sw_eq, _is_tf_graduated("4H", "PIP_SWING"), getattr(cfg, "TF_MIN_LIVE_EQUITY_USD", None))
+                            sw_dict["tf_equity_viability"] = {"allowed": sw_ok, "effective_mode": sw_mode, "min_live_equity_usd": sw_req}
+                            app.state.swing_eval = sw_dict
+            elif sym_u in WATCHED_SYMBOLS and norm_tf == "15m" and sym_u not in OIL_SYMBOL_CANDIDATES:
                 _spawn_bg(_evaluate_unified_strategy(sym_u, norm_tf, int(bar.ts_ms), allow_execute=False))
 
         app.state.evaluate_scalp_strategy = _evaluate_scalp_strategy
@@ -1679,17 +2498,31 @@ def create_app(
             else:
                 sid = cid.split("-")[0] if cid else "BROKER"
             net = float(rec.get("net_profit", 0.0))
+            pos_grp = str((meta.get("position_group_id") if meta else None) or (cid.rsplit("-", 1)[0] if ("-" in cid and cid.endswith(("-L1", "-L2"))) else cid))
+            is_split_leg_deal = bool(meta and str(meta.get("leg_tag") or "").startswith(("L1", "L2"))) or cid.endswith(("-L1", "-L2"))
             if cfg.PIP_ENV != "BACKTEST":
-                house_money.record_closed_trade(net)
-                with contextlib.suppress(Exception):
-                    repo.set_state(app.state.db, "house_money_state", house_money.export_state())
+                if is_split_leg_deal and pos_grp:
+                    grp_legs = closed_group_pnl.setdefault(pos_grp, [])
+                    grp_legs.append(net)
+                    if len(grp_legs) >= 2 and pos_grp not in closed_group_seen:
+                        closed_group_seen.add(pos_grp)
+                        house_money.record_closed_trade(sum(grp_legs))
+                        closed_group_pnl.pop(pos_grp, None)
+                        with contextlib.suppress(Exception):
+                            repo.set_state(app.state.db, "house_money_state", house_money.export_state())
+                else:
+                    house_money.record_closed_trade(net)
+                    with contextlib.suppress(Exception):
+                        repo.set_state(app.state.db, "house_money_state", house_money.export_state())
             pos_id = int(rec.get("broker_position_id", 0))
             mae_r, mfe_r = pos_auto_mgr.pop_excursion(pos_id)
             dt_d = datetime.fromtimestamp(int(rec.get("exec_ts_ms", int(time.time() * 1000))) / 1000.0, tz=timezone.utc)
             from core.sessions import classify as classify_session
 
             s_info = classify_session(dt_d)
-            sess_lbl = "NEWYORK" if s_info.in_ny else ("LONDON" if s_info.in_london else ("ASIA" if s_info.in_asia else "OFF"))
+            close_sess_lbl = "NEWYORK" if s_info.in_ny else ("LONDON" if s_info.in_london else ("ASIA" if s_info.in_asia else "OFF"))
+            sess_lbl = str(meta.get("entry_session") or close_sess_lbl) if meta else close_sess_lbl
+            reg_lbl = str(meta.get("entry_regime") or mds.regime_name) if meta else mds.regime_name
             cur_ad = getattr(app.state, "adapter", None)
             slip = getattr(cur_ad, "last_slippage_by_cid", {}).pop(cid, None) if cur_ad is not None else None
             quant_repo.insert_execution_telemetry(
@@ -1714,7 +2547,22 @@ def create_app(
                 r_est = 0.0
             else:
                 r_est = 1.0 if net > 0 else -1.0
-            rep = online_learner.record_outcome(sid, dt_d.hour, sess_lbl, mds.regime_name, 0.0, r_est)
+            rep = online_learner.record_outcome(sid, dt_d.hour, sess_lbl, reg_lbl, 0.0, r_est)
+            online_learner.record_trade_fingerprint(
+                TradeMistakeFingerprint(
+                    strategy_id=sid,
+                    session=sess_lbl,
+                    regime=reg_lbl,
+                    range_zone=str(meta.get("range_zone") or "UNKNOWN") if meta else "UNKNOWN",
+                    spread_bucket="NORMAL",
+                    struct_leg_num=int(meta.get("struct_leg_num") or 0) if meta else 0,
+                    oil_align=0,
+                    mae_r=mae_r,
+                    mfe_r=mfe_r,
+                    r_multiple=r_est,
+                    exit_reason="DEAL_CLOSE",
+                )
+            )
             mods = list(meta["modules"]) if (meta and meta.get("modules")) else position_modules.pop(cid, [])
             if mods:
                 online_learner.record_module_outcomes(mods, r_est)
@@ -1722,6 +2570,25 @@ def create_app(
                 with contextlib.suppress(Exception):
                     quant_repo.update_latest_predictive_shadow_outcome(app.state.db, str(rec.get("symbol") or "XAUUSD"), r_est)
             repo.set_state(app.state.db, "online_learner_state", online_learner.export_state())
+            entry_h_d = int(meta.get("entry_utc_hour", dt_d.hour)) if meta else dt_d.hour
+            entry_spd_d = str(meta.get("entry_spread_bucket", "NORMAL")) if meta else "NORMAL"
+            rw_ev = reward_engine.record_trade(
+                strategy_id=sid,
+                r_multiple=r_est,
+                mae_r=mae_r,
+                mfe_r=mfe_r,
+                entry_utc_hour=entry_h_d,
+                spread_bucket=entry_spd_d,
+                ts_utc=int(dt_d.timestamp()),
+            )
+            with contextlib.suppress(Exception):
+                repo.set_state(app.state.db, "reward_engine_state", reward_engine.export_state())
+            if notifier is not None and rw_ev.diagnosis in ("MFE_GIVEBACK", "IMMEDIATE_STOPOUT", "WIDE_SPREAD_LOSS", "REPEAT_HOUR_LOSS"):
+                _spawn_bg(
+                    notifier.notify_health(
+                        f"🧠 RewardEngine [{rw_ev.mode_after} | Score {rw_ev.score_after:+.1f}] {rw_ev.diagnosis}: {rw_ev.correction}"
+                    )
+                )
             if rep.drift_status == "DEMOTE_TO_SHADOW":
                 quant_repo.update_synthesized_mode(app.state.db, sid, "SHADOW")
                 if notifier is not None:
@@ -1779,11 +2646,50 @@ def create_app(
 
         def _on_deal_closed_user(uid_d: int, rec: dict[str, Any]) -> None:
             sess_d = session_manager.get_session(uid_d) if "session_manager" in locals() else None
-            net_u = float(rec.get("net_profit", 0.0))
-            if sess_d is not None and sess_d.house_money is not None and cfg.PIP_ENV != "BACKTEST":
-                sess_d.house_money.record_closed_trade(net_u)
+            cid_u = str(rec.get("client_order_id") or "")
+            meta_u = position_meta.pop(cid_u, None)
+            if meta_u is not None:
                 with contextlib.suppress(Exception):
-                    brokers_repo.set_user_state(app.state.db, uid_d, "house_money_state", sess_d.house_money.export_state())
+                    repo.set_state(app.state.db, "position_meta", position_meta)
+            net_u = float(rec.get("net_profit", 0.0))
+            grp_u = str((meta_u.get("position_group_id") if meta_u else None) or (cid_u.rsplit("-", 1)[0] if ("-" in cid_u and cid_u.endswith(("-L1", "-L2"))) else cid_u))
+            is_split_u = bool(meta_u and str(meta_u.get("leg_tag") or "").startswith(("L1", "L2"))) or cid_u.endswith(("-L1", "-L2"))
+            if sess_d is not None and sess_d.house_money is not None and cfg.PIP_ENV != "BACKTEST":
+                gkey_u = f"u{uid_d}:{grp_u}"
+                if is_split_u and grp_u:
+                    legs_u = closed_group_pnl.setdefault(gkey_u, [])
+                    legs_u.append(net_u)
+                    if len(legs_u) >= 2 and gkey_u not in closed_group_seen:
+                        closed_group_seen.add(gkey_u)
+                        sess_d.house_money.record_closed_trade(sum(legs_u))
+                        closed_group_pnl.pop(gkey_u, None)
+                        with contextlib.suppress(Exception):
+                            brokers_repo.set_user_state(app.state.db, uid_d, "house_money_state", sess_d.house_money.export_state())
+                else:
+                    sess_d.house_money.record_closed_trade(net_u)
+                    with contextlib.suppress(Exception):
+                        brokers_repo.set_user_state(app.state.db, uid_d, "house_money_state", sess_d.house_money.export_state())
+            if sess_d is not None and sess_d.prop_breaker is not None:
+                with contextlib.suppress(Exception):
+                    brokers_repo.set_user_state(app.state.db, uid_d, "prop_guard_state", sess_d.prop_breaker.export_state())
+            if sess_d is not None and getattr(sess_d, "reward_engine", None) is not None:
+                risk_u = float(meta_u["risk_usd"]) if (meta_u and meta_u.get("risk_usd", 0) > 0) else 0.0
+                r_est_u = max(-2.0, min(4.0, round(net_u / risk_u, 3))) if risk_u > 0 else (0.0 if abs(net_u) < 0.15 else (1.0 if net_u > 0 else -1.0))
+                pos_id_u = int(rec.get("broker_position_id", 0))
+                pam_u = getattr(sess_d, "pos_auto_mgr", None)
+                mae_u, mfe_u = pam_u.pop_excursion(pos_id_u) if pam_u is not None else (0.0, 0.0)
+                dt_u = datetime.fromtimestamp(int(rec.get("exec_ts_ms", int(time.time() * 1000))) / 1000.0, tz=timezone.utc)
+                sess_d.reward_engine.record_trade(
+                    strategy_id=str(meta_u.get("strategy_id") or "PIP_UNIFIED") if meta_u else "PIP_UNIFIED",
+                    r_multiple=r_est_u,
+                    mae_r=mae_u,
+                    mfe_r=mfe_u,
+                    entry_utc_hour=int(meta_u.get("entry_utc_hour", dt_u.hour)) if meta_u else dt_u.hour,
+                    spread_bucket=str(meta_u.get("entry_spread_bucket", "NORMAL")) if meta_u else "NORMAL",
+                    ts_utc=int(dt_u.timestamp()),
+                )
+                with contextlib.suppress(Exception):
+                    brokers_repo.set_user_state(app.state.db, uid_d, "reward_engine_state", sess_d.reward_engine.export_state())
 
         session_manager = UserSessionManager(
             settings=cfg,
@@ -1806,6 +2712,8 @@ def create_app(
                 prop_breaker=prop_breaker,
                 control_state=app.state.control_state,
                 house_money=house_money,
+                pos_auto_mgr=pos_auto_mgr,
+                reward_engine=reward_engine,
             )
         if cfg.PIP_ENV != "BACKTEST":
             await session_manager.restore_active_sessions()
@@ -2028,6 +2936,7 @@ def create_app(
         return claims
 
     @app.get("/health")
+    @app.get("/api/health")
     async def health() -> dict[str, str]:
         return {"status": "ok", "env": cfg.PIP_ENV}
 
@@ -2424,6 +3333,24 @@ p{{color:#8a94a6;font-size:13px;line-height:1.5;margin:0 0 18px}}
                 datetime.now(timezone.utc),
                 last_tick_ts_ms=(mds.live_quotes.get("XAUUSD", (0.0, 0.0, 0))[2] or None),
             ),
+            "v5_structure": app.state.v5_status_by_symbol.get("XAUUSD"),
+            "tf_equity_guards": {
+                tf_g: {
+                    "min_live_equity_usd": evaluate_tf_equity_viability(
+                        tf_g,
+                        float(acct_payload.get("equity") if (acct_payload and acct_payload.get("equity") is not None) else (u_adapter.get_equity() if u_adapter is not None else 0.0)),
+                        graduated=(tf_g in DEFAULT_LIVE_ELIGIBLE_TFS),
+                        min_map=getattr(cfg, "TF_MIN_LIVE_EQUITY_USD", None),
+                    )[2],
+                    "effective_mode": evaluate_tf_equity_viability(
+                        tf_g,
+                        float(acct_payload.get("equity") if (acct_payload and acct_payload.get("equity") is not None) else (u_adapter.get_equity() if u_adapter is not None else 0.0)),
+                        graduated=(tf_g in DEFAULT_LIVE_ELIGIBLE_TFS),
+                        min_map=getattr(cfg, "TF_MIN_LIVE_EQUITY_USD", None),
+                    )[1],
+                }
+                for tf_g in ("5m", "15m", "30m", "1H", "4H")
+            },
         }
 
     _hist_backfill_locks: dict[tuple[str, str], asyncio.Lock] = {}
@@ -2543,7 +3470,7 @@ p{{color:#8a94a6;font-size:13px;line-height:1.5;margin:0 0 18px}}
         user: Annotated[dict, Depends(_require_jwt)],
         limit: int = Query(default=100, ge=1, le=500),
         offset: int = Query(default=0, ge=0),
-        closing_only: bool = Query(default=False),
+        closing_only: bool = Query(default=True),
     ) -> dict[str, Any]:
         u_adapter, _fsm, _pb, _ctrl, u_sess = app.state.resolve_user_context(user)
         if u_sess is not None and u_sess.connection_id is not None:

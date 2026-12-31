@@ -98,13 +98,13 @@ def test_stage3_jpy_pnl_and_stage4_pos_manager_v2() -> None:
     assert act1.close_half is False
     assert act1.new_sl is not None and act1.new_sl >= 2650.2
 
-    # 0.02 lot (volume >= 2 * min_volume): Partial TP1 triggers once at >= 1.5R
+    # 0.03 lot (40% partial = 0.012 >= min_volume 0.01): Partial TP1 triggers once at >= 1.5R
     act2 = pm.evaluate_position_v2(
-        2, 2650.0, 2640.0, 2675.0, 1, 2666.0, volume_cents=200, min_volume=100, atr=3.0, be_buffer=0.2, auto_be=True, trailing=True
+        2, 2650.0, 2640.0, 2675.0, 1, 2666.0, volume_cents=300, min_volume=100, atr=3.0, be_buffer=0.2, auto_be=True, trailing=True
     )
     assert act2.close_half is True
     act2_again = pm.evaluate_position_v2(
-        2, 2650.0, 2640.0, 2675.0, 1, 2667.0, volume_cents=100, min_volume=100, atr=3.0, be_buffer=0.2, auto_be=True, trailing=True
+        2, 2650.0, 2640.0, 2675.0, 1, 2667.0, volume_cents=180, min_volume=100, atr=3.0, be_buffer=0.2, auto_be=True, trailing=True
     )
     assert act2_again.close_half is False
 

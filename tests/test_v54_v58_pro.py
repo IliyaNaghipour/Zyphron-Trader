@@ -114,7 +114,7 @@ def test_v54_v58_endpoints_sltp_pending_analytics_csv_prop(tmp_path: Path, monke
         r_be = client.post("/api/control/auto-be", headers=hdr)
         assert r_be.status_code == 200 and r_be.json()["auto_be"] is False
         r_tr = client.post("/api/control/trailing", headers=hdr)
-        assert r_tr.status_code == 200 and r_tr.json()["trailing_sl"] is True
+        assert r_tr.status_code == 200 and r_tr.json()["trailing_sl"] is False
 
         # Equity curve + attribution + CSV export + Prop Guard
         quant_repo.insert_equity_snapshot(app.state.db, "DEMO", 100.0, 102.5, 2.5, 1)

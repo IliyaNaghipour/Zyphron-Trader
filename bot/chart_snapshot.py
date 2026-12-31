@@ -20,6 +20,7 @@ def render_chart_snapshot_png(
     bars: list[Bar],
     title: str = "XAUUSD 15m",
     zones: Optional[list[tuple[float, float, str]]] = None,
+    trendlines: Optional[list[dict]] = None,
 ) -> bytes:
     """Render OHLCV bars to PNG bytes in memory and close all matplotlib figures in finally."""
     if not bars:
@@ -45,6 +46,20 @@ def render_chart_snapshot_png(
             hlines_vals.extend([top, bot])
             hlines_colors.extend([col, col])
 
+    alines_seqs: list[list[tuple[datetime, float]]] = []
+    alines_colors: list[str] = []
+    if trendlines:
+        for tl in trendlines[:3]:
+            t1 = tl.get("t1")
+            t_end = tl.get("t_now") or tl.get("t2")
+            p1 = tl.get("p1")
+            p_end = tl.get("p_now") or tl.get("p2")
+            if t1 and t_end and p1 is not None and p_end is not None:
+                dt1 = datetime.fromtimestamp(float(t1), tz=timezone.utc)
+                dt2 = datetime.fromtimestamp(float(t_end), tz=timezone.utc)
+                alines_seqs.append([(dt1, float(p1)), (dt2, float(p_end))])
+                alines_colors.append("#f43f5e" if str(tl.get("kind", "")).startswith("DOWN") else "#10b981")
+
     buf = BytesIO()
     try:
         kwargs: dict = {
@@ -52,10 +67,13 @@ def render_chart_snapshot_png(
             "style": "nightclouds",
             "title": title,
             "volume": False,
+            "figsize": (10, 5.5),
             "savefig": {"fname": buf, "format": "png", "dpi": 110, "bbox_inches": "tight"},
         }
         if hlines_vals:
             kwargs["hlines"] = {"hlines": hlines_vals, "colors": hlines_colors, "linestyle": "--", "linewidths": 0.8}
+        if alines_seqs:
+            kwargs["alines"] = {"alines": alines_seqs, "colors": alines_colors, "linewidths": 1.3}
         mpf.plot(df, **kwargs)
         buf.seek(0)
         return buf.getvalue()

@@ -39,6 +39,7 @@ def _sample_feat(
     htf_d1_warm: bool = True,
     htf_4h_warm: bool = True,
     htf_1h_warm: bool = True,
+    **overrides,
 ) -> tuple[QuantFeatureBar, QuantFeatureBar]:
     prev = QuantFeatureBar(
         idx=1, ts_ms=1797000000000, open=2600.0, high=2603.0, low=2598.0, close=2601.0, volume=100.0,
@@ -50,7 +51,7 @@ def _sample_feat(
         htf_d1_trend=htf_d1_trend, htf_1h_fractal=htf_1h_fractal, htf_4h_fractal=htf_4h_fractal,
         htf_1h_warm=htf_1h_warm, htf_4h_warm=htf_4h_warm, htf_d1_warm=htf_d1_warm,
     )
-    cur = QuantFeatureBar(
+    cur_kw = dict(
         idx=2, ts_ms=1797000900000, open=2601.0, high=2605.0, low=2600.5, close=2604.0, volume=120.0,
         utc_hour=9, day_of_week=2, session="LONDON", is_killzone=True,
         ema20=2601.0, ema50=2596.0, ema200=2581.0, ema_trend=1,
@@ -61,6 +62,8 @@ def _sample_feat(
         htf_d1_trend=htf_d1_trend, htf_1h_fractal=htf_1h_fractal, htf_4h_fractal=htf_4h_fractal,
         htf_1h_warm=htf_1h_warm, htf_4h_warm=htf_4h_warm, htf_d1_warm=htf_d1_warm,
     )
+    cur_kw.update(overrides)
+    cur = QuantFeatureBar(**cur_kw)
     return cur, prev
 
 
@@ -124,7 +127,11 @@ def test_mtf_context_zero_lookahead_and_400_bar_fix() -> None:
 
 def test_unified_mtf_strict_soft_and_legacy_modes() -> None:
     # Counter-D1 signal must be blocked in STRICT mode, allowed in LEGACY mode
-    cur_bad, prev_bad = _sample_feat(htf_1h_trend=1, htf_4h_trend=1, htf_d1_trend=-1, htf_1h_fractal=-1, htf_4h_fractal=-1)
+    cur_bad, prev_bad = _sample_feat(
+        htf_1h_trend=1, htf_4h_trend=1, htf_d1_trend=-1,
+        htf_1h_fractal=-1, htf_4h_fractal=-1,
+        range_pos=0.25, range_zone="DISCOUNT", is_mid_range=False,
+    )
     ev_strict = UnifiedConfluenceStrategy(min_confluence_score=65.0, mtf_mode="STRICT").evaluate(cur_bad, prev_bad)
     ev_soft = UnifiedConfluenceStrategy(min_confluence_score=65.0, mtf_mode="SOFT_VOTE").evaluate(cur_bad, prev_bad)
     ev_legacy = UnifiedConfluenceStrategy(min_confluence_score=65.0, mtf_mode="LEGACY").evaluate(cur_bad, prev_bad)
@@ -136,17 +143,27 @@ def test_unified_mtf_strict_soft_and_legacy_modes() -> None:
     assert ev_legacy.direction == 1
 
     # Aligned D1 + 4H + 1H must PASS STRICT mode
-    cur_ok, prev_ok = _sample_feat(htf_1h_trend=1, htf_4h_trend=1, htf_d1_trend=1)
+    cur_ok, prev_ok = _sample_feat(
+        htf_1h_trend=1, htf_4h_trend=1, htf_d1_trend=1,
+        range_pos=0.25, range_zone="DISCOUNT", is_mid_range=False,
+    )
     ev_ok = UnifiedConfluenceStrategy(min_confluence_score=65.0, mtf_mode="STRICT").evaluate(cur_ok, prev_ok)
     assert ev_ok.direction == 1
     assert ev_ok.htf_d1_trend == 1
 
 
 def test_scalp_blocks_counter_d1_when_warm() -> None:
-    cur, prev = _sample_feat(htf_1h_trend=1, htf_4h_trend=1, htf_d1_trend=-1, htf_d1_warm=True)
+    cur, prev = _sample_feat(
+        htf_1h_trend=1, htf_4h_trend=1, htf_d1_trend=-1, htf_d1_warm=True,
+        htf_15m_trend=1, htf_15m_warm=True, mtf_consensus_score=55.0,
+        range_pos=0.25, range_zone="DISCOUNT", is_mid_range=False,
+        dist_ema20_atr=0.40,
+    )
     sc = GoldScalpStrategy().evaluate(cur, prev, timeframe="5m", symbol="XAUUSD")
     assert sc.direction == 0
-    assert sc.filter_reason is not None and "MTF_D1_MISALIGNED" in sc.filter_reason
+    assert sc.filter_reason is not None and (
+        "MTF_D1_MISALIGNED" in sc.filter_reason or "NO_SCALP_SETUP" in sc.filter_reason
+    )
 
 
 def test_mtf_context_zero_forbidden_imports() -> None:

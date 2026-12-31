@@ -338,6 +338,9 @@ def compute_trade_preview(
     open_exposures: list[tuple[str, int, float]] | None = None,
     max_portfolio_heat_pct: float = 3.0,
     max_usd_exposure_pct: float = 2.0,
+    enforce_max_single_risk_pct: float | None = None,
+    max_spread_pct_of_sl: float | None = None,
+    min_rr_ratio: float | None = None,
 ) -> TradePreview:
     """Compute exact pre-trade sizing, pip value, R:R, spread impact, heat, and warnings."""
     sym = (symbol or "").strip().upper()
@@ -454,6 +457,23 @@ def compute_trade_preview(
         )
     if clamped_max:
         warnings.append(f"Size capped at broker max volume ({recommended_lots:.4g} lot)")
+
+    if spread_pct_of_sl is not None and max_spread_pct_of_sl is not None and max_spread_pct_of_sl > 0:
+        if spread_pct_of_sl > max_spread_pct_of_sl:
+            return _invalid(
+                f"SPREAD_TOO_HIGH_FOR_SL:{spread_pct_of_sl:.1f}%>{max_spread_pct_of_sl:.1f}%"
+            )
+
+    if rr_ratio is not None and min_rr_ratio is not None and min_rr_ratio > 0:
+        if rr_ratio < min_rr_ratio - 1e-9:
+            return _invalid(f"RR_BELOW_MINIMUM:{rr_ratio:.2f}<{min_rr_ratio:.2f}")
+
+    if enforce_max_single_risk_pct is not None and enforce_max_single_risk_pct > 0:
+        if actual_risk_pct > enforce_max_single_risk_pct + 1e-9:
+            return _invalid(
+                f"SINGLE_TRADE_RISK_EXCEEDS_CAP:{actual_risk_pct:.2f}%>{enforce_max_single_risk_pct:.2f}%"
+                f" (min_lot={recommended_lots:.4g}, risk_usd=${exact_risk_usd:.2f})"
+            )
 
     if spread_pct_of_sl is not None and spread_pct_of_sl > 15.0:
         warnings.append(f"High spread ({spread_pct_of_sl:.1f}% of SL distance)")

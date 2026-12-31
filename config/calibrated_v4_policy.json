@@ -1,0 +1,2617 @@
+{
+  "schema_version": "pip_core_53_v4",
+  "exported_utc": 1798497960,
+  "generated_utc": 1798494769,
+  "start_date": "2020-01-01",
+  "runs_per_tf": 1000,
+  "max_iterations": 12,
+  "oil_bars_used": 41302,
+  "live_graduated_tfs": [
+    "5m",
+    "15m",
+    "30m",
+    "1H"
+  ],
+  "meta_veto_active_count": 4,
+  "timeframes": {
+    "1m": {
+      "strategy_id": "PIP_SCALP",
+      "timeframe": "1m",
+      "status": "COMPLETED",
+      "mode_recommendation": "SHADOW",
+      "graduation_passed": false,
+      "failed_gates": [
+        "holdout_pf>=1.25",
+        "holdout_exp>0.10",
+        "cost_1_5x_pf>=1.15",
+        "val_pf>=1.05",
+        "train_pf>=1.05",
+        "mc95_dd_1000<20.0"
+      ],
+      "total_bars": 1413402,
+      "coverage_days": 1455,
+      "date_from": "2023-01-02",
+      "date_to": "2026-12-28",
+      "best_policy": {
+        "strategy_id": "PIP_SCALP",
+        "sl_atr_mult": 2.0,
+        "tp1_r": 1.8,
+        "tp2_r": 2.8,
+        "tp3_r": 4.0,
+        "min_be_r": 1.35,
+        "blocked_hours": [],
+        "blocked_regimes": [],
+        "blocked_sessions": [],
+        "allowed_regimes": [],
+        "enforce_anti_mid_range": true,
+        "min_adx": 0.0,
+        "min_confluence": 70.0,
+        "partial_tp1_pct": 0.0,
+        "max_sl_atr_cap": 3.0,
+        "module_weights": {},
+        "be_buffer_mult": 1.15,
+        "min_be_buffer_pts": 0.3,
+        "meta_veto_state": {
+          "enabled": false,
+          "c_reg": 0.5,
+          "threshold": 0.45,
+          "weights": [
+            -0.052264,
+            0.060012,
+            -0.055497,
+            -0.088339,
+            -0.045376,
+            -0.141404,
+            -0.00505,
+            0.051662,
+            0.06862,
+            -0.065511,
+            0.140438,
+            -0.294992,
+            0.270652,
+            0.338553,
+            -0.174575,
+            0.060012
+          ],
+          "bias": -0.025123,
+          "means": [
+            0.356102,
+            0.408602,
+            0.370968,
+            0.274194,
+            0.456989,
+            31.940477,
+            40.919892,
+            0.072852,
+            52.962693,
+            0.31962,
+            0.310519,
+            0.284221,
+            0.574908,
+            1.189513,
+            0.268817,
+            0.408602
+          ],
+          "stds": [
+            0.757334,
+            0.912713,
+            0.827625,
+            0.79317,
+            0.648223,
+            8.286098,
+            7.188632,
+            0.655143,
+            13.039703,
+            1.661854,
+            0.23458,
+            0.215424,
+            0.358542,
+            0.415643,
+            0.443345,
+            0.912713
+          ],
+          "feature_names": [
+            "mtf_consensus_score",
+            "htf_15m_trend",
+            "htf_1h_trend",
+            "htf_4h_trend",
+            "htf_d1_trend",
+            "adx14",
+            "chop14",
+            "bb_pos",
+            "rsi14",
+            "dist_ema20_atr",
+            "wick_ratio_lower",
+            "wick_ratio_upper",
+            "range_pos",
+            "atr_ratio",
+            "is_killzone",
+            "direction"
+          ],
+          "report": {
+            "status": "PASSTHROUGH_NO_VALID_VAL_THRESHOLD",
+            "enabled": false,
+            "threshold": null,
+            "train": {
+              "base": {
+                "trades": 186.0,
+                "win_rate_pct": 37.63,
+                "pf": 0.601,
+                "max_dd_r": 55.603
+              },
+              "filtered": {
+                "trades": 186.0,
+                "win_rate_pct": 37.63,
+                "pf": 0.601,
+                "max_dd_r": 55.603
+              }
+            },
+            "val": {
+              "base": {
+                "trades": 116.0,
+                "win_rate_pct": 47.41,
+                "pf": 0.808,
+                "max_dd_r": 17.902
+              },
+              "filtered": {
+                "trades": 116.0,
+                "win_rate_pct": 47.41,
+                "pf": 0.808,
+                "max_dd_r": 17.902
+              }
+            },
+            "holdout": {
+              "base": {
+                "trades": 360.0,
+                "win_rate_pct": 42.78,
+                "pf": 0.916,
+                "max_dd_r": 39.377
+              },
+              "filtered": {
+                "trades": 360.0,
+                "win_rate_pct": 42.78,
+                "pf": 0.916,
+                "max_dd_r": 39.377
+              }
+            }
+          }
+        }
+      },
+      "meta_veto": {
+        "status": "PASSTHROUGH_NO_VALID_VAL_THRESHOLD",
+        "enabled": false,
+        "threshold": null,
+        "train": {
+          "base": {
+            "trades": 186.0,
+            "win_rate_pct": 37.63,
+            "pf": 0.601,
+            "max_dd_r": 55.603
+          },
+          "filtered": {
+            "trades": 186.0,
+            "win_rate_pct": 37.63,
+            "pf": 0.601,
+            "max_dd_r": 55.603
+          }
+        },
+        "val": {
+          "base": {
+            "trades": 116.0,
+            "win_rate_pct": 47.41,
+            "pf": 0.808,
+            "max_dd_r": 17.902
+          },
+          "filtered": {
+            "trades": 116.0,
+            "win_rate_pct": 47.41,
+            "pf": 0.808,
+            "max_dd_r": 17.902
+          }
+        },
+        "holdout": {
+          "base": {
+            "trades": 360.0,
+            "win_rate_pct": 42.78,
+            "pf": 0.916,
+            "max_dd_r": 39.377
+          },
+          "filtered": {
+            "trades": 360.0,
+            "win_rate_pct": 42.78,
+            "pf": 0.916,
+            "max_dd_r": 39.377
+          }
+        }
+      },
+      "best_train": {
+        "trades": 186,
+        "wins": 70,
+        "losses": 116,
+        "breakeven_trades": 5,
+        "win_rate_pct": 37.63,
+        "non_loss_rate_pct": 37.63,
+        "avg_win_r": 1.185,
+        "avg_loss_r": 1.19,
+        "payoff_ratio": 0.996,
+        "profit_factor": 0.601,
+        "expectancy_r": -0.2962,
+        "net_r": -55.09,
+        "max_dd_r": 55.603
+      },
+      "best_val": {
+        "trades": 116,
+        "wins": 55,
+        "losses": 61,
+        "breakeven_trades": 4,
+        "win_rate_pct": 47.41,
+        "non_loss_rate_pct": 47.41,
+        "avg_win_r": 1.01,
+        "avg_loss_r": 1.128,
+        "payoff_ratio": 0.896,
+        "profit_factor": 0.808,
+        "expectancy_r": -0.1141,
+        "net_r": -13.232,
+        "max_dd_r": 17.902
+      },
+      "locked_holdout": {
+        "trades": 360,
+        "wins": 154,
+        "losses": 206,
+        "breakeven_trades": 72,
+        "win_rate_pct": 42.78,
+        "non_loss_rate_pct": 42.78,
+        "avg_win_r": 1.339,
+        "avg_loss_r": 1.093,
+        "payoff_ratio": 1.226,
+        "profit_factor": 0.916,
+        "expectancy_r": -0.0524,
+        "net_r": -18.858,
+        "max_dd_r": 39.377
+      },
+      "cost_scenarios": {
+        "raw": {
+          "trades": 360,
+          "wins": 154,
+          "losses": 206,
+          "breakeven_trades": 16,
+          "win_rate_pct": 42.78,
+          "non_loss_rate_pct": 42.78,
+          "avg_win_r": 1.369,
+          "avg_loss_r": 1.046,
+          "payoff_ratio": 1.308,
+          "profit_factor": 0.978,
+          "expectancy_r": -0.0131,
+          "net_r": -4.733,
+          "max_dd_r": 37.75
+        },
+        "base": {
+          "trades": 360,
+          "wins": 154,
+          "losses": 206,
+          "breakeven_trades": 72,
+          "win_rate_pct": 42.78,
+          "non_loss_rate_pct": 42.78,
+          "avg_win_r": 1.339,
+          "avg_loss_r": 1.093,
+          "payoff_ratio": 1.226,
+          "profit_factor": 0.916,
+          "expectancy_r": -0.0524,
+          "net_r": -18.858,
+          "max_dd_r": 39.377
+        },
+        "pessimistic_15x": {
+          "trades": 355,
+          "wins": 152,
+          "losses": 203,
+          "breakeven_trades": 20,
+          "win_rate_pct": 42.82,
+          "non_loss_rate_pct": 42.82,
+          "avg_win_r": 1.222,
+          "avg_loss_r": 1.146,
+          "payoff_ratio": 1.066,
+          "profit_factor": 0.798,
+          "expectancy_r": -0.1321,
+          "net_r": -46.898,
+          "max_dd_r": 57.343
+        }
+      },
+      "monte_carlo_1000": {
+        "runs": 1000,
+        "survival_rate_pct": 100.0,
+        "median_return_pct": -7.13,
+        "mc95_dd_pct": 27.14,
+        "mean_pf": 0.887,
+        "mean_payoff": 1.137,
+        "skipped_overrisk_pct": 0.0,
+        "min_recommended_capital_usd": 193.5,
+        "by_account_tier": {
+          "$100": {
+            "capital_usd": 100.0,
+            "runs": 1000,
+            "survival_rate_pct": 100.0,
+            "median_return_pct": -2.7,
+            "mc95_dd_pct": 11.99,
+            "mean_pf": 0.759,
+            "mean_payoff": 0.488,
+            "skipped_overrisk_pct": 93.81,
+            "viable": false
+          },
+          "$500": {
+            "capital_usd": 500.0,
+            "runs": 1000,
+            "survival_rate_pct": 100.0,
+            "median_return_pct": -9.62,
+            "mc95_dd_pct": 36.19,
+            "mean_pf": 0.876,
+            "mean_payoff": 1.126,
+            "skipped_overrisk_pct": 0.83,
+            "viable": true
+          },
+          "$1000": {
+            "capital_usd": 1000.0,
+            "runs": 1000,
+            "survival_rate_pct": 100.0,
+            "median_return_pct": -7.13,
+            "mc95_dd_pct": 27.14,
+            "mean_pf": 0.887,
+            "mean_payoff": 1.137,
+            "skipped_overrisk_pct": 0.0,
+            "viable": true
+          },
+          "$5000": {
+            "capital_usd": 5000.0,
+            "runs": 1000,
+            "survival_rate_pct": 100.0,
+            "median_return_pct": -7.08,
+            "mc95_dd_pct": 30.97,
+            "mean_pf": 0.901,
+            "mean_payoff": 1.154,
+            "skipped_overrisk_pct": 0.0,
+            "viable": true
+          }
+        }
+      }
+    },
+    "5m": {
+      "strategy_id": "PIP_SCALP",
+      "timeframe": "5m",
+      "status": "COMPLETED",
+      "mode_recommendation": "LIVE",
+      "graduation_passed": true,
+      "failed_gates": [],
+      "total_bars": 495704,
+      "coverage_days": 2552,
+      "date_from": "2020-01-01",
+      "date_to": "2026-12-28",
+      "best_policy": {
+        "strategy_id": "PIP_SCALP",
+        "sl_atr_mult": 1.75,
+        "tp1_r": 2.0,
+        "tp2_r": 3.4,
+        "tp3_r": 4.5,
+        "min_be_r": 1.45,
+        "blocked_hours": [
+          9,
+          14,
+          15
+        ],
+        "blocked_regimes": [],
+        "blocked_sessions": [],
+        "allowed_regimes": [],
+        "enforce_anti_mid_range": true,
+        "min_adx": 0.0,
+        "min_confluence": 70.0,
+        "partial_tp1_pct": 0.15,
+        "max_sl_atr_cap": 2.0,
+        "module_weights": {},
+        "be_buffer_mult": 1.15,
+        "min_be_buffer_pts": 0.3,
+        "meta_veto_state": {
+          "enabled": true,
+          "c_reg": 0.5,
+          "threshold": 0.35,
+          "weights": [
+            0.059045,
+            -0.036898,
+            0.03217,
+            -0.180487,
+            0.07577,
+            -0.054097,
+            0.203801,
+            0.339107,
+            0.055578,
+            -0.2053,
+            -0.029261,
+            0.032425,
+            0.252844,
+            -0.561479,
+            0.485736,
+            -0.036898
+          ],
+          "bias": -0.007541,
+          "means": [
+            0.153303,
+            0.181818,
+            0.090909,
+            0.136364,
+            0.272727,
+            33.228943,
+            43.421297,
+            0.15452,
+            53.797885,
+            0.4252,
+            0.283562,
+            0.280147,
+            0.585997,
+            1.432272,
+            0.469697,
+            0.181818
+          ],
+          "stds": [
+            0.853939,
+            0.983332,
+            0.916635,
+            0.885683,
+            0.844688,
+            8.274932,
+            6.69342,
+            0.591421,
+            11.704966,
+            1.316727,
+            0.224395,
+            0.224477,
+            0.346601,
+            0.440541,
+            0.499081,
+            0.983332
+          ],
+          "feature_names": [
+            "mtf_consensus_score",
+            "htf_15m_trend",
+            "htf_1h_trend",
+            "htf_4h_trend",
+            "htf_d1_trend",
+            "adx14",
+            "chop14",
+            "bb_pos",
+            "rsi14",
+            "dist_ema20_atr",
+            "wick_ratio_lower",
+            "wick_ratio_upper",
+            "range_pos",
+            "atr_ratio",
+            "is_killzone",
+            "direction"
+          ],
+          "report": {
+            "status": "ACTIVE",
+            "enabled": true,
+            "threshold": 0.35,
+            "train": {
+              "base": {
+                "trades": 66.0,
+                "win_rate_pct": 51.52,
+                "pf": 1.312,
+                "max_dd_r": 5.722
+              },
+              "filtered": {
+                "trades": 56.0,
+                "win_rate_pct": 57.14,
+                "pf": 1.735,
+                "max_dd_r": 4.331
+              }
+            },
+            "val": {
+              "base": {
+                "trades": 23.0,
+                "win_rate_pct": 52.17,
+                "pf": 1.956,
+                "max_dd_r": 3.907
+              },
+              "filtered": {
+                "trades": 17.0,
+                "win_rate_pct": 64.71,
+                "pf": 3.581,
+                "max_dd_r": 2.282
+              }
+            },
+            "holdout": {
+              "base": {
+                "trades": 62.0,
+                "win_rate_pct": 54.84,
+                "pf": 1.572,
+                "max_dd_r": 5.547
+              },
+              "filtered": {
+                "trades": 54.0,
+                "win_rate_pct": 55.56,
+                "pf": 1.652,
+                "max_dd_r": 5.551
+              }
+            }
+          }
+        }
+      },
+      "meta_veto": {
+        "status": "ACTIVE",
+        "enabled": true,
+        "threshold": 0.35,
+        "train": {
+          "base": {
+            "trades": 66.0,
+            "win_rate_pct": 51.52,
+            "pf": 1.312,
+            "max_dd_r": 5.722
+          },
+          "filtered": {
+            "trades": 56.0,
+            "win_rate_pct": 57.14,
+            "pf": 1.735,
+            "max_dd_r": 4.331
+          }
+        },
+        "val": {
+          "base": {
+            "trades": 23.0,
+            "win_rate_pct": 52.17,
+            "pf": 1.956,
+            "max_dd_r": 3.907
+          },
+          "filtered": {
+            "trades": 17.0,
+            "win_rate_pct": 64.71,
+            "pf": 3.581,
+            "max_dd_r": 2.282
+          }
+        },
+        "holdout": {
+          "base": {
+            "trades": 62.0,
+            "win_rate_pct": 54.84,
+            "pf": 1.572,
+            "max_dd_r": 5.547
+          },
+          "filtered": {
+            "trades": 54.0,
+            "win_rate_pct": 55.56,
+            "pf": 1.652,
+            "max_dd_r": 5.551
+          }
+        }
+      },
+      "best_train": {
+        "trades": 56,
+        "wins": 32,
+        "losses": 24,
+        "breakeven_trades": 4,
+        "win_rate_pct": 57.14,
+        "non_loss_rate_pct": 57.14,
+        "avg_win_r": 1.474,
+        "avg_loss_r": 1.132,
+        "payoff_ratio": 1.301,
+        "profit_factor": 1.735,
+        "expectancy_r": 0.3568,
+        "net_r": 19.978,
+        "max_dd_r": 4.331
+      },
+      "best_val": {
+        "trades": 17,
+        "wins": 11,
+        "losses": 6,
+        "breakeven_trades": 0,
+        "win_rate_pct": 64.71,
+        "non_loss_rate_pct": 64.71,
+        "avg_win_r": 2.175,
+        "avg_loss_r": 1.114,
+        "payoff_ratio": 1.953,
+        "profit_factor": 3.581,
+        "expectancy_r": 1.0143,
+        "net_r": 17.244,
+        "max_dd_r": 2.282
+      },
+      "locked_holdout": {
+        "trades": 54,
+        "wins": 30,
+        "losses": 24,
+        "breakeven_trades": 8,
+        "win_rate_pct": 55.56,
+        "non_loss_rate_pct": 55.56,
+        "avg_win_r": 1.415,
+        "avg_loss_r": 1.071,
+        "payoff_ratio": 1.322,
+        "profit_factor": 1.652,
+        "expectancy_r": 0.3103,
+        "net_r": 16.759,
+        "max_dd_r": 5.551
+      },
+      "cost_scenarios": {
+        "raw": {
+          "trades": 54,
+          "wins": 30,
+          "losses": 24,
+          "breakeven_trades": 6,
+          "win_rate_pct": 55.56,
+          "non_loss_rate_pct": 55.56,
+          "avg_win_r": 1.505,
+          "avg_loss_r": 1.035,
+          "payoff_ratio": 1.454,
+          "profit_factor": 1.817,
+          "expectancy_r": 0.376,
+          "net_r": 20.306,
+          "max_dd_r": 5.214
+        },
+        "base": {
+          "trades": 54,
+          "wins": 30,
+          "losses": 24,
+          "breakeven_trades": 8,
+          "win_rate_pct": 55.56,
+          "non_loss_rate_pct": 55.56,
+          "avg_win_r": 1.415,
+          "avg_loss_r": 1.071,
+          "payoff_ratio": 1.322,
+          "profit_factor": 1.652,
+          "expectancy_r": 0.3103,
+          "net_r": 16.759,
+          "max_dd_r": 5.551
+        },
+        "pessimistic_15x": {
+          "trades": 47,
+          "wins": 26,
+          "losses": 21,
+          "breakeven_trades": 7,
+          "win_rate_pct": 55.32,
+          "non_loss_rate_pct": 55.32,
+          "avg_win_r": 1.462,
+          "avg_loss_r": 1.094,
+          "payoff_ratio": 1.336,
+          "profit_factor": 1.654,
+          "expectancy_r": 0.3197,
+          "net_r": 15.024,
+          "max_dd_r": 5.89
+        }
+      },
+      "monte_carlo_1000": {
+        "runs": 1000,
+        "survival_rate_pct": 100.0,
+        "median_return_pct": 30.29,
+        "mc95_dd_pct": 9.28,
+        "mean_pf": 2.166,
+        "mean_payoff": 1.431,
+        "skipped_overrisk_pct": 0.74,
+        "min_recommended_capital_usd": 252.0,
+        "by_account_tier": {
+          "$100": {
+            "capital_usd": 100.0,
+            "runs": 1000,
+            "survival_rate_pct": 100.0,
+            "median_return_pct": -0.44,
+            "mc95_dd_pct": 7.86,
+            "mean_pf": 2.474,
+            "mean_payoff": 0.39,
+            "skipped_overrisk_pct": 91.3,
+            "viable": false
+          },
+          "$500": {
+            "capital_usd": 500.0,
+            "runs": 1000,
+            "survival_rate_pct": 100.0,
+            "median_return_pct": 26.25,
+            "mc95_dd_pct": 15.77,
+            "mean_pf": 1.798,
+            "mean_payoff": 1.175,
+            "skipped_overrisk_pct": 5.23,
+            "viable": true
+          },
+          "$1000": {
+            "capital_usd": 1000.0,
+            "runs": 1000,
+            "survival_rate_pct": 100.0,
+            "median_return_pct": 30.29,
+            "mc95_dd_pct": 9.28,
+            "mean_pf": 2.166,
+            "mean_payoff": 1.431,
+            "skipped_overrisk_pct": 0.74,
+            "viable": true
+          },
+          "$5000": {
+            "capital_usd": 5000.0,
+            "runs": 1000,
+            "survival_rate_pct": 100.0,
+            "median_return_pct": 27.66,
+            "mc95_dd_pct": 8.29,
+            "mean_pf": 2.061,
+            "mean_payoff": 1.427,
+            "skipped_overrisk_pct": 0.0,
+            "viable": true
+          }
+        }
+      }
+    },
+    "15m": {
+      "strategy_id": "PIP_UNIFIED",
+      "timeframe": "15m",
+      "status": "COMPLETED",
+      "mode_recommendation": "LIVE",
+      "graduation_passed": true,
+      "failed_gates": [],
+      "total_bars": 165242,
+      "coverage_days": 2552,
+      "date_from": "2020-01-01",
+      "date_to": "2026-12-28",
+      "best_policy": {
+        "strategy_id": "PIP_UNIFIED",
+        "sl_atr_mult": 1.35,
+        "tp1_r": 1.9,
+        "tp2_r": 2.8,
+        "tp3_r": 3.9,
+        "min_be_r": 1.45,
+        "blocked_hours": [
+          11,
+          15
+        ],
+        "blocked_regimes": [],
+        "blocked_sessions": [],
+        "allowed_regimes": [],
+        "enforce_anti_mid_range": true,
+        "min_adx": 0.0,
+        "min_confluence": 74.0,
+        "partial_tp1_pct": 0.0,
+        "max_sl_atr_cap": 1.4,
+        "module_weights": {},
+        "be_buffer_mult": 1.15,
+        "min_be_buffer_pts": 0.3,
+        "meta_veto_state": {
+          "enabled": true,
+          "c_reg": 0.5,
+          "threshold": 0.45,
+          "weights": [
+            -0.099252,
+            0.200615,
+            -0.002603,
+            0.126701,
+            -0.403215,
+            0.107795,
+            -0.053212,
+            -0.15205,
+            0.043029,
+            0.248028,
+            0.214769,
+            0.134286,
+            -0.222885,
+            0.128264,
+            -0.007379,
+            0.115282
+          ],
+          "bias": -0.00469,
+          "means": [
+            0.073297,
+            0.044369,
+            0.068259,
+            0.09215,
+            0.061433,
+            26.754504,
+            51.329507,
+            -0.056014,
+            49.251491,
+            -0.087474,
+            0.321817,
+            0.320282,
+            0.505131,
+            1.213018,
+            0.334471,
+            0.09215
+          ],
+          "stds": [
+            0.903007,
+            0.867351,
+            0.932234,
+            0.985409,
+            0.961537,
+            9.708706,
+            7.121999,
+            0.475635,
+            7.648299,
+            0.799652,
+            0.222453,
+            0.213863,
+            0.235933,
+            0.316988,
+            0.471805,
+            0.995745
+          ],
+          "feature_names": [
+            "mtf_consensus_score",
+            "htf_15m_trend",
+            "htf_1h_trend",
+            "htf_4h_trend",
+            "htf_d1_trend",
+            "adx14",
+            "chop14",
+            "bb_pos",
+            "rsi14",
+            "dist_ema20_atr",
+            "wick_ratio_lower",
+            "wick_ratio_upper",
+            "range_pos",
+            "atr_ratio",
+            "is_killzone",
+            "direction"
+          ],
+          "report": {
+            "status": "ACTIVE",
+            "enabled": true,
+            "threshold": 0.45,
+            "train": {
+              "base": {
+                "trades": 293.0,
+                "win_rate_pct": 46.08,
+                "pf": 1.187,
+                "max_dd_r": 32.798
+              },
+              "filtered": {
+                "trades": 211.0,
+                "win_rate_pct": 52.13,
+                "pf": 1.518,
+                "max_dd_r": 22.858
+              }
+            },
+            "val": {
+              "base": {
+                "trades": 71.0,
+                "win_rate_pct": 49.3,
+                "pf": 1.352,
+                "max_dd_r": 8.87
+              },
+              "filtered": {
+                "trades": 54.0,
+                "win_rate_pct": 50.0,
+                "pf": 1.554,
+                "max_dd_r": 5.572
+              }
+            },
+            "holdout": {
+              "base": {
+                "trades": 214.0,
+                "win_rate_pct": 48.6,
+                "pf": 1.634,
+                "max_dd_r": 11.043
+              },
+              "filtered": {
+                "trades": 140.0,
+                "win_rate_pct": 50.0,
+                "pf": 1.668,
+                "max_dd_r": 7.852
+              }
+            }
+          }
+        }
+      },
+      "meta_veto": {
+        "status": "ACTIVE",
+        "enabled": true,
+        "threshold": 0.45,
+        "train": {
+          "base": {
+            "trades": 293.0,
+            "win_rate_pct": 46.08,
+            "pf": 1.187,
+            "max_dd_r": 32.798
+          },
+          "filtered": {
+            "trades": 211.0,
+            "win_rate_pct": 52.13,
+            "pf": 1.518,
+            "max_dd_r": 22.858
+          }
+        },
+        "val": {
+          "base": {
+            "trades": 71.0,
+            "win_rate_pct": 49.3,
+            "pf": 1.352,
+            "max_dd_r": 8.87
+          },
+          "filtered": {
+            "trades": 54.0,
+            "win_rate_pct": 50.0,
+            "pf": 1.554,
+            "max_dd_r": 5.572
+          }
+        },
+        "holdout": {
+          "base": {
+            "trades": 214.0,
+            "win_rate_pct": 48.6,
+            "pf": 1.634,
+            "max_dd_r": 11.043
+          },
+          "filtered": {
+            "trades": 140.0,
+            "win_rate_pct": 50.0,
+            "pf": 1.668,
+            "max_dd_r": 7.852
+          }
+        }
+      },
+      "best_train": {
+        "trades": 211,
+        "wins": 110,
+        "losses": 101,
+        "breakeven_trades": 22,
+        "win_rate_pct": 52.13,
+        "non_loss_rate_pct": 52.13,
+        "avg_win_r": 1.578,
+        "avg_loss_r": 1.132,
+        "payoff_ratio": 1.394,
+        "profit_factor": 1.518,
+        "expectancy_r": 0.2809,
+        "net_r": 59.271,
+        "max_dd_r": 22.858
+      },
+      "best_val": {
+        "trades": 54,
+        "wins": 27,
+        "losses": 27,
+        "breakeven_trades": 5,
+        "win_rate_pct": 50.0,
+        "non_loss_rate_pct": 50.0,
+        "avg_win_r": 1.726,
+        "avg_loss_r": 1.111,
+        "payoff_ratio": 1.554,
+        "profit_factor": 1.554,
+        "expectancy_r": 0.3074,
+        "net_r": 16.6,
+        "max_dd_r": 5.572
+      },
+      "locked_holdout": {
+        "trades": 140,
+        "wins": 70,
+        "losses": 70,
+        "breakeven_trades": 26,
+        "win_rate_pct": 50.0,
+        "non_loss_rate_pct": 50.0,
+        "avg_win_r": 1.774,
+        "avg_loss_r": 1.064,
+        "payoff_ratio": 1.668,
+        "profit_factor": 1.668,
+        "expectancy_r": 0.3551,
+        "net_r": 49.718,
+        "max_dd_r": 7.852
+      },
+      "cost_scenarios": {
+        "raw": {
+          "trades": 140,
+          "wins": 70,
+          "losses": 70,
+          "breakeven_trades": 25,
+          "win_rate_pct": 50.0,
+          "non_loss_rate_pct": 50.0,
+          "avg_win_r": 1.794,
+          "avg_loss_r": 1.032,
+          "payoff_ratio": 1.738,
+          "profit_factor": 1.738,
+          "expectancy_r": 0.381,
+          "net_r": 53.337,
+          "max_dd_r": 7.518
+        },
+        "base": {
+          "trades": 140,
+          "wins": 70,
+          "losses": 70,
+          "breakeven_trades": 26,
+          "win_rate_pct": 50.0,
+          "non_loss_rate_pct": 50.0,
+          "avg_win_r": 1.774,
+          "avg_loss_r": 1.064,
+          "payoff_ratio": 1.668,
+          "profit_factor": 1.668,
+          "expectancy_r": 0.3551,
+          "net_r": 49.718,
+          "max_dd_r": 7.852
+        },
+        "pessimistic_15x": {
+          "trades": 141,
+          "wins": 70,
+          "losses": 71,
+          "breakeven_trades": 25,
+          "win_rate_pct": 49.65,
+          "non_loss_rate_pct": 49.65,
+          "avg_win_r": 1.743,
+          "avg_loss_r": 1.09,
+          "payoff_ratio": 1.599,
+          "profit_factor": 1.576,
+          "expectancy_r": 0.3164,
+          "net_r": 44.615,
+          "max_dd_r": 8.231
+        }
+      },
+      "monte_carlo_1000": {
+        "runs": 1000,
+        "survival_rate_pct": 100.0,
+        "median_return_pct": 32.42,
+        "mc95_dd_pct": 14.05,
+        "mean_pf": 1.542,
+        "mean_payoff": 1.519,
+        "skipped_overrisk_pct": 0.52,
+        "min_recommended_capital_usd": 329.0,
+        "by_account_tier": {
+          "$100": {
+            "capital_usd": 100.0,
+            "runs": 1000,
+            "survival_rate_pct": 100.0,
+            "median_return_pct": -5.6,
+            "mc95_dd_pct": 12.91,
+            "mean_pf": 0.6,
+            "mean_payoff": 0.669,
+            "skipped_overrisk_pct": 95.93,
+            "viable": false
+          },
+          "$500": {
+            "capital_usd": 500.0,
+            "runs": 1000,
+            "survival_rate_pct": 100.0,
+            "median_return_pct": 57.4,
+            "mc95_dd_pct": 17.61,
+            "mean_pf": 1.673,
+            "mean_payoff": 1.571,
+            "skipped_overrisk_pct": 7.39,
+            "viable": true
+          },
+          "$1000": {
+            "capital_usd": 1000.0,
+            "runs": 1000,
+            "survival_rate_pct": 100.0,
+            "median_return_pct": 32.42,
+            "mc95_dd_pct": 14.05,
+            "mean_pf": 1.542,
+            "mean_payoff": 1.519,
+            "skipped_overrisk_pct": 0.52,
+            "viable": true
+          },
+          "$5000": {
+            "capital_usd": 5000.0,
+            "runs": 1000,
+            "survival_rate_pct": 100.0,
+            "median_return_pct": 37.38,
+            "mc95_dd_pct": 12.15,
+            "mean_pf": 1.638,
+            "mean_payoff": 1.632,
+            "skipped_overrisk_pct": 0.0,
+            "viable": true
+          }
+        }
+      }
+    },
+    "30m": {
+      "strategy_id": "PIP_UNIFIED",
+      "timeframe": "30m",
+      "status": "COMPLETED",
+      "mode_recommendation": "LIVE",
+      "graduation_passed": true,
+      "failed_gates": [],
+      "total_bars": 82629,
+      "coverage_days": 2552,
+      "date_from": "2020-01-01",
+      "date_to": "2026-12-28",
+      "best_policy": {
+        "strategy_id": "PIP_UNIFIED",
+        "sl_atr_mult": 1.35,
+        "tp1_r": 1.7,
+        "tp2_r": 2.6,
+        "tp3_r": 3.6,
+        "min_be_r": 1.3,
+        "blocked_hours": [
+          13
+        ],
+        "blocked_regimes": [],
+        "blocked_sessions": [],
+        "allowed_regimes": [],
+        "enforce_anti_mid_range": true,
+        "min_adx": 0.0,
+        "min_confluence": 70.0,
+        "partial_tp1_pct": 0.15,
+        "max_sl_atr_cap": 1.4,
+        "module_weights": {},
+        "be_buffer_mult": 1.15,
+        "min_be_buffer_pts": 0.3,
+        "meta_veto_state": {
+          "enabled": true,
+          "c_reg": 0.5,
+          "threshold": 0.45,
+          "weights": [
+            -0.100442,
+            0.274038,
+            0.120822,
+            0.079497,
+            -0.331626,
+            0.080161,
+            -0.115546,
+            0.193961,
+            -0.286596,
+            -0.167729,
+            -0.022798,
+            0.197496,
+            0.086186,
+            0.227421,
+            0.135218,
+            0.211375
+          ],
+          "bias": -0.006619,
+          "means": [
+            0.055341,
+            0.091463,
+            0.091463,
+            0.060976,
+            0.012195,
+            27.583823,
+            50.682328,
+            0.055422,
+            51.105168,
+            0.119117,
+            0.344724,
+            0.29337,
+            0.549969,
+            1.078343,
+            0.378049,
+            0.04878
+          ],
+          "stds": [
+            0.905503,
+            0.929293,
+            0.922708,
+            0.998139,
+            0.962642,
+            9.385987,
+            7.889755,
+            0.422645,
+            7.800266,
+            0.782453,
+            0.235661,
+            0.20875,
+            0.227722,
+            0.232571,
+            0.4849,
+            0.99881
+          ],
+          "feature_names": [
+            "mtf_consensus_score",
+            "htf_15m_trend",
+            "htf_1h_trend",
+            "htf_4h_trend",
+            "htf_d1_trend",
+            "adx14",
+            "chop14",
+            "bb_pos",
+            "rsi14",
+            "dist_ema20_atr",
+            "wick_ratio_lower",
+            "wick_ratio_upper",
+            "range_pos",
+            "atr_ratio",
+            "is_killzone",
+            "direction"
+          ],
+          "report": {
+            "status": "ACTIVE",
+            "enabled": true,
+            "threshold": 0.45,
+            "train": {
+              "base": {
+                "trades": 164.0,
+                "win_rate_pct": 45.73,
+                "pf": 1.059,
+                "max_dd_r": 19.894
+              },
+              "filtered": {
+                "trades": 113.0,
+                "win_rate_pct": 53.1,
+                "pf": 1.561,
+                "max_dd_r": 6.592
+              }
+            },
+            "val": {
+              "base": {
+                "trades": 53.0,
+                "win_rate_pct": 35.85,
+                "pf": 0.935,
+                "max_dd_r": 13.762
+              },
+              "filtered": {
+                "trades": 46.0,
+                "win_rate_pct": 36.96,
+                "pf": 1.096,
+                "max_dd_r": 8.284
+              }
+            },
+            "holdout": {
+              "base": {
+                "trades": 108.0,
+                "win_rate_pct": 45.37,
+                "pf": 1.312,
+                "max_dd_r": 14.376
+              },
+              "filtered": {
+                "trades": 73.0,
+                "win_rate_pct": 50.68,
+                "pf": 1.478,
+                "max_dd_r": 10.675
+              }
+            }
+          }
+        }
+      },
+      "meta_veto": {
+        "status": "ACTIVE",
+        "enabled": true,
+        "threshold": 0.45,
+        "train": {
+          "base": {
+            "trades": 164.0,
+            "win_rate_pct": 45.73,
+            "pf": 1.059,
+            "max_dd_r": 19.894
+          },
+          "filtered": {
+            "trades": 113.0,
+            "win_rate_pct": 53.1,
+            "pf": 1.561,
+            "max_dd_r": 6.592
+          }
+        },
+        "val": {
+          "base": {
+            "trades": 53.0,
+            "win_rate_pct": 35.85,
+            "pf": 0.935,
+            "max_dd_r": 13.762
+          },
+          "filtered": {
+            "trades": 46.0,
+            "win_rate_pct": 36.96,
+            "pf": 1.096,
+            "max_dd_r": 8.284
+          }
+        },
+        "holdout": {
+          "base": {
+            "trades": 108.0,
+            "win_rate_pct": 45.37,
+            "pf": 1.312,
+            "max_dd_r": 14.376
+          },
+          "filtered": {
+            "trades": 73.0,
+            "win_rate_pct": 50.68,
+            "pf": 1.478,
+            "max_dd_r": 10.675
+          }
+        }
+      },
+      "best_train": {
+        "trades": 113,
+        "wins": 60,
+        "losses": 53,
+        "breakeven_trades": 7,
+        "win_rate_pct": 53.1,
+        "non_loss_rate_pct": 53.1,
+        "avg_win_r": 1.519,
+        "avg_loss_r": 1.101,
+        "payoff_ratio": 1.379,
+        "profit_factor": 1.561,
+        "expectancy_r": 0.2899,
+        "net_r": 32.754,
+        "max_dd_r": 6.592
+      },
+      "best_val": {
+        "trades": 46,
+        "wins": 17,
+        "losses": 29,
+        "breakeven_trades": 2,
+        "win_rate_pct": 36.96,
+        "non_loss_rate_pct": 36.96,
+        "avg_win_r": 2.035,
+        "avg_loss_r": 1.088,
+        "payoff_ratio": 1.87,
+        "profit_factor": 1.096,
+        "expectancy_r": 0.0661,
+        "net_r": 3.038,
+        "max_dd_r": 8.284
+      },
+      "locked_holdout": {
+        "trades": 73,
+        "wins": 37,
+        "losses": 36,
+        "breakeven_trades": 5,
+        "win_rate_pct": 50.68,
+        "non_loss_rate_pct": 50.68,
+        "avg_win_r": 1.496,
+        "avg_loss_r": 1.04,
+        "payoff_ratio": 1.438,
+        "profit_factor": 1.478,
+        "expectancy_r": 0.2452,
+        "net_r": 17.896,
+        "max_dd_r": 10.675
+      },
+      "cost_scenarios": {
+        "raw": {
+          "trades": 73,
+          "wins": 37,
+          "losses": 36,
+          "breakeven_trades": 5,
+          "win_rate_pct": 50.68,
+          "non_loss_rate_pct": 50.68,
+          "avg_win_r": 1.508,
+          "avg_loss_r": 1.02,
+          "payoff_ratio": 1.477,
+          "profit_factor": 1.518,
+          "expectancy_r": 0.2609,
+          "net_r": 19.044,
+          "max_dd_r": 10.185
+        },
+        "base": {
+          "trades": 73,
+          "wins": 37,
+          "losses": 36,
+          "breakeven_trades": 5,
+          "win_rate_pct": 50.68,
+          "non_loss_rate_pct": 50.68,
+          "avg_win_r": 1.496,
+          "avg_loss_r": 1.04,
+          "payoff_ratio": 1.438,
+          "profit_factor": 1.478,
+          "expectancy_r": 0.2452,
+          "net_r": 17.896,
+          "max_dd_r": 10.675
+        },
+        "pessimistic_15x": {
+          "trades": 73,
+          "wins": 37,
+          "losses": 36,
+          "breakeven_trades": 5,
+          "win_rate_pct": 50.68,
+          "non_loss_rate_pct": 50.68,
+          "avg_win_r": 1.447,
+          "avg_loss_r": 1.064,
+          "payoff_ratio": 1.36,
+          "profit_factor": 1.398,
+          "expectancy_r": 0.2089,
+          "net_r": 15.248,
+          "max_dd_r": 11.225
+        }
+      },
+      "monte_carlo_1000": {
+        "runs": 1000,
+        "survival_rate_pct": 100.0,
+        "median_return_pct": 26.62,
+        "mc95_dd_pct": 16.96,
+        "mean_pf": 1.427,
+        "mean_payoff": 1.661,
+        "skipped_overrisk_pct": 4.58,
+        "min_recommended_capital_usd": 427.0,
+        "by_account_tier": {
+          "$100": {
+            "capital_usd": 100.0,
+            "runs": 1000,
+            "survival_rate_pct": 100.0,
+            "median_return_pct": -5.66,
+            "mc95_dd_pct": 5.66,
+            "mean_pf": 0.0,
+            "mean_payoff": 0.0,
+            "skipped_overrisk_pct": 98.61,
+            "viable": false
+          },
+          "$500": {
+            "capital_usd": 500.0,
+            "runs": 1000,
+            "survival_rate_pct": 100.0,
+            "median_return_pct": 11.54,
+            "mc95_dd_pct": 32.93,
+            "mean_pf": 1.177,
+            "mean_payoff": 1.659,
+            "skipped_overrisk_pct": 27.99,
+            "viable": false
+          },
+          "$1000": {
+            "capital_usd": 1000.0,
+            "runs": 1000,
+            "survival_rate_pct": 100.0,
+            "median_return_pct": 26.62,
+            "mc95_dd_pct": 16.96,
+            "mean_pf": 1.427,
+            "mean_payoff": 1.661,
+            "skipped_overrisk_pct": 4.58,
+            "viable": true
+          },
+          "$5000": {
+            "capital_usd": 5000.0,
+            "runs": 1000,
+            "survival_rate_pct": 100.0,
+            "median_return_pct": 12.4,
+            "mc95_dd_pct": 18.79,
+            "mean_pf": 1.229,
+            "mean_payoff": 1.439,
+            "skipped_overrisk_pct": 0.0,
+            "viable": true
+          }
+        }
+      }
+    },
+    "1H": {
+      "strategy_id": "PIP_UNIFIED",
+      "timeframe": "1H",
+      "status": "COMPLETED",
+      "mode_recommendation": "LIVE",
+      "graduation_passed": true,
+      "failed_gates": [],
+      "total_bars": 41327,
+      "coverage_days": 2552,
+      "date_from": "2020-01-01",
+      "date_to": "2026-12-28",
+      "best_policy": {
+        "strategy_id": "PIP_UNIFIED",
+        "sl_atr_mult": 1.25,
+        "tp1_r": 1.7,
+        "tp2_r": 2.6,
+        "tp3_r": 3.6,
+        "min_be_r": 1.45,
+        "blocked_hours": [
+          12
+        ],
+        "blocked_regimes": [],
+        "blocked_sessions": [
+          "NEWYORK"
+        ],
+        "allowed_regimes": [],
+        "enforce_anti_mid_range": true,
+        "min_adx": 0.0,
+        "min_confluence": 70.0,
+        "partial_tp1_pct": 0.0,
+        "max_sl_atr_cap": 1.4,
+        "module_weights": {},
+        "be_buffer_mult": 1.15,
+        "min_be_buffer_pts": 0.3,
+        "meta_veto_state": {
+          "enabled": true,
+          "c_reg": 0.5,
+          "threshold": 0.35,
+          "weights": [
+            0.169114,
+            -0.114263,
+            0.289337,
+            0.234208,
+            -0.300251,
+            -0.353824,
+            0.290579,
+            0.143919,
+            -0.031916,
+            -0.413588,
+            -0.208785,
+            -0.172252,
+            -0.0429,
+            -0.080129,
+            0.109143,
+            0.055639
+          ],
+          "bias": 0.007585,
+          "means": [
+            0.192421,
+            0.245614,
+            0.157895,
+            0.210526,
+            0.175439,
+            28.590694,
+            52.131891,
+            0.083491,
+            51.485174,
+            0.153153,
+            0.358421,
+            0.270196,
+            0.549489,
+            0.999451,
+            0.649123,
+            0.22807
+          ],
+          "stds": [
+            0.932255,
+            0.941829,
+            0.790058,
+            0.968574,
+            0.938883,
+            11.808093,
+            8.298074,
+            0.371654,
+            7.892353,
+            0.691207,
+            0.228332,
+            0.179076,
+            0.228226,
+            0.201709,
+            0.477245,
+            0.973645
+          ],
+          "feature_names": [
+            "mtf_consensus_score",
+            "htf_15m_trend",
+            "htf_1h_trend",
+            "htf_4h_trend",
+            "htf_d1_trend",
+            "adx14",
+            "chop14",
+            "bb_pos",
+            "rsi14",
+            "dist_ema20_atr",
+            "wick_ratio_lower",
+            "wick_ratio_upper",
+            "range_pos",
+            "atr_ratio",
+            "is_killzone",
+            "direction"
+          ],
+          "report": {
+            "status": "ACTIVE",
+            "enabled": true,
+            "threshold": 0.35,
+            "train": {
+              "base": {
+                "trades": 57.0,
+                "win_rate_pct": 50.88,
+                "pf": 1.604,
+                "max_dd_r": 5.505
+              },
+              "filtered": {
+                "trades": 50.0,
+                "win_rate_pct": 54.0,
+                "pf": 1.941,
+                "max_dd_r": 5.505
+              }
+            },
+            "val": {
+              "base": {
+                "trades": 14.0,
+                "win_rate_pct": 42.86,
+                "pf": 1.25,
+                "max_dd_r": 6.327
+              },
+              "filtered": {
+                "trades": 12.0,
+                "win_rate_pct": 41.67,
+                "pf": 1.423,
+                "max_dd_r": 5.293
+              }
+            },
+            "holdout": {
+              "base": {
+                "trades": 36.0,
+                "win_rate_pct": 47.22,
+                "pf": 1.796,
+                "max_dd_r": 6.191
+              },
+              "filtered": {
+                "trades": 26.0,
+                "win_rate_pct": 46.15,
+                "pf": 1.951,
+                "max_dd_r": 4.146
+              }
+            }
+          }
+        }
+      },
+      "meta_veto": {
+        "status": "ACTIVE",
+        "enabled": true,
+        "threshold": 0.35,
+        "train": {
+          "base": {
+            "trades": 57.0,
+            "win_rate_pct": 50.88,
+            "pf": 1.604,
+            "max_dd_r": 5.505
+          },
+          "filtered": {
+            "trades": 50.0,
+            "win_rate_pct": 54.0,
+            "pf": 1.941,
+            "max_dd_r": 5.505
+          }
+        },
+        "val": {
+          "base": {
+            "trades": 14.0,
+            "win_rate_pct": 42.86,
+            "pf": 1.25,
+            "max_dd_r": 6.327
+          },
+          "filtered": {
+            "trades": 12.0,
+            "win_rate_pct": 41.67,
+            "pf": 1.423,
+            "max_dd_r": 5.293
+          }
+        },
+        "holdout": {
+          "base": {
+            "trades": 36.0,
+            "win_rate_pct": 47.22,
+            "pf": 1.796,
+            "max_dd_r": 6.191
+          },
+          "filtered": {
+            "trades": 26.0,
+            "win_rate_pct": 46.15,
+            "pf": 1.951,
+            "max_dd_r": 4.146
+          }
+        }
+      },
+      "best_train": {
+        "trades": 50,
+        "wins": 27,
+        "losses": 23,
+        "breakeven_trades": 7,
+        "win_rate_pct": 54.0,
+        "non_loss_rate_pct": 54.0,
+        "avg_win_r": 1.825,
+        "avg_loss_r": 1.104,
+        "payoff_ratio": 1.653,
+        "profit_factor": 1.941,
+        "expectancy_r": 0.4777,
+        "net_r": 23.886,
+        "max_dd_r": 5.505
+      },
+      "best_val": {
+        "trades": 12,
+        "wins": 5,
+        "losses": 7,
+        "breakeven_trades": 2,
+        "win_rate_pct": 41.67,
+        "non_loss_rate_pct": 41.67,
+        "avg_win_r": 2.115,
+        "avg_loss_r": 1.062,
+        "payoff_ratio": 1.992,
+        "profit_factor": 1.423,
+        "expectancy_r": 0.262,
+        "net_r": 3.144,
+        "max_dd_r": 5.293
+      },
+      "locked_holdout": {
+        "trades": 26,
+        "wins": 12,
+        "losses": 14,
+        "breakeven_trades": 3,
+        "win_rate_pct": 46.15,
+        "non_loss_rate_pct": 46.15,
+        "avg_win_r": 2.352,
+        "avg_loss_r": 1.033,
+        "payoff_ratio": 2.277,
+        "profit_factor": 1.951,
+        "expectancy_r": 0.5291,
+        "net_r": 13.758,
+        "max_dd_r": 4.146
+      },
+      "cost_scenarios": {
+        "raw": {
+          "trades": 26,
+          "wins": 12,
+          "losses": 14,
+          "breakeven_trades": 3,
+          "win_rate_pct": 46.15,
+          "non_loss_rate_pct": 46.15,
+          "avg_win_r": 2.368,
+          "avg_loss_r": 1.017,
+          "payoff_ratio": 2.328,
+          "profit_factor": 1.996,
+          "expectancy_r": 0.5452,
+          "net_r": 14.176,
+          "max_dd_r": 4.074
+        },
+        "base": {
+          "trades": 26,
+          "wins": 12,
+          "losses": 14,
+          "breakeven_trades": 3,
+          "win_rate_pct": 46.15,
+          "non_loss_rate_pct": 46.15,
+          "avg_win_r": 2.352,
+          "avg_loss_r": 1.033,
+          "payoff_ratio": 2.277,
+          "profit_factor": 1.951,
+          "expectancy_r": 0.5291,
+          "net_r": 13.758,
+          "max_dd_r": 4.146
+        },
+        "pessimistic_15x": {
+          "trades": 26,
+          "wins": 12,
+          "losses": 14,
+          "breakeven_trades": 3,
+          "win_rate_pct": 46.15,
+          "non_loss_rate_pct": 46.15,
+          "avg_win_r": 2.333,
+          "avg_loss_r": 1.052,
+          "payoff_ratio": 2.218,
+          "profit_factor": 1.901,
+          "expectancy_r": 0.5104,
+          "net_r": 13.272,
+          "max_dd_r": 4.23
+        }
+      },
+      "monte_carlo_1000": {
+        "runs": 1000,
+        "survival_rate_pct": 100.0,
+        "median_return_pct": 4.8,
+        "mc95_dd_pct": 17.04,
+        "mean_pf": 1.316,
+        "mean_payoff": 1.66,
+        "skipped_overrisk_pct": 4.81,
+        "min_recommended_capital_usd": 609.5,
+        "by_account_tier": {
+          "$100": {
+            "capital_usd": 100.0,
+            "runs": 1000,
+            "survival_rate_pct": 100.0,
+            "median_return_pct": 0.0,
+            "mc95_dd_pct": 0.0,
+            "mean_pf": 0.0,
+            "mean_payoff": 0.0,
+            "skipped_overrisk_pct": 100.0,
+            "viable": false
+          },
+          "$500": {
+            "capital_usd": 500.0,
+            "runs": 1000,
+            "survival_rate_pct": 100.0,
+            "median_return_pct": 5.5,
+            "mc95_dd_pct": 14.15,
+            "mean_pf": 1.443,
+            "mean_payoff": 1.795,
+            "skipped_overrisk_pct": 43.12,
+            "viable": false
+          },
+          "$1000": {
+            "capital_usd": 1000.0,
+            "runs": 1000,
+            "survival_rate_pct": 100.0,
+            "median_return_pct": 4.8,
+            "mc95_dd_pct": 17.04,
+            "mean_pf": 1.316,
+            "mean_payoff": 1.66,
+            "skipped_overrisk_pct": 4.81,
+            "viable": true
+          },
+          "$5000": {
+            "capital_usd": 5000.0,
+            "runs": 1000,
+            "survival_rate_pct": 100.0,
+            "median_return_pct": 9.93,
+            "mc95_dd_pct": 10.12,
+            "mean_pf": 1.62,
+            "mean_payoff": 1.993,
+            "skipped_overrisk_pct": 0.0,
+            "viable": true
+          }
+        }
+      }
+    },
+    "4H": {
+      "strategy_id": "PIP_SWING",
+      "timeframe": "4H",
+      "status": "COMPLETED",
+      "mode_recommendation": "SHADOW",
+      "graduation_passed": false,
+      "failed_gates": [
+        "train_pf>=1.05"
+      ],
+      "total_bars": 11178,
+      "coverage_days": 2552,
+      "date_from": "2020-01-01",
+      "date_to": "2026-12-28",
+      "best_policy": {
+        "strategy_id": "PIP_SWING",
+        "sl_atr_mult": 1.35,
+        "tp1_r": 2.0,
+        "tp2_r": 3.0,
+        "tp3_r": 4.2,
+        "min_be_r": 1.35,
+        "blocked_hours": [
+          0
+        ],
+        "blocked_regimes": [],
+        "blocked_sessions": [],
+        "allowed_regimes": [],
+        "enforce_anti_mid_range": true,
+        "min_adx": 0.0,
+        "min_confluence": 70.0,
+        "partial_tp1_pct": 0.15,
+        "max_sl_atr_cap": 1.65,
+        "module_weights": {},
+        "be_buffer_mult": 1.15,
+        "min_be_buffer_pts": 0.3,
+        "meta_veto_state": {
+          "enabled": false,
+          "c_reg": 0.5,
+          "threshold": 0.45,
+          "weights": [
+            0.228577,
+            -0.278817,
+            -0.179339,
+            -0.179339,
+            0.228577,
+            0.004572,
+            0.197172,
+            0.17527,
+            -0.082923,
+            -0.051388,
+            0.142452,
+            0.202449,
+            0.23779,
+            0.034072,
+            -0.044398,
+            0.073066
+          ],
+          "bias": -0.037458,
+          "means": [
+            -0.041667,
+            0.058333,
+            0.141667,
+            0.141667,
+            -0.041667,
+            27.753477,
+            45.993351,
+            0.09021,
+            52.275048,
+            0.22505,
+            0.330838,
+            0.326514,
+            0.567795,
+            1.027508,
+            0.425,
+            -0.083333
+          ],
+          "stds": [
+            0.789471,
+            0.766984,
+            0.777773,
+            0.777773,
+            0.789471,
+            9.800323,
+            10.1985,
+            0.658904,
+            14.456007,
+            1.631222,
+            0.222886,
+            0.212908,
+            0.370786,
+            0.186716,
+            0.494343,
+            0.996522
+          ],
+          "feature_names": [
+            "mtf_consensus_score",
+            "htf_15m_trend",
+            "htf_1h_trend",
+            "htf_4h_trend",
+            "htf_d1_trend",
+            "adx14",
+            "chop14",
+            "bb_pos",
+            "rsi14",
+            "dist_ema20_atr",
+            "wick_ratio_lower",
+            "wick_ratio_upper",
+            "range_pos",
+            "atr_ratio",
+            "is_killzone",
+            "direction"
+          ],
+          "report": {
+            "status": "PASSTHROUGH_NO_VALID_VAL_THRESHOLD",
+            "enabled": false,
+            "threshold": null,
+            "train": {
+              "base": {
+                "trades": 120.0,
+                "win_rate_pct": 35.0,
+                "pf": 0.895,
+                "max_dd_r": 30.162
+              },
+              "filtered": {
+                "trades": 120.0,
+                "win_rate_pct": 35.0,
+                "pf": 0.895,
+                "max_dd_r": 30.162
+              }
+            },
+            "val": {
+              "base": {
+                "trades": 24.0,
+                "win_rate_pct": 54.17,
+                "pf": 2.233,
+                "max_dd_r": 3.868
+              },
+              "filtered": {
+                "trades": 24.0,
+                "win_rate_pct": 54.17,
+                "pf": 2.233,
+                "max_dd_r": 3.868
+              }
+            },
+            "holdout": {
+              "base": {
+                "trades": 59.0,
+                "win_rate_pct": 47.46,
+                "pf": 1.828,
+                "max_dd_r": 7.584
+              },
+              "filtered": {
+                "trades": 59.0,
+                "win_rate_pct": 47.46,
+                "pf": 1.828,
+                "max_dd_r": 7.584
+              }
+            }
+          }
+        }
+      },
+      "meta_veto": {
+        "status": "PASSTHROUGH_NO_VALID_VAL_THRESHOLD",
+        "enabled": false,
+        "threshold": null,
+        "train": {
+          "base": {
+            "trades": 120.0,
+            "win_rate_pct": 35.0,
+            "pf": 0.895,
+            "max_dd_r": 30.162
+          },
+          "filtered": {
+            "trades": 120.0,
+            "win_rate_pct": 35.0,
+            "pf": 0.895,
+            "max_dd_r": 30.162
+          }
+        },
+        "val": {
+          "base": {
+            "trades": 24.0,
+            "win_rate_pct": 54.17,
+            "pf": 2.233,
+            "max_dd_r": 3.868
+          },
+          "filtered": {
+            "trades": 24.0,
+            "win_rate_pct": 54.17,
+            "pf": 2.233,
+            "max_dd_r": 3.868
+          }
+        },
+        "holdout": {
+          "base": {
+            "trades": 59.0,
+            "win_rate_pct": 47.46,
+            "pf": 1.828,
+            "max_dd_r": 7.584
+          },
+          "filtered": {
+            "trades": 59.0,
+            "win_rate_pct": 47.46,
+            "pf": 1.828,
+            "max_dd_r": 7.584
+          }
+        }
+      },
+      "best_train": {
+        "trades": 120,
+        "wins": 42,
+        "losses": 78,
+        "breakeven_trades": 8,
+        "win_rate_pct": 35.0,
+        "non_loss_rate_pct": 35.0,
+        "avg_win_r": 1.751,
+        "avg_loss_r": 1.053,
+        "payoff_ratio": 1.662,
+        "profit_factor": 0.895,
+        "expectancy_r": -0.0719,
+        "net_r": -8.623,
+        "max_dd_r": 30.162
+      },
+      "best_val": {
+        "trades": 24,
+        "wins": 13,
+        "losses": 11,
+        "breakeven_trades": 4,
+        "win_rate_pct": 54.17,
+        "non_loss_rate_pct": 54.17,
+        "avg_win_r": 1.967,
+        "avg_loss_r": 1.041,
+        "payoff_ratio": 1.889,
+        "profit_factor": 2.233,
+        "expectancy_r": 0.5882,
+        "net_r": 14.117,
+        "max_dd_r": 3.868
+      },
+      "locked_holdout": {
+        "trades": 59,
+        "wins": 28,
+        "losses": 31,
+        "breakeven_trades": 8,
+        "win_rate_pct": 47.46,
+        "non_loss_rate_pct": 47.46,
+        "avg_win_r": 2.06,
+        "avg_loss_r": 1.018,
+        "payoff_ratio": 2.024,
+        "profit_factor": 1.828,
+        "expectancy_r": 0.443,
+        "net_r": 26.135,
+        "max_dd_r": 7.584
+      },
+      "cost_scenarios": {
+        "raw": {
+          "trades": 59,
+          "wins": 28,
+          "losses": 31,
+          "breakeven_trades": 8,
+          "win_rate_pct": 47.46,
+          "non_loss_rate_pct": 47.46,
+          "avg_win_r": 2.066,
+          "avg_loss_r": 1.009,
+          "payoff_ratio": 2.048,
+          "profit_factor": 1.849,
+          "expectancy_r": 0.4504,
+          "net_r": 26.574,
+          "max_dd_r": 7.495
+        },
+        "base": {
+          "trades": 59,
+          "wins": 28,
+          "losses": 31,
+          "breakeven_trades": 8,
+          "win_rate_pct": 47.46,
+          "non_loss_rate_pct": 47.46,
+          "avg_win_r": 2.06,
+          "avg_loss_r": 1.018,
+          "payoff_ratio": 2.024,
+          "profit_factor": 1.828,
+          "expectancy_r": 0.443,
+          "net_r": 26.135,
+          "max_dd_r": 7.584
+        },
+        "pessimistic_15x": {
+          "trades": 59,
+          "wins": 28,
+          "losses": 31,
+          "breakeven_trades": 8,
+          "win_rate_pct": 47.46,
+          "non_loss_rate_pct": 47.46,
+          "avg_win_r": 2.053,
+          "avg_loss_r": 1.028,
+          "payoff_ratio": 1.997,
+          "profit_factor": 1.804,
+          "expectancy_r": 0.4341,
+          "net_r": 25.612,
+          "max_dd_r": 7.688
+        }
+      },
+      "monte_carlo_1000": {
+        "runs": 1000,
+        "survival_rate_pct": 100.0,
+        "median_return_pct": 39.25,
+        "mc95_dd_pct": 19.63,
+        "mean_pf": 1.973,
+        "mean_payoff": 1.749,
+        "skipped_overrisk_pct": 37.49,
+        "min_recommended_capital_usd": 1117.0,
+        "by_account_tier": {
+          "$100": {
+            "capital_usd": 100.0,
+            "runs": 1000,
+            "survival_rate_pct": 100.0,
+            "median_return_pct": 0.0,
+            "mc95_dd_pct": 0.0,
+            "mean_pf": 0.0,
+            "mean_payoff": 0.0,
+            "skipped_overrisk_pct": 100.0,
+            "viable": false
+          },
+          "$500": {
+            "capital_usd": 500.0,
+            "runs": 1000,
+            "survival_rate_pct": 100.0,
+            "median_return_pct": 41.88,
+            "mc95_dd_pct": 13.33,
+            "mean_pf": 3.284,
+            "mean_payoff": 1.819,
+            "skipped_overrisk_pct": 71.17,
+            "viable": false
+          },
+          "$1000": {
+            "capital_usd": 1000.0,
+            "runs": 1000,
+            "survival_rate_pct": 100.0,
+            "median_return_pct": 39.25,
+            "mc95_dd_pct": 19.63,
+            "mean_pf": 1.973,
+            "mean_payoff": 1.749,
+            "skipped_overrisk_pct": 37.49,
+            "viable": false
+          },
+          "$5000": {
+            "capital_usd": 5000.0,
+            "runs": 1000,
+            "survival_rate_pct": 100.0,
+            "median_return_pct": 34.33,
+            "mc95_dd_pct": 11.19,
+            "mean_pf": 1.866,
+            "mean_payoff": 1.754,
+            "skipped_overrisk_pct": 0.35,
+            "viable": true
+          }
+        }
+      }
+    },
+    "1D": {
+      "strategy_id": "PIP_SWING",
+      "timeframe": "1D",
+      "status": "COMPLETED",
+      "mode_recommendation": "SHADOW",
+      "graduation_passed": false,
+      "failed_gates": [
+        "holdout_trades>=20",
+        "holdout_pf>=1.25",
+        "holdout_exp>0.10",
+        "cost_1_5x_pf>=1.15"
+      ],
+      "total_bars": 7092,
+      "coverage_days": 8029,
+      "date_from": "2005-01-02",
+      "date_to": "2026-12-27",
+      "best_policy": {
+        "strategy_id": "PIP_SWING",
+        "sl_atr_mult": 1.55,
+        "tp1_r": 2.0,
+        "tp2_r": 3.0,
+        "tp3_r": 4.2,
+        "min_be_r": 1.35,
+        "blocked_hours": [],
+        "blocked_regimes": [],
+        "blocked_sessions": [],
+        "allowed_regimes": [],
+        "enforce_anti_mid_range": true,
+        "min_adx": 0.0,
+        "min_confluence": 70.0,
+        "partial_tp1_pct": 0.25,
+        "max_sl_atr_cap": 1.65,
+        "module_weights": {},
+        "be_buffer_mult": 1.15,
+        "min_be_buffer_pts": 0.3,
+        "meta_veto_state": {
+          "enabled": false,
+          "c_reg": 0.5,
+          "threshold": 0.45,
+          "weights": [],
+          "bias": 0.0,
+          "means": [],
+          "stds": [],
+          "feature_names": [
+            "mtf_consensus_score",
+            "htf_15m_trend",
+            "htf_1h_trend",
+            "htf_4h_trend",
+            "htf_d1_trend",
+            "adx14",
+            "chop14",
+            "bb_pos",
+            "rsi14",
+            "dist_ema20_atr",
+            "wick_ratio_lower",
+            "wick_ratio_upper",
+            "range_pos",
+            "atr_ratio",
+            "is_killzone",
+            "direction"
+          ],
+          "report": {
+            "status": "INSUFFICIENT_SAMPLES",
+            "enabled": false
+          }
+        }
+      },
+      "meta_veto": {
+        "status": "INSUFFICIENT_SAMPLES",
+        "enabled": false
+      },
+      "best_train": {
+        "trades": 215,
+        "wins": 109,
+        "losses": 106,
+        "breakeven_trades": 28,
+        "win_rate_pct": 50.7,
+        "non_loss_rate_pct": 50.7,
+        "avg_win_r": 1.405,
+        "avg_loss_r": 1.028,
+        "payoff_ratio": 1.368,
+        "profit_factor": 1.406,
+        "expectancy_r": 0.2058,
+        "net_r": 44.255,
+        "max_dd_r": 13.644
+      },
+      "best_val": {
+        "trades": 9,
+        "wins": 4,
+        "losses": 5,
+        "breakeven_trades": 2,
+        "win_rate_pct": 44.44,
+        "non_loss_rate_pct": 44.44,
+        "avg_win_r": 1.398,
+        "avg_loss_r": 1.018,
+        "payoff_ratio": 1.373,
+        "profit_factor": 1.098,
+        "expectancy_r": 0.0556,
+        "net_r": 0.5,
+        "max_dd_r": 4.081
+      },
+      "locked_holdout": {
+        "trades": 17,
+        "wins": 6,
+        "losses": 11,
+        "breakeven_trades": 1,
+        "win_rate_pct": 35.29,
+        "non_loss_rate_pct": 35.29,
+        "avg_win_r": 1.286,
+        "avg_loss_r": 1.011,
+        "payoff_ratio": 1.273,
+        "profit_factor": 0.694,
+        "expectancy_r": -0.2,
+        "net_r": -3.4,
+        "max_dd_r": 7.083
+      },
+      "cost_scenarios": {
+        "raw": {
+          "trades": 17,
+          "wins": 6,
+          "losses": 11,
+          "breakeven_trades": 1,
+          "win_rate_pct": 35.29,
+          "non_loss_rate_pct": 35.29,
+          "avg_win_r": 1.289,
+          "avg_loss_r": 1.006,
+          "payoff_ratio": 1.281,
+          "profit_factor": 0.699,
+          "expectancy_r": -0.1959,
+          "net_r": -3.33,
+          "max_dd_r": 7.044
+        },
+        "base": {
+          "trades": 17,
+          "wins": 6,
+          "losses": 11,
+          "breakeven_trades": 1,
+          "win_rate_pct": 35.29,
+          "non_loss_rate_pct": 35.29,
+          "avg_win_r": 1.286,
+          "avg_loss_r": 1.011,
+          "payoff_ratio": 1.273,
+          "profit_factor": 0.694,
+          "expectancy_r": -0.2,
+          "net_r": -3.4,
+          "max_dd_r": 7.083
+        },
+        "pessimistic_15x": {
+          "trades": 17,
+          "wins": 6,
+          "losses": 11,
+          "breakeven_trades": 1,
+          "win_rate_pct": 35.29,
+          "non_loss_rate_pct": 35.29,
+          "avg_win_r": 1.283,
+          "avg_loss_r": 1.016,
+          "payoff_ratio": 1.262,
+          "profit_factor": 0.689,
+          "expectancy_r": -0.2048,
+          "net_r": -3.482,
+          "max_dd_r": 7.129
+        }
+      },
+      "monte_carlo_1000": {
+        "runs": 1000,
+        "survival_rate_pct": 100.0,
+        "median_return_pct": 0.0,
+        "mc95_dd_pct": 6.51,
+        "mean_pf": 0.741,
+        "mean_payoff": 0.556,
+        "skipped_overrisk_pct": 93.88,
+        "min_recommended_capital_usd": 2536.0,
+        "by_account_tier": {
+          "$100": {
+            "capital_usd": 100.0,
+            "runs": 1000,
+            "survival_rate_pct": 100.0,
+            "median_return_pct": 0.0,
+            "mc95_dd_pct": 0.0,
+            "mean_pf": 0.0,
+            "mean_payoff": 0.0,
+            "skipped_overrisk_pct": 100.0,
+            "viable": false
+          },
+          "$500": {
+            "capital_usd": 500.0,
+            "runs": 1000,
+            "survival_rate_pct": 100.0,
+            "median_return_pct": 0.0,
+            "mc95_dd_pct": 0.0,
+            "mean_pf": 0.0,
+            "mean_payoff": 0.0,
+            "skipped_overrisk_pct": 100.0,
+            "viable": false
+          },
+          "$1000": {
+            "capital_usd": 1000.0,
+            "runs": 1000,
+            "survival_rate_pct": 100.0,
+            "median_return_pct": 0.0,
+            "mc95_dd_pct": 6.51,
+            "mean_pf": 0.741,
+            "mean_payoff": 0.556,
+            "skipped_overrisk_pct": 93.88,
+            "viable": false
+          },
+          "$5000": {
+            "capital_usd": 5000.0,
+            "runs": 1000,
+            "survival_rate_pct": 100.0,
+            "median_return_pct": -5.22,
+            "mc95_dd_pct": 17.16,
+            "mean_pf": 0.745,
+            "mean_payoff": 1.457,
+            "skipped_overrisk_pct": 16.63,
+            "viable": true
+          }
+        }
+      }
+    },
+    "1W": {
+      "strategy_id": "PIP_SWING",
+      "timeframe": "1W",
+      "status": "COMPLETED",
+      "mode_recommendation": "SHADOW",
+      "graduation_passed": false,
+      "failed_gates": [
+        "holdout_trades>=20",
+        "holdout_payoff>=1.15",
+        "holdout_pf>=1.25",
+        "holdout_exp>0.10",
+        "cost_1_5x_pf>=1.15",
+        "train_pf>=1.05",
+        "mc95_dd_1000<20.0"
+      ],
+      "total_bars": 1148,
+      "coverage_days": 8029,
+      "date_from": "2004-12-27",
+      "date_to": "2026-12-21",
+      "best_policy": {
+        "strategy_id": "PIP_SWING",
+        "sl_atr_mult": 1.55,
+        "tp1_r": 2.0,
+        "tp2_r": 3.0,
+        "tp3_r": 4.2,
+        "min_be_r": 1.35,
+        "blocked_hours": [],
+        "blocked_regimes": [],
+        "blocked_sessions": [],
+        "allowed_regimes": [],
+        "enforce_anti_mid_range": true,
+        "min_adx": 0.0,
+        "min_confluence": 70.0,
+        "partial_tp1_pct": 0.25,
+        "max_sl_atr_cap": 1.65,
+        "module_weights": {},
+        "be_buffer_mult": 1.15,
+        "min_be_buffer_pts": 0.3,
+        "meta_veto_state": {
+          "enabled": false,
+          "c_reg": 0.5,
+          "threshold": 0.45,
+          "weights": [],
+          "bias": 0.0,
+          "means": [],
+          "stds": [],
+          "feature_names": [
+            "mtf_consensus_score",
+            "htf_15m_trend",
+            "htf_1h_trend",
+            "htf_4h_trend",
+            "htf_d1_trend",
+            "adx14",
+            "chop14",
+            "bb_pos",
+            "rsi14",
+            "dist_ema20_atr",
+            "wick_ratio_lower",
+            "wick_ratio_upper",
+            "range_pos",
+            "atr_ratio",
+            "is_killzone",
+            "direction"
+          ],
+          "report": {
+            "status": "INSUFFICIENT_SAMPLES",
+            "enabled": false
+          }
+        }
+      },
+      "meta_veto": {
+        "status": "INSUFFICIENT_SAMPLES",
+        "enabled": false
+      },
+      "best_train": {
+        "trades": 28,
+        "wins": 8,
+        "losses": 20,
+        "breakeven_trades": 2,
+        "win_rate_pct": 28.57,
+        "non_loss_rate_pct": 28.57,
+        "avg_win_r": 1.331,
+        "avg_loss_r": 0.973,
+        "payoff_ratio": 1.367,
+        "profit_factor": 0.547,
+        "expectancy_r": -0.315,
+        "net_r": -8.82,
+        "max_dd_r": 9.588
+      },
+      "best_val": {
+        "trades": 1,
+        "wins": 1,
+        "losses": 0,
+        "breakeven_trades": 0,
+        "win_rate_pct": 100.0,
+        "non_loss_rate_pct": 100.0,
+        "avg_win_r": 3.634,
+        "avg_loss_r": 0.0,
+        "payoff_ratio": 3.634,
+        "profit_factor": 3.0,
+        "expectancy_r": 3.6335,
+        "net_r": 3.634,
+        "max_dd_r": 0.0
+      },
+      "locked_holdout": {
+        "trades": 6,
+        "wins": 1,
+        "losses": 5,
+        "breakeven_trades": 1,
+        "win_rate_pct": 16.67,
+        "non_loss_rate_pct": 16.67,
+        "avg_win_r": 0.0,
+        "avg_loss_r": 0.673,
+        "payoff_ratio": 0.001,
+        "profit_factor": 0.0,
+        "expectancy_r": -0.5609,
+        "net_r": -3.365,
+        "max_dd_r": 3.365
+      },
+      "cost_scenarios": {
+        "raw": {
+          "trades": 6,
+          "wins": 1,
+          "losses": 5,
+          "breakeven_trades": 1,
+          "win_rate_pct": 16.67,
+          "non_loss_rate_pct": 16.67,
+          "avg_win_r": 0.0,
+          "avg_loss_r": 0.672,
+          "payoff_ratio": 0.0,
+          "profit_factor": 0.0,
+          "expectancy_r": -0.5597,
+          "net_r": -3.358,
+          "max_dd_r": 3.358
+        },
+        "base": {
+          "trades": 6,
+          "wins": 1,
+          "losses": 5,
+          "breakeven_trades": 1,
+          "win_rate_pct": 16.67,
+          "non_loss_rate_pct": 16.67,
+          "avg_win_r": 0.0,
+          "avg_loss_r": 0.673,
+          "payoff_ratio": 0.001,
+          "profit_factor": 0.0,
+          "expectancy_r": -0.5609,
+          "net_r": -3.365,
+          "max_dd_r": 3.365
+        },
+        "pessimistic_15x": {
+          "trades": 6,
+          "wins": 1,
+          "losses": 5,
+          "breakeven_trades": 1,
+          "win_rate_pct": 16.67,
+          "non_loss_rate_pct": 16.67,
+          "avg_win_r": 0.001,
+          "avg_loss_r": 0.675,
+          "payoff_ratio": 0.001,
+          "profit_factor": 0.0,
+          "expectancy_r": -0.5624,
+          "net_r": -3.374,
+          "max_dd_r": 3.374
+        }
+      },
+      "monte_carlo_1000": {
+        "runs": 1000,
+        "survival_rate_pct": 0.0,
+        "median_return_pct": 0.0,
+        "mc95_dd_pct": 100.0,
+        "mean_pf": 0.0,
+        "mean_payoff": 0.0,
+        "skipped_overrisk_pct": 0.0,
+        "viable": false,
+        "min_recommended_capital_usd": 0.0,
+        "by_account_tier": {
+          "$100": {
+            "runs": 1000,
+            "survival_rate_pct": 0.0,
+            "median_return_pct": 0.0,
+            "mc95_dd_pct": 100.0,
+            "mean_pf": 0.0,
+            "mean_payoff": 0.0,
+            "skipped_overrisk_pct": 0.0,
+            "viable": false,
+            "capital_usd": 100.0
+          },
+          "$500": {
+            "runs": 1000,
+            "survival_rate_pct": 0.0,
+            "median_return_pct": 0.0,
+            "mc95_dd_pct": 100.0,
+            "mean_pf": 0.0,
+            "mean_payoff": 0.0,
+            "skipped_overrisk_pct": 0.0,
+            "viable": false,
+            "capital_usd": 500.0
+          },
+          "$1000": {
+            "runs": 1000,
+            "survival_rate_pct": 0.0,
+            "median_return_pct": 0.0,
+            "mc95_dd_pct": 100.0,
+            "mean_pf": 0.0,
+            "mean_payoff": 0.0,
+            "skipped_overrisk_pct": 0.0,
+            "viable": false,
+            "capital_usd": 1000.0
+          },
+          "$5000": {
+            "runs": 1000,
+            "survival_rate_pct": 0.0,
+            "median_return_pct": 0.0,
+            "mc95_dd_pct": 100.0,
+            "mean_pf": 0.0,
+            "mean_payoff": 0.0,
+            "skipped_overrisk_pct": 0.0,
+            "viable": false,
+            "capital_usd": 5000.0
+          }
+        }
+      }
+    },
+    "1M": {
+      "strategy_id": "PIP_SWING",
+      "timeframe": "1M",
+      "status": "INSUFFICIENT_DATA",
+      "mode_recommendation": null,
+      "graduation_passed": false,
+      "failed_gates": [],
+      "total_bars": 264,
+      "coverage_days": 8004,
+      "date_from": null,
+      "date_to": null,
+      "best_policy": {},
+      "meta_veto": {},
+      "best_train": {},
+      "best_val": {},
+      "locked_holdout": {},
+      "cost_scenarios": {},
+      "monte_carlo_1000": {}
+    }
+  }
+}

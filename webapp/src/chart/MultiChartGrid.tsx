@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import type { SeriesMarker, Time } from "lightweight-charts";
-import { apiClient, type CandleIndicators, type PredictiveHeatmapResponse, type UiPreferences, type UnifiedEvaluation } from "../api/client";
+import { apiClient, type AutoAnalysisResponse, type CandleIndicators, type PredictiveHeatmapResponse, type UiPreferences, type UnifiedEvaluation } from "../api/client";
+import type { AutoStructureLayerOptions } from "./autoStructurePrimitive";
 import type { AppLanguage } from "../i18n";
 import { ChartPane, type EnabledIndicators } from "./ChartPane";
 import { type PositionSltpAmend } from "./PositionOverlay";
@@ -207,6 +208,9 @@ interface MultiChartGridProps {
   showSess?: boolean;
   showHeatmap?: boolean;
   heatmapData?: PredictiveHeatmapResponse | null;
+  autoStructureData?: AutoAnalysisResponse | null;
+  autoStructureOptions?: AutoStructureLayerOptions;
+  wideFitTrigger?: number;
   showPendingPlanner?: boolean;
   unifiedEval?: UnifiedEvaluation | null;
   onActivatePane?: (idx: number) => void;
@@ -254,6 +258,9 @@ export function MultiChartGrid({
   showSess = false,
   showHeatmap = false,
   heatmapData = null,
+  autoStructureData = null,
+  autoStructureOptions,
+  wideFitTrigger = 0,
   showPendingPlanner = false,
   unifiedEval = null,
   onActivatePane,
@@ -324,6 +331,9 @@ export function MultiChartGrid({
                 showSess={showSess}
                 showHeatmap={showHeatmap}
                 heatmapData={heatmapData}
+                autoStructureData={autoStructureData}
+                autoStructureOptions={autoStructureOptions}
+                wideFitTrigger={wideFitTrigger}
                 showPendingPlanner={showPendingPlanner}
                 unifiedEval={unifiedEval}
                 showPaneHeader={paneCount > 1}

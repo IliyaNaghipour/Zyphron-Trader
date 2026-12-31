@@ -13,8 +13,10 @@ from brokers.ctrader_adapter import CTraderAdapter
 from config.settings import Settings
 from core.execution_fsm import ExecutionFSM
 from core.house_money import HouseMoneyManager
+from core.position_manager import PositionAutoManager
 from core.prop_guard import PropFirmCircuitBreaker
-from storage import brokers_repo
+from core.reward_engine import RewardSelfCorrectionEngine
+from storage import brokers_repo, repositories as repo
 from storage.crypto_vault import SecretVault
 from storage.db import Database
 
@@ -36,6 +38,8 @@ class UserTradingSession:
     prop_breaker: PropFirmCircuitBreaker
     control_state: dict[str, Any] = field(default_factory=dict)
     house_money: Optional[HouseMoneyManager] = None
+    pos_auto_mgr: PositionAutoManager = field(default_factory=PositionAutoManager)
+    reward_engine: RewardSelfCorrectionEngine = field(default_factory=RewardSelfCorrectionEngine)
 
 
 class UserSessionManager:
@@ -89,7 +93,7 @@ class UserSessionManager:
             "auto_trade": False,
             "scalp_trade": False,
             "auto_be": True,
-            "trailing_sl": False,
+            "trailing_sl": True,
         }
 
     def set_control_state(self, user_id: int, state: dict[str, Any]) -> dict[str, Any]:
@@ -108,6 +112,8 @@ class UserSessionManager:
         prop_breaker: PropFirmCircuitBreaker,
         control_state: dict[str, Any],
         house_money: Optional[HouseMoneyManager] = None,
+        pos_auto_mgr: Optional[PositionAutoManager] = None,
+        reward_engine: Optional[RewardSelfCorrectionEngine] = None,
     ) -> UserTradingSession:
         sess = UserTradingSession(
             user_id=user_id,
@@ -123,6 +129,8 @@ class UserSessionManager:
             prop_breaker=prop_breaker,
             control_state=control_state,
             house_money=house_money,
+            pos_auto_mgr=pos_auto_mgr if pos_auto_mgr is not None else PositionAutoManager(),
+            reward_engine=reward_engine if reward_engine is not None else RewardSelfCorrectionEngine(),
         )
         self.sessions[user_id] = sess
         return sess
@@ -181,8 +189,44 @@ class UserSessionManager:
                 min_daily_loss_usd=self.settings.PROP_MIN_DAILY_LOSS_USD,
                 min_max_dd_usd=self.settings.PROP_MIN_MAX_DD_USD,
                 small_account_threshold_usd=self.settings.PROP_SMALL_ACCOUNT_THRESHOLD_USD,
+                daily_profit_target_usd=self.settings.DAILY_PROFIT_TARGET_USD,
+                daily_profit_target_mode=self.settings.DAILY_PROFIT_TARGET_MODE,
+                daily_profit_trail_lock_pct=self.settings.DAILY_PROFIT_TRAIL_LOCK_PCT,
             )
+            saved_rc = repo.get_state(self.db, "risk_controls", None)
+            if isinstance(saved_rc, dict):
+                prop_breaker.configure_daily_target(
+                    float(saved_rc.get("daily_profit_target_usd", self.settings.DAILY_PROFIT_TARGET_USD) or 0.0),
+                    str(saved_rc.get("daily_profit_target_mode", self.settings.DAILY_PROFIT_TARGET_MODE) or "HARD_STOP"),
+                    float(saved_rc.get("daily_profit_trail_lock_pct", self.settings.DAILY_PROFIT_TRAIL_LOCK_PCT) or 0.75),
+                )
+            saved_pg = brokers_repo.get_user_state(self.db, user_id, "prop_guard_state", None)
+            if isinstance(saved_pg, dict) and saved_pg.get("day_utc"):
+                prop_breaker.load_state(
+                    day_utc=str(saved_pg.get("day_utc", "")),
+                    start_equity=float(saved_pg.get("start_equity", 0.0) or 0.0),
+                    peak_equity=float(saved_pg.get("peak_equity", 0.0) or 0.0),
+                    locked=bool(saved_pg.get("locked", False)),
+                    lock_reason=saved_pg.get("lock_reason"),
+                    daily_profit_peak_usd=float(saved_pg.get("daily_profit_peak_usd", 0.0) or 0.0),
+                    daily_target_reached=bool(saved_pg.get("daily_target_reached", False)),
+                    daily_profit_target_usd=saved_pg.get("daily_profit_target_usd"),
+                    daily_profit_target_mode=saved_pg.get("daily_profit_target_mode"),
+                    daily_profit_trail_lock_pct=saved_pg.get("daily_profit_trail_lock_pct"),
+                )
+            if isinstance(saved_rc, dict):
+                # Always keep global configured target aligned after loading historical state
+                prop_breaker.configure_daily_target(
+                    float(saved_rc.get("daily_profit_target_usd", prop_breaker.daily_profit_target_usd) or 0.0),
+                    str(saved_rc.get("daily_profit_target_mode", prop_breaker.daily_profit_target_mode) or "HARD_STOP"),
+                    float(saved_rc.get("daily_profit_trail_lock_pct", prop_breaker.daily_profit_trail_lock_pct) or 0.75),
+                )
+            rw = RewardSelfCorrectionEngine()
+            saved_rw = brokers_repo.get_user_state(self.db, user_id, "reward_engine_state", None)
+            if isinstance(saved_rw, dict):
+                rw.load_state(saved_rw)
             ctrl = self.get_control_state(user_id)
+            ctrl.setdefault("trailing_sl", True)
             hm = HouseMoneyManager(
                 base_lot=self.settings.AUTO_TRADE_LOT_SIZE,
                 step_profit_usd=self.settings.HOUSE_MONEY_STEP_USD,
@@ -259,6 +303,7 @@ class UserSessionManager:
                 prop_breaker=prop_breaker,
                 control_state=ctrl,
                 house_money=hm,
+                reward_engine=rw,
             )
             self.sessions[user_id] = sess
 
@@ -306,6 +351,25 @@ class UserSessionManager:
             except Exception as exc:
                 logger.warning("Failed to restore active broker %s for user %s: %s", cid, uid, exc)
         return restored
+
+    def sync_daily_profit_target(
+        self,
+        target_usd: float,
+        mode: str = "HARD_STOP",
+        trail_lock_pct: float = 0.75,
+    ) -> int:
+        """Synchronize daily profit target settings across all active user sessions."""
+        updated = 0
+        for uid, sess in list(self.sessions.items()):
+            if sess.prop_breaker is not None:
+                sess.prop_breaker.configure_daily_target(target_usd, mode, trail_lock_pct)
+                with contextlib.suppress(Exception):
+                    if sess.connection_id is None:
+                        repo.set_state(self.db, "prop_guard_target_state", sess.prop_breaker.export_state())
+                    else:
+                        brokers_repo.set_user_state(self.db, uid, "prop_guard_state", sess.prop_breaker.export_state())
+                updated += 1
+        return updated
 
     async def stop_all(self) -> None:
         for uid in list(self.sessions.keys()):

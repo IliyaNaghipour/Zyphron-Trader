@@ -79,7 +79,7 @@ def test_auto_trade_end_to_end_live_vs_shadow_and_disabled(tmp_path: Path, monke
             return []
 
         def get_equity(self) -> float:
-            return 1000.0
+            return 2500.0
 
         def submit_two_leg_entry(self, *args: Any) -> list[str]:
             submitted.append(args)
@@ -125,6 +125,10 @@ def test_auto_trade_end_to_end_live_vs_shadow_and_disabled(tmp_path: Path, monke
         bars = _make_15m_bars(240)
         app.state.market_data.load_bars_15m(bars, symbol="XAUUSD")
         last_ts = bars[-1].ts_ms
+        h4_bars = [Bar(last_ts - (60 - i) * 14_400_000, 3700.0 + i * 0.5, 3702.0 + i * 0.5, 3699.0 + i * 0.5, 3701.0 + i * 0.5, 500.0, "4H") for i in range(60)]
+        d1_bars = [Bar(last_ts - (60 - i) * 86_400_000, 3600.0 + i * 2.0, 3605.0 + i * 2.0, 3598.0 + i * 2.0, 3602.0 + i * 2.0, 2000.0, "1D") for i in range(60)]
+        app.state.market_data.load_bars_batch("XAUUSD", "4H", h4_bars)
+        app.state.market_data.load_bars_batch("XAUUSD", "1D", d1_bars)
 
         # Seed a synthesized strategy in LIVE mode
         genome = {
@@ -163,6 +167,7 @@ def test_auto_trade_end_to_end_live_vs_shadow_and_disabled(tmp_path: Path, monke
         from storage import repositories as repo
 
         repo.set_state(app.state.db, "strategy_modes", {"PIP_UNIFIED": "LIVE"})
+        repo.set_state(app.state.db, "user_approved_live_tfs", ["15m"])
         app.state.control_state["auto_trade"] = True
         app.state.control_state["paused"] = False
         app.state.control_state["shadow"] = False
@@ -329,7 +334,7 @@ def test_auto_trade_default_on_rpc_and_hedging_group_count(tmp_path: Path, monke
             return list(self.positions)
 
         def get_equity(self) -> float:
-            return 1000.0
+            return 2500.0
 
         async def submit_market_order_rpc(self, req: Any) -> dict[str, Any]:
             rpc_calls.append(req)
@@ -386,6 +391,7 @@ def test_auto_trade_default_on_rpc_and_hedging_group_count(tmp_path: Path, monke
         from storage import repositories as repo
 
         repo.set_state(app.state.db, "strategy_modes", {"PIP_UNIFIED": "LIVE"})
+        repo.set_state(app.state.db, "user_approved_live_tfs", ["15m"])
         app.state.control_state["shadow"] = False
         app.state.control_state["auto_trade"] = True
         mock_ad = _MockRpcAdapter()
@@ -394,6 +400,10 @@ def test_auto_trade_default_on_rpc_and_hedging_group_count(tmp_path: Path, monke
         bars = _make_15m_bars(240)
         app.state.market_data.load_bars_15m(bars, symbol="XAUUSD")
         last_ts = bars[-1].ts_ms
+        h4_bars = [Bar(last_ts - (60 - i) * 14_400_000, 3700.0 + i * 0.5, 3702.0 + i * 0.5, 3699.0 + i * 0.5, 3701.0 + i * 0.5, 500.0, "4H") for i in range(60)]
+        d1_bars = [Bar(last_ts - (60 - i) * 86_400_000, 3600.0 + i * 2.0, 3605.0 + i * 2.0, 3598.0 + i * 2.0, 3602.0 + i * 2.0, 2000.0, "1D") for i in range(60)]
+        app.state.market_data.load_bars_batch("XAUUSD", "4H", h4_bars)
+        app.state.market_data.load_bars_batch("XAUUSD", "1D", d1_bars)
 
         # Simulate 2-leg Hedging position already open & Risk-Free under 1 group -> counts as 1/2, so second trade is allowed!
         mock_ad.positions = [

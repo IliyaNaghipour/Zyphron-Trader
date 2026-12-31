@@ -635,6 +635,26 @@ summary:focus-visible {
   background: var(--bg-2);
   border-top: 1px solid var(--border);
 }
+.auto-analysis-strip {
+  display: flex;
+  flex-wrap: nowrap;
+  align-items: center;
+  gap: 6px;
+  height: 26px;
+  padding: 0 8px;
+  font-size: 10px;
+  background: rgba(15, 23, 42, 0.9);
+  border-bottom: 1px solid var(--border);
+  color: var(--text-2);
+  overflow-x: auto;
+  overflow-y: hidden;
+  white-space: nowrap;
+  scrollbar-width: none;
+  flex-shrink: 0;
+}
+.auto-analysis-strip::-webkit-scrollbar {
+  display: none;
+}
 
 /* Rapid-draw strip right above floating toolbar */
 .draw-strip {

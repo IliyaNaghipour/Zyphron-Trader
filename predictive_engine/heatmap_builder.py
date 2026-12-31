@@ -181,6 +181,9 @@ def build_heatmap_payload(
     session_edge: dict[str, Any] | None = None,
     bull_rate: float | None = None,
     bear_rate: float | None = None,
+    bars_analyzed: int = 0,
+    atr_vol_ratio: float = 1.0,
+    structure_context: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
     """Build lightweight JSON-ready 2D Heatmap, P25-P75 Cone, Path A / Path B & Drivers.
 
@@ -227,7 +230,14 @@ def build_heatmap_payload(
                 "date_to": date_to,
                 "bull_rate": bull_rate,
                 "bear_rate": bear_rate,
+                "bars_analyzed": int(bars_analyzed),
+                "atr_vol_ratio": round(float(atr_vol_ratio), 3),
             },
+            "bars_analyzed": int(bars_analyzed),
+            "rr_estimate": None,
+            "confidence_score": 0.0,
+            "structure_alignment": "NEUTRAL",
+            "structure_context": structure_context,
             "session_edge": session_edge,
             "peak_density_target": None,
             "path_a": None,
@@ -270,6 +280,10 @@ def build_heatmap_payload(
     bin_highs = [round(last_close + float(edges_atr[k + 1]) * safe_atr, digits) for k in range(NUM_PRICE_BINS)]
     bin_biases = [1 if float(centers_atr[k]) > 0.1 else (-1 if float(centers_atr[k]) < -0.1 else 0) for k in range(NUM_PRICE_BINS)]
 
+    # 500-bar volatility-regime funnel modulation (gentle sharpening in quiet regimes, wider tails in volatile regimes)
+    vol_ratio_clamped = max(0.70, min(1.45, float(atr_vol_ratio)))
+    vol_power = 1.0 / (0.85 + 0.15 * vol_ratio_clamped)
+
     cells: list[dict[str, Any]] = []
     cone: list[dict[str, Any]] = []
     mean_path_offsets: list[float] = []
@@ -280,6 +294,8 @@ def build_heatmap_payload(
             probs = _apply_news_damping(probs)
         else:
             probs = np.maximum(1e-6, probs)
+            if abs(vol_power - 1.0) > 1e-3:
+                probs = np.power(probs, vol_power)
             probs /= np.sum(probs)
 
         rounded = np.round(probs, 6)
@@ -331,13 +347,22 @@ def build_heatmap_payload(
         confidence_tier = "MODERATE"
         verdict_fa = "تمایل صعودی" if dom_dir == 1 else "تمایل نزولی"
 
-    # Conditional Path A & Structural Magnet alignment (zero mid-path discontinuities)
+    # Conditional Path A & Structural Magnet alignment (including V5.1 confirmed walls)
+    sctx = structure_context or {}
+    v5_res_cands = [
+        float(v) for v in (sctx.get("major_res"), sctx.get("next_supply_tp1"))
+        if isinstance(v, (int, float)) and v > 0
+    ]
+    v5_sup_cands = [
+        float(v) for v in (sctx.get("major_sup"), sctx.get("next_demand_tp1"))
+        if isinstance(v, (int, float)) and v > 0
+    ]
     mag_bull = None
-    for cand in (nearest_bsl, nearest_pdh):
+    for cand in (nearest_bsl, nearest_pdh, *v5_res_cands):
         if cand is not None and 0.65 * safe_atr <= (cand - last_close) <= 2.8 * safe_atr:
             mag_bull = cand if mag_bull is None else min(mag_bull, cand)
     mag_bear = None
-    for cand in (nearest_ssl, nearest_pdl):
+    for cand in (nearest_ssl, nearest_pdl, *v5_sup_cands):
         if cand is not None and 0.65 * safe_atr <= (last_close - cand) <= 2.8 * safe_atr:
             mag_bear = cand if mag_bear is None else max(mag_bear, cand)
 
@@ -411,8 +436,52 @@ def build_heatmap_payload(
         for off in key_offsets
     ]
 
+    # Snap invalidation cleanly just beyond confirmed V5.1 structural wall within [0.80*ATR, 1.85*ATR]
     invalidation_px = round(last_close - dom_dir * (1.20 * safe_atr), digits)
-    driver_list = [str(d) for d in (drivers or [])][:4]
+    inval_wall_cands = v5_sup_cands if dom_dir == 1 else v5_res_cands
+    best_wall_dist: float | None = None
+    for w in inval_wall_cands:
+        dist = (last_close - w) if dom_dir == 1 else (w - last_close)
+        if 0.80 * safe_atr <= dist <= 1.85 * safe_atr:
+            if best_wall_dist is None or dist < best_wall_dist:
+                best_wall_dist = dist
+                invalidation_px = round(w - dom_dir * (0.12 * safe_atr), digits)
+
+    # Institutional metrics: R:R, normalized Shannon entropy confidence score, and V5.1 structure alignment
+    risk_dist = max(abs(last_close - invalidation_px), 1e-9)
+    reward_dist = abs(t1_a - last_close)
+    rr_estimate = round(reward_dist / risk_dist, 2)
+
+    probs_3 = np.asarray([max(1e-9, pb), max(1e-9, pn), max(1e-9, ps)], dtype=np.float64)
+    probs_3 /= np.sum(probs_3)
+    entropy_3 = -float(np.sum(probs_3 * np.log(probs_3)))
+    confidence_score = round(max(0.0, min(100.0, (1.0 - entropy_3 / float(np.log(3.0))) * 100.0)), 1)
+
+    structure_alignment = "NEUTRAL"
+    blocking_wall: float | None = None
+    if structure_context:
+        st_state = str(sctx.get("state") or "")
+        tl_dir = int(sctx.get("trendline_break_dir") or 0)
+        st_dir = 0
+        if "BULL" in st_state:
+            st_dir = 1
+        elif "BEAR" in st_state:
+            st_dir = -1
+        # Check for a major blocking wall sitting too close inside the target path
+        wall_check = v5_res_cands if dom_dir == 1 else v5_sup_cands
+        for w in wall_check:
+            wd = (w - last_close) if dom_dir == 1 else (last_close - w)
+            if 0.15 * safe_atr <= wd < 0.65 * reward_dist:
+                blocking_wall = round(float(w), digits)
+                break
+        if verdict != "NEUTRAL":
+            if blocking_wall is not None or (st_dir == -dom_dir and tl_dir != dom_dir):
+                structure_alignment = "CONFLICT"
+            elif st_dir == dom_dir or tl_dir == dom_dir:
+                structure_alignment = "ALIGNED"
+    sctx_out = {**sctx, "blocking_wall": blocking_wall} if structure_context else None
+
+    driver_list = [str(d) for d in (drivers or [])][:5]
     if not driver_list:
         if verdict == "NEUTRAL":
             driver_list = ["عدم برتری جهت مشخص (بازار در تعادل)"]
@@ -442,6 +511,11 @@ def build_heatmap_payload(
             else ("Strong Bullish" if verdict == "BULL" and confidence_tier == "HIGH" else ("Strong Bearish" if verdict == "BEAR" and confidence_tier == "HIGH" else ("Bullish Bias" if verdict == "BULL" else "Bearish Bias")))
         ),
         "confidence_tier": confidence_tier,
+        "confidence_score": confidence_score,
+        "bars_analyzed": int(bars_analyzed),
+        "rr_estimate": rr_estimate,
+        "structure_alignment": structure_alignment,
+        "structure_context": sctx_out,
         "drivers": driver_list,
         "target_zone": target_zone,
         "cone": cone,
@@ -460,6 +534,8 @@ def build_heatmap_payload(
             "date_to": date_to,
             "bull_rate": round(float(bull_rate), 4) if bull_rate is not None else None,
             "bear_rate": round(float(bear_rate), 4) if bear_rate is not None else None,
+            "bars_analyzed": int(bars_analyzed),
+            "atr_vol_ratio": round(vol_ratio_clamped, 3),
         },
         "session_edge": session_edge,
         "peak_density_target": peak_node_price,

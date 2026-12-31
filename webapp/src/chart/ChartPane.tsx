@@ -18,12 +18,13 @@ import {
 } from "lightweight-charts";
 import { ZonePrimitive, type ZoneItem } from "./zonePrimitive";
 import { HeatmapPrimitive } from "./heatmapPrimitive";
+import { AutoStructurePrimitive, DEFAULT_AUTO_STRUCT_OPTIONS, type AutoStructureLayerOptions } from "./autoStructurePrimitive";
 import { toHeikinAshi, type OhlcBar } from "./heikinAshi";
 import { applyLiveTickToBar, mergeLiveBarUpdate, normalizeChartTf } from "./liveCandleSync";
 import { DrawingManager } from "./drawing/DrawingManager";
 import { PositionOverlay, type PositionSltpAmend } from "./PositionOverlay";
 import { PendingOrderPlanner } from "./PendingOrderPlanner";
-import type { CandleIndicators, PredictiveHeatmapResponse, UiPreferences, UnifiedEvaluation } from "../api/client";
+import type { AutoAnalysisResponse, CandleIndicators, PredictiveHeatmapResponse, UiPreferences, UnifiedEvaluation } from "../api/client";
 import { CandleCountdownBadge } from "../components/CandleCountdownBadge";
 import { formatPrice, getSymbolDigits } from "../utils/symbolFormat";
 
@@ -64,6 +65,9 @@ export interface ChartPaneProps {
   showSess?: boolean;
   showHeatmap?: boolean;
   heatmapData?: PredictiveHeatmapResponse | null;
+  autoStructureData?: AutoAnalysisResponse | null;
+  autoStructureOptions?: AutoStructureLayerOptions;
+  wideFitTrigger?: number;
   showPendingPlanner?: boolean;
   unifiedEval?: UnifiedEvaluation | null;
   onGoStrategies?: () => void;
@@ -111,6 +115,9 @@ export function ChartPane({
   showSess = false,
   showHeatmap = false,
   heatmapData = null,
+  autoStructureData = null,
+  autoStructureOptions = DEFAULT_AUTO_STRUCT_OPTIONS,
+  wideFitTrigger = 0,
   showPendingPlanner = false,
   unifiedEval = null,
   onGoStrategies,
@@ -137,6 +144,7 @@ export function ChartPane({
   const bbLoRef = useRef<ISeriesApi<"Line"> | null>(null);
   const zonePrimRef = useRef<ZonePrimitive | null>(null);
   const heatmapPrimRef = useRef<HeatmapPrimitive | null>(null);
+  const autoStructPrimRef = useRef<AutoStructurePrimitive | null>(null);
   const markersRef = useRef<ISeriesMarkersPluginApi<Time> | null>(null);
   const priceLinesRef = useRef<IPriceLine[]>([]);
   const barsRef = useRef<OhlcBar[]>(bars);
@@ -156,6 +164,7 @@ export function ChartPane({
 
   const [hoverBar, setHoverBar] = useState<OhlcBar | null>(null);
   const [liveHudBar, setLiveHudBar] = useState<OhlcBar | null>(null);
+  const [heatmapHudOpen, setHeatmapHudOpen] = useState(false);
   const [heatmapHelpOpen, setHeatmapHelpOpen] = useState(false);
   const [chartError, setChartError] = useState<string | null>(null);
   const [, setChartMountTick] = useState(0);
@@ -195,7 +204,7 @@ export function ChartPane({
         timeVisible: true,
         secondsVisible: false,
         borderColor: "#1e222d",
-        rightOffset: 8,
+        rightOffset: 14,
       },
       handleScroll: {
         mouseWheel: true,
@@ -259,6 +268,9 @@ export function ChartPane({
     const zp = new ZonePrimitive();
     zonePrimRef.current = zp;
     series.attachPrimitive(zp);
+    const asp = new AutoStructurePrimitive();
+    autoStructPrimRef.current = asp;
+    series.attachPrimitive(asp);
     markersRef.current = createSeriesMarkers(series, markers);
 
     didInitialFitRef.current = false;
@@ -287,7 +299,13 @@ export function ChartPane({
       }
       prevLenRef.current = barsRef.current.length;
       prevFirstTimeRef.current = barsRef.current[0].time;
-      chart.timeScale().fitContent();
+      const totInit = barsRef.current.length;
+      const targetSpan = el.clientWidth >= 768 ? 165 : 115;
+      if (totInit > targetSpan) {
+        chart.timeScale().setVisibleLogicalRange({ from: totInit - targetSpan, to: totInit + 14 });
+      } else {
+        chart.timeScale().fitContent();
+      }
       didInitialFitRef.current = true;
     }
 
@@ -358,6 +376,7 @@ export function ChartPane({
       bbLoRef.current = null;
       zonePrimRef.current = null;
       heatmapPrimRef.current = null;
+      autoStructPrimRef.current = null;
       markersRef.current = null;
       priceLinesRef.current = [];
     };
@@ -427,7 +446,13 @@ export function ChartPane({
           to: savedRange.to + addedCount,
         });
       } else if (!didInitialFitRef.current) {
-        chart.timeScale().fitContent();
+        const elW = containerRef.current?.clientWidth ?? 640;
+        const targetSpan = elW >= 768 ? 165 : 115;
+        if (bars.length > targetSpan) {
+          chart.timeScale().setVisibleLogicalRange({ from: bars.length - targetSpan, to: bars.length + 14 });
+        } else {
+          chart.timeScale().fitContent();
+        }
         didInitialFitRef.current = true;
       }
       loadedKeyRef.current = curKey;
@@ -442,7 +467,7 @@ export function ChartPane({
   useEffect(() => {
     const chart = chartRef.current;
     if (chart) {
-      chart.timeScale().applyOptions({ rightOffset: showHeatmap ? 22 : 8 });
+      chart.timeScale().applyOptions({ rightOffset: showHeatmap ? 22 : 14 });
     }
     const anchorIdx =
       bars.length === 0
@@ -451,7 +476,18 @@ export function ChartPane({
           ? bars.length
           : bars.length - 1;
     heatmapPrimRef.current?.setHeatmap(showHeatmap ? heatmapData : null, anchorIdx);
-  }, [showHeatmap, heatmapData, bars, liveHudBar?.time]);
+    autoStructPrimRef.current?.setState(autoStructureData, autoStructureOptions, anchorIdx);
+  }, [showHeatmap, heatmapData, autoStructureData, autoStructureOptions, bars, liveHudBar?.time]);
+
+  useEffect(() => {
+    if (!wideFitTrigger) return;
+    const chart = chartRef.current;
+    if (!chart || barsRef.current.length === 0) return;
+    const total = barsRef.current.length;
+    const span = Math.min(total, 220);
+    chart.timeScale().setVisibleLogicalRange({ from: Math.max(0, total - span), to: total + (showHeatmap ? 22 : 14) });
+    chart.priceScale("right").applyOptions({ autoScale: true });
+  }, [wideFitTrigger, showHeatmap]);
 
   useEffect(() => {
     const mergedZones: ZoneItem[] = [
@@ -792,7 +828,7 @@ export function ChartPane({
               }}
             >
               <span>UNI {unifiedEval.confluence_score.toFixed(0)}</span>
-              <span>· {unifiedEval.agreeing_modules}/5</span>
+              <span>· {unifiedEval.agreeing_modules}/{unifiedEval.min_confirmations ?? 3}</span>
               {(unifiedEval.htf_d1_trend !== undefined || unifiedEval.htf_4h_trend !== undefined) && (
                 <span style={{ color: "#93c5fd" }}>
                   · D1:{tTrendArrow(lang, unifiedEval.htf_d1_trend ?? 0).slice(0, 1)} 4H:{tTrendArrow(lang, unifiedEval.htf_4h_trend ?? 0).slice(0, 1)} 1H:{tTrendArrow(lang, unifiedEval.htf_1h_trend ?? 0).slice(0, 1)}
@@ -801,142 +837,264 @@ export function ChartPane({
               {unifiedEval.direction !== 0 && <b>{unifiedEval.direction === 1 ? (lang === "fa" ? "خرید" : "BUY") : (lang === "fa" ? "فروش" : "SELL")}</b>}
             </button>
           )}
-          {showHeatmap && heatmapData && (
-            <div
-              dir={lang === "fa" ? "rtl" : "ltr"}
-              style={{
-                pointerEvents: "auto",
-                marginTop: 2,
-                display: "flex",
-                flexDirection: "column",
-                gap: 3,
-                background: "rgba(11,15,25,0.92)",
-                border: `1px solid ${
-                  !heatmapData.model_ready
-                    ? "rgba(245,158,11,0.55)"
-                    : heatmapData.verdict === "NEUTRAL"
-                      ? "rgba(148,163,184,0.45)"
-                      : (heatmapData.path_a?.direction ?? 0) >= 0
-                        ? "rgba(16,185,129,0.55)"
-                        : "rgba(244,63,94,0.55)"
-                }`,
-                borderRadius: 7,
-                padding: "5px 8px",
-                fontSize: 9.5,
-                color: "#e2e8f0",
-                maxWidth: "min(290px, calc(100vw - 74px))",
-              }}
-              className="tabular-nums"
-            >
-            {!heatmapData.model_ready ? (
-              <>
-                <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 6 }}>
-                  <span style={{ color: "#fbbf24", fontWeight: 800 }}>⚠ {t(lang, "hm_not_ready_title")}</span>
-                  <span className="pill pill-warn" style={{ fontSize: 8.5, padding: "1px 5px" }}>NO MOCK</span>
-                </div>
-                <div style={{ fontSize: 9.5, color: "#cbd5e1", lineHeight: 1.45 }}>
-                  {(lang === "fa" ? heatmapData.verdict_fa : heatmapData.verdict_en) || t(lang, "hm_not_ready_desc")}
-                </div>
-              </>
-            ) : (
-              <>
-                <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 6, flexWrap: "wrap" }}>
-                  <span
-                    style={{
-                      color:
-                        heatmapData.verdict === "NEUTRAL"
-                          ? "#cbd5e1"
-                          : (heatmapData.path_a?.direction ?? 0) >= 0
-                            ? "#34d399"
-                            : "#fb7185",
-                      fontWeight: 800,
-                    }}
-                  >
-                    {heatmapData.verdict === "NEUTRAL"
-                      ? (lang === "fa" ? heatmapData.verdict_fa : heatmapData.verdict_en) || t(lang, "hm_range")
-                      : `${(lang === "fa" ? heatmapData.verdict_fa : heatmapData.verdict_en) || ((heatmapData.path_a?.direction ?? 0) >= 0 ? t(lang, "hm_bull") : t(lang, "hm_bear"))} ${((heatmapData.path_a?.prob ?? 0) * 100).toFixed(0)}%`}
+          {showHeatmap && heatmapData && (() => {
+            const isReady = Boolean(heatmapData.model_ready);
+            const isNeutral = heatmapData.verdict === "NEUTRAL";
+            const isBull = (heatmapData.path_a?.direction ?? 0) >= 0;
+            const accentColor = !isReady
+              ? "#fbbf24"
+              : isNeutral
+                ? "#cbd5e1"
+                : isBull
+                  ? "#34d399"
+                  : "#fb7185";
+            const borderColor = !isReady
+              ? "rgba(245,158,11,0.45)"
+              : isNeutral
+                ? "rgba(148,163,184,0.38)"
+                : isBull
+                  ? "rgba(16,185,129,0.45)"
+                  : "rgba(244,63,94,0.45)";
+            const pb = Math.round((heatmapData.probabilities.bull ?? 0) * 100);
+            const pn = Math.round((heatmapData.probabilities.neutral ?? 0) * 100);
+            const ps = Math.max(0, 100 - pb - pn);
+            const barsN = heatmapData.bars_analyzed ?? heatmapData.metrics?.bars_analyzed ?? 0;
+            const align = heatmapData.structure_alignment ?? "NEUTRAL";
+            const alignColor = align === "ALIGNED" ? "#34d399" : align === "CONFLICT" ? "#fbbf24" : "#94a3b8";
+            const alignLabelFa = align === "ALIGNED" ? "همسو با ساختار V5.1" : align === "CONFLICT" ? "تضاد با دیوار ساختاری" : "ساختار خنثی";
+            const alignLabelEn = align === "ALIGNED" ? "V5.1 Aligned" : align === "CONFLICT" ? "Wall Conflict" : "V5.1 Neutral";
+            const rrVal = typeof heatmapData.rr_estimate === "number" ? heatmapData.rr_estimate : null;
+            const confScore = typeof heatmapData.confidence_score === "number" ? heatmapData.confidence_score : null;
+            const dirIcon = !isReady ? "⏳" : isNeutral ? "◈" : isBull ? "▲" : "▼";
+            const compactLabel = !isReady
+              ? (lang === "fa" ? "کالیبراسیون..." : "Calibrating...")
+              : isNeutral
+                ? (lang === "fa" ? "رنج" : "Range")
+                : `${isBull ? (lang === "fa" ? "صعودی" : "Bull") : (lang === "fa" ? "نزولی" : "Bear")} ${((heatmapData.path_a?.prob ?? 0) * 100).toFixed(0)}%`;
+
+            return (
+              <div
+                dir={lang === "fa" ? "rtl" : "ltr"}
+                style={{ position: "relative", pointerEvents: "auto", marginTop: 2 }}
+                className="tabular-nums"
+              >
+                {/* Whisper-quiet single-line compact chip — never blocks candles */}
+                <button
+                  type="button"
+                  onClick={() => setHeatmapHudOpen((v) => !v)}
+                  style={{
+                    display: "inline-flex",
+                    alignItems: "center",
+                    gap: 5,
+                    height: 21,
+                    padding: "0 7px",
+                    borderRadius: 999,
+                    background: "rgba(11,15,25,0.72)",
+                    backdropFilter: "blur(6px)",
+                    border: `1px solid ${borderColor}`,
+                    color: "#e2e8f0",
+                    fontSize: 9,
+                    fontWeight: 700,
+                    cursor: "pointer",
+                    whiteSpace: "nowrap",
+                    maxWidth: "calc(100vw - 78px)",
+                    overflow: "hidden",
+                  }}
+                >
+                  <span style={{ color: accentColor, fontWeight: 800 }}>
+                    HM {dirIcon} {compactLabel}
                   </span>
-                  {heatmapData.path_a && heatmapData.invalidation_price !== null && (
-                    <span style={{ color: "var(--text-2)", fontSize: 9.5 }}>
-                      {t(lang, "hm_target")} {formatPrice(symbol, heatmapData.path_a.t1)} · {t(lang, "hm_inval")} {formatPrice(symbol, heatmapData.invalidation_price)}
+                  {isReady && (
+                    <>
+                      <span
+                        style={{
+                          display: "inline-flex",
+                          width: 30,
+                          height: 3,
+                          borderRadius: 2,
+                          overflow: "hidden",
+                          background: "rgba(148,163,184,0.2)",
+                          flexShrink: 0,
+                        }}
+                      >
+                        <span style={{ width: `${pb}%`, background: "#34d399" }} />
+                        <span style={{ width: `${pn}%`, background: "#94a3b8" }} />
+                        <span style={{ width: `${ps}%`, background: "#fb7185" }} />
+                      </span>
+                      {heatmapData.path_a && (
+                        <span style={{ color: "#cbd5e1", fontSize: 8.5 }}>
+                          T1 {formatPrice(symbol, heatmapData.path_a.t1)}
+                        </span>
+                      )}
+                      {rrVal !== null && rrVal > 0 && (
+                        <span style={{ color: "#93c5fd", fontSize: 8.5 }}>
+                          R:R {rrVal.toFixed(1)}
+                        </span>
+                      )}
+                      <span
+                        title={lang === "fa" ? alignLabelFa : alignLabelEn}
+                        style={{
+                          width: 6,
+                          height: 6,
+                          borderRadius: "50%",
+                          background: alignColor,
+                          flexShrink: 0,
+                        }}
+                      />
+                    </>
+                  )}
+                  {barsN > 0 && (
+                    <span style={{ color: "#94a3b8", fontSize: 8, fontWeight: 600 }}>
+                      {barsN}b
                     </span>
                   )}
-                  <button
-                    type="button"
-                    onClick={() => setHeatmapHelpOpen((v) => !v)}
+                  <span style={{ color: "#94a3b8", fontSize: 8 }}>
+                    {heatmapHudOpen ? "▴" : "▾"}
+                  </span>
+                </button>
+
+                {/* Expandable floating detail popover (only when clicked) */}
+                {heatmapHudOpen && (
+                  <div
                     style={{
-                      background: "rgba(56,189,248,0.16)",
-                      border: "1px solid rgba(56,189,248,0.45)",
-                      color: "#38bdf8",
-                      borderRadius: 4,
-                      padding: "1px 5px",
-                      fontSize: 8.5,
-                      fontWeight: 700,
-                      cursor: "pointer",
+                      marginTop: 4,
+                      display: "flex",
+                      flexDirection: "column",
+                      gap: 4,
+                      background: "rgba(11,15,25,0.92)",
+                      backdropFilter: "blur(8px)",
+                      border: `1px solid ${borderColor}`,
+                      borderRadius: 8,
+                      padding: "6px 8px",
+                      fontSize: 9.5,
+                      color: "#e2e8f0",
+                      width: "min(278px, calc(100vw - 74px))",
+                      maxHeight: "62vh",
+                      overflowY: "auto",
+                      boxShadow: "0 10px 28px rgba(0,0,0,0.45)",
                     }}
                   >
-                    {heatmapHelpOpen ? t(lang, "close") : t(lang, "hm_help")}
-                  </button>
-                </div>
+                    {!isReady ? (
+                      <>
+                        <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 6 }}>
+                          <span style={{ color: "#fbbf24", fontWeight: 800 }}>⚠ {t(lang, "hm_not_ready_title")}</span>
+                          <span className="pill pill-warn" style={{ fontSize: 8.5, padding: "1px 5px" }}>NO MOCK</span>
+                        </div>
+                        <div style={{ fontSize: 9.5, color: "#cbd5e1", lineHeight: 1.45 }}>
+                          {(lang === "fa" ? heatmapData.verdict_fa : heatmapData.verdict_en) || t(lang, "hm_not_ready_desc")}
+                        </div>
+                      </>
+                    ) : (
+                      <>
+                        <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 6 }}>
+                          <span style={{ color: accentColor, fontWeight: 800 }}>
+                            {isNeutral
+                              ? (lang === "fa" ? heatmapData.verdict_fa : heatmapData.verdict_en) || t(lang, "hm_range")
+                              : `${(lang === "fa" ? heatmapData.verdict_fa : heatmapData.verdict_en) || (isBull ? t(lang, "hm_bull") : t(lang, "hm_bear"))} ${((heatmapData.path_a?.prob ?? 0) * 100).toFixed(0)}%`}
+                          </span>
+                          <span style={{ display: "inline-flex", alignItems: "center", gap: 4 }}>
+                            <span
+                              style={{
+                                fontSize: 8,
+                                fontWeight: 700,
+                                color: alignColor,
+                                border: `1px solid ${alignColor}66`,
+                                borderRadius: 4,
+                                padding: "0 4px",
+                              }}
+                            >
+                              {lang === "fa" ? alignLabelFa : alignLabelEn}
+                            </span>
+                            <button
+                              type="button"
+                              onClick={() => setHeatmapHelpOpen((v) => !v)}
+                              style={{
+                                background: "rgba(56,189,248,0.16)",
+                                border: "1px solid rgba(56,189,248,0.45)",
+                                color: "#38bdf8",
+                                borderRadius: 4,
+                                padding: "0 4px",
+                                fontSize: 8,
+                                fontWeight: 700,
+                                cursor: "pointer",
+                              }}
+                            >
+                              {heatmapHelpOpen ? t(lang, "close") : t(lang, "hm_help")}
+                            </button>
+                          </span>
+                        </div>
 
-                {/* Dual-sided real probability bar: Bull / Range / Bear */}
-                {(() => {
-                  const pb = Math.round((heatmapData.probabilities.bull ?? 0) * 100);
-                  const pn = Math.round((heatmapData.probabilities.neutral ?? 0) * 100);
-                  const ps = Math.max(0, 100 - pb - pn);
-                  return (
-                    <div>
-                      <div className="prob-bar">
-                        <div className="prob-bar-bull" style={{ width: `${pb}%` }} />
-                        <div className="prob-bar-neut" style={{ width: `${pn}%` }} />
-                        <div className="prob-bar-bear" style={{ width: `${ps}%` }} />
-                      </div>
-                      <div style={{ display: "flex", justifyContent: "space-between", fontSize: 9, fontWeight: 700 }}>
-                        <span style={{ color: "#34d399" }}>{t(lang, "hm_bull")} {pb}%</span>
-                        <span style={{ color: "#94a3b8" }}>{t(lang, "hm_range")} {pn}%</span>
-                        <span style={{ color: "#fb7185" }}>{t(lang, "hm_bear")} {ps}%</span>
-                      </div>
-                    </div>
-                  );
-                })()}
+                        <div>
+                          <div className="prob-bar">
+                            <div className="prob-bar-bull" style={{ width: `${pb}%` }} />
+                            <div className="prob-bar-neut" style={{ width: `${pn}%` }} />
+                            <div className="prob-bar-bear" style={{ width: `${ps}%` }} />
+                          </div>
+                          <div style={{ display: "flex", justifyContent: "space-between", fontSize: 9, fontWeight: 700 }}>
+                            <span style={{ color: "#34d399" }}>{t(lang, "hm_bull")} {pb}%</span>
+                            <span style={{ color: "#94a3b8" }}>{t(lang, "hm_range")} {pn}%</span>
+                            <span style={{ color: "#fb7185" }}>{t(lang, "hm_bear")} {ps}%</span>
+                          </div>
+                        </div>
 
-                {heatmapData.drivers && heatmapData.drivers.length > 0 && (
-                  <div style={{ fontSize: 9, color: "#94a3b8", lineHeight: 1.35 }}>
-                    {t(lang, "hm_reason")}: {heatmapData.drivers.join(" · ")}
+                        <div style={{ display: "flex", flexWrap: "wrap", gap: "3px 8px", fontSize: 8.8, color: "#cbd5e1" }}>
+                          {heatmapData.path_a && (
+                            <span>{t(lang, "hm_target")}: <b style={{ color: accentColor }}>{formatPrice(symbol, heatmapData.path_a.t1)}</b></span>
+                          )}
+                          {heatmapData.invalidation_price !== null && (
+                            <span>{t(lang, "hm_inval")}: <b style={{ color: "#fbbf24" }}>{formatPrice(symbol, heatmapData.invalidation_price)}</b></span>
+                          )}
+                          {heatmapData.path_b && (
+                            <span>Alt: <b>{formatPrice(symbol, heatmapData.path_b.t1)}</b></span>
+                          )}
+                          {rrVal !== null && <span>R:R: <b style={{ color: "#93c5fd" }}>{rrVal.toFixed(2)}</b></span>}
+                          {confScore !== null && <span>{lang === "fa" ? "دقت سیگنال" : "Sharpness"}: <b>{confScore.toFixed(0)}%</b></span>}
+                          {barsN > 0 && <span>{lang === "fa" ? "عمق" : "Depth"}: <b>{barsN}</b></span>}
+                        </div>
+
+                        {heatmapData.drivers && heatmapData.drivers.length > 0 && (
+                          <div style={{ fontSize: 8.8, color: "#94a3b8", lineHeight: 1.4 }}>
+                            {t(lang, "hm_reason")}: {heatmapData.drivers.join(" · ")}
+                          </div>
+                        )}
+
+                        <div style={{ display: "flex", alignItems: "center", gap: 6, flexWrap: "wrap", fontSize: 8.3, color: "#94a3b8" }}>
+                          <span style={{ color: "#38bdf8", fontWeight: 700 }}>
+                            Brier {heatmapData.metrics.oos_brier.toFixed(3)}
+                            {typeof heatmapData.metrics.oos_accuracy === "number" && heatmapData.metrics.oos_accuracy > 0
+                              ? ` · ${t(lang, "hm_acc")} ${(heatmapData.metrics.oos_accuracy * 100).toFixed(1)}%`
+                              : ""}
+                          </span>
+                          {typeof heatmapData.metrics.atr_vol_ratio === "number" && (
+                            <span>· Vol ×{heatmapData.metrics.atr_vol_ratio.toFixed(2)}</span>
+                          )}
+                          {heatmapData.metrics.date_from && heatmapData.metrics.date_to && (
+                            <span>· {heatmapData.metrics.date_from}→{heatmapData.metrics.date_to}</span>
+                          )}
+                          {heatmapData.session_edge && (
+                            <span style={{ color: "#a5b4fc" }}>
+                              · {t(lang, "hm_session_wr")} {heatmapData.session_edge.session}: {heatmapData.session_edge.win_rate_pct}%
+                            </span>
+                          )}
+                          {heatmapData.news_damped && (
+                            <span className="pill pill-warn" style={{ padding: "0 4px", fontSize: 7.5 }}>{t(lang, "hm_news_damped")}</span>
+                          )}
+                        </div>
+
+                        {heatmapHelpOpen && (
+                          <div style={{ borderTop: "1px solid rgba(148,163,184,0.2)", paddingTop: 4, fontSize: 8.5, color: "#cbd5e1", lineHeight: 1.45 }}>
+                            <div>• {t(lang, "hm_help_1")}</div>
+                            <div>• {t(lang, "hm_help_2")}</div>
+                            <div>• {t(lang, "hm_help_3")}</div>
+                          </div>
+                        )}
+                      </>
+                    )}
                   </div>
                 )}
-
-                <div style={{ display: "flex", alignItems: "center", gap: 6, flexWrap: "wrap", fontSize: 8.5, color: "#94a3b8" }}>
-                  <span style={{ color: "#38bdf8", fontWeight: 700 }}>
-                    Brier {heatmapData.metrics.oos_brier.toFixed(3)}
-                    {typeof heatmapData.metrics.oos_accuracy === "number" && heatmapData.metrics.oos_accuracy > 0
-                      ? ` · ${t(lang, "hm_acc")} ${(heatmapData.metrics.oos_accuracy * 100).toFixed(1)}%`
-                      : ""}
-                  </span>
-                  {heatmapData.metrics.date_from && heatmapData.metrics.date_to && (
-                    <span>· {heatmapData.metrics.date_from}→{heatmapData.metrics.date_to}</span>
-                  )}
-                  {heatmapData.session_edge && (
-                    <span style={{ color: "#a5b4fc" }}>
-                      · {t(lang, "hm_session_wr")} {heatmapData.session_edge.session}: {heatmapData.session_edge.win_rate_pct}%
-                    </span>
-                  )}
-                  {heatmapData.news_damped && (
-                    <span className="pill pill-warn" style={{ padding: "0 4px", fontSize: 7.5 }}>{t(lang, "hm_news_damped")}</span>
-                  )}
-                </div>
-
-                {heatmapHelpOpen && (
-                  <div style={{ borderTop: "1px solid rgba(148,163,184,0.2)", paddingTop: 4, fontSize: 8.5, color: "#cbd5e1", lineHeight: 1.45 }}>
-                    <div>• {t(lang, "hm_help_1")}</div>
-                    <div>• {t(lang, "hm_help_2")}</div>
-                    <div>• {t(lang, "hm_help_3")}</div>
-                  </div>
-                )}
-              </>
-            )}
-          </div>
-        )}
+              </div>
+            );
+          })()}
       </div>
 
       {chartError && (

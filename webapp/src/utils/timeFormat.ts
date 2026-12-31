@@ -139,5 +139,42 @@ export function translateSkipReason(raw: string | null | undefined, lang: AppLan
   if (r.startsWith("RISK_REJECTED:")) {
     return translateSkipReason(r.slice("RISK_REJECTED:".length), lang);
   }
+  if (r.startsWith("LOW_CONFLUENCE_MODULES:")) {
+    const ratio = r.slice("LOW_CONFLUENCE_MODULES:".length);
+    return isFa ? `تعداد تاییدها کافی نیست (${ratio})` : `Insufficient confirmations (${ratio})`;
+  }
+  if (r === "NO_TECHNICAL_TRIGGER") {
+    return isFa ? "هنوز تریگر تکنیکال معتبری فعال نشده" : "No valid technical trigger yet";
+  }
+  if (r.startsWith("MID_RANGE_BLOCKED")) {
+    const detail = r.includes("(") ? r.slice(r.indexOf("(")) : "";
+    return isFa ? `قیمت در میانه رنج است — ورود مسدود ${detail}` : `Blocked in mid-range ${detail}`;
+  }
+  if (r.startsWith("MTF_D1_4H_MISALIGNED")) {
+    const detail = r.includes("(") ? r.slice(r.indexOf("(")) : "";
+    return isFa ? `عدم همسویی تایم‌فریم‌های D1/4H ${detail}` : `Higher-timeframe D1/4H misaligned ${detail}`;
+  }
+  if (r.startsWith("OPPOSING_LIQUIDITY_TARGET")) {
+    return isFa ? "نقدینگی خلاف جهت در مسیر هدف قرار دارد" : `Opposing liquidity target ahead (${r})`;
+  }
+  if (r.startsWith("SCORE_BELOW_THRESHOLD:")) {
+    const detail = r.slice("SCORE_BELOW_THRESHOLD:".length);
+    return isFa ? `امتیاز همگرایی کمتر از حد نصاب است (${detail})` : `Confluence score below threshold (${detail})`;
+  }
+  if (r.startsWith("BLOCKED_UTC_HOUR:")) {
+    const hr = r.slice("BLOCKED_UTC_HOUR:".length);
+    return isFa ? `ساعت ${hr}:00 UTC در فیلتر مسدود شده` : `Blocked UTC hour (${hr}:00)`;
+  }
+  if (r.startsWith("SESSION_BLOCKED:")) {
+    const sess = r.slice("SESSION_BLOCKED:".length);
+    return isFa ? `ورود در سشن ${sess} غیرفعال است` : `Session ${sess} is blocked`;
+  }
+  if (r.startsWith("OFF_SESSION")) {
+    return isFa ? "خارج از ساعات سشن فعال معاملاتی" : "Outside active trading session";
+  }
+  if (r.startsWith("META_VETO_BLOCKED")) {
+    const p = r.includes(":") ? r.slice(r.indexOf(":") + 1) : "";
+    return isFa ? `فیلتر هوش مصنوعی (Meta-Veto) ورود را رد کرد ${p ? `(${p})` : ""}` : `Meta-Veto filter blocked entry ${p ? `(${p})` : ""}`;
+  }
   return r;
 }

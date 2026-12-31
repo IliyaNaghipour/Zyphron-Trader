@@ -98,27 +98,67 @@ def apply_predictive_gate(
     )
     ev.modules.append(vote)
 
-    if enable_autotrade and model_ready and ev.direction != 0:
-        p_oppose = p_bear if ev.direction == 1 else p_bull
-        p_align = p_bull if ev.direction == 1 else p_bear
+    if enable_autotrade and model_ready:
+        # Infer candidate direction even when (min_confirmations - 1) confirmations fired so Heatmap can act as the final confirmation
+        req_confirms = int(getattr(ev, "min_confirmations", 4) or 4)
+        rescue_floor = max(2, req_confirms - 1)
+        cand_dir = ev.direction
+        if cand_dir == 0 and ev.filter_reason and (
+            ev.filter_reason.startswith("LOW_CONFLUENCE_MODULES:")
+            or ev.filter_reason.startswith("SCORE_BELOW_THRESHOLD")
+        ):
+            bull_v = sum(1 for m in ev.modules if m.module != "PREDICTIVE_HEATMAP" and m.direction == 1)
+            bear_v = sum(1 for m in ev.modules if m.module != "PREDICTIVE_HEATMAP" and m.direction == -1)
+            if bull_v >= rescue_floor and bull_v > bear_v:
+                cand_dir = 1
+            elif bear_v >= rescue_floor and bear_v > bull_v:
+                cand_dir = -1
 
-        # 1. Veto / Half-Size Gate on high-confidence opposing forecast
-        if p_oppose > 0.65 and brier < 0.25:
-            vetoed = True
-            if p_oppose >= 0.72:
-                ev.direction = 0
-                ev.filter_reason = f"HEATMAP_OPPOSING_VETO:P={p_oppose:.0%}"
-                ev.reasons.append(f"Gate={ev.filter_reason}")
-            else:
-                lot_mult = 0.5
-                ev.reasons.append(f"PREDICTIVE_HEATMAP: Half-size 0.5x (P_oppose={p_oppose:.0%})")
+        p_oppose = p_bear if cand_dir == 1 else p_bull
+        p_align = p_bull if cand_dir == 1 else p_bear
+        st_align = str(heatmap.get("structure_alignment") or "NEUTRAL").upper()
+        verdict_hm = str(heatmap.get("verdict") or "NEUTRAL").upper()
+        rr_hm = heatmap.get("rr_estimate")
+        rr_ok = (not isinstance(rr_hm, (int, float))) or float(rr_hm) >= 1.2
 
-        # 2. Confluence Boost when aligned & News Guard is clear
-        elif p_align >= 0.60 and ev.news_guard_ok and not news_damped:
+        # Rescue strong (N-1)-module setups when Heatmap + V5.1 Structure strongly agree (final confirmation)
+        if (
+            ev.direction == 0
+            and cand_dir != 0
+            and ev.agreeing_modules >= rescue_floor
+            and p_align >= 0.58
+            and verdict_hm == ("BULL" if cand_dir == 1 else "BEAR")
+            and st_align == "ALIGNED"
+            and rr_ok
+            and ev.news_guard_ok
+            and not news_damped
+            and brier < 0.25
+        ):
             boosted = True
-            ev.confluence_score = round(min(100.0, ev.confluence_score + 8.0), 1)
+            ev.direction = cand_dir
+            ev.filter_reason = None
+            ev.confluence_score = round(min(100.0, ev.confluence_score + 12.0), 1)
             ev.agreeing_modules += 1
-            ev.reasons.append(f"PREDICTIVE_HEATMAP: Aligned Boost ({p_align:.0%})")
+            ev.reasons.append(f"PREDICTIVE_HEATMAP: 4th Confirmation Unlocked Entry ({p_align:.0%}, V5.1 ALIGNED)")
+
+        elif ev.direction != 0:
+            # 1. Veto / Half-Size Gate on high-confidence opposing forecast
+            if p_oppose > 0.65 and brier < 0.25:
+                vetoed = True
+                if p_oppose >= 0.72:
+                    ev.direction = 0
+                    ev.filter_reason = f"HEATMAP_OPPOSING_VETO:P={p_oppose:.0%}"
+                    ev.reasons.append(f"Gate={ev.filter_reason}")
+                else:
+                    lot_mult = 0.5
+                    ev.reasons.append(f"PREDICTIVE_HEATMAP: Half-size 0.5x (P_oppose={p_oppose:.0%})")
+
+            # 2. Confluence Boost when aligned & News Guard is clear (counts as strong confirmation)
+            elif p_align >= 0.56 and st_align != "CONFLICT" and ev.news_guard_ok and not news_damped:
+                boosted = True
+                ev.confluence_score = round(min(100.0, ev.confluence_score + 10.0), 1)
+                ev.agreeing_modules += 1
+                ev.reasons.append(f"PREDICTIVE_HEATMAP: Aligned Boost ({p_align:.0%})")
 
         # 3. Optional Dynamic TP1 snapped to high-density node (only within safe R:R band)
         if enable_dynamic_tp1 and ev.direction != 0 and not vetoed:

@@ -48,6 +48,7 @@ export function LoginScreen({
   initialError = null,
   deepLinkAuth = null,
   onClearDeepLink,
+  onRetryAuth,
   onAuthenticated,
 }: {
   lang?: AppLanguage;
@@ -55,6 +56,7 @@ export function LoginScreen({
   initialError?: string | null;
   deepLinkAuth?: { challenge: string; code: string } | null;
   onClearDeepLink?: () => void;
+  onRetryAuth?: () => void;
   onAuthenticated: (token: string, user?: { id: number; role: string; first_name?: string; username?: string }) => void;
 }) {
   const [challenge, setChallenge] = useState<PendingOtpChallenge | null>(() => loadPendingChallenge());
@@ -268,9 +270,33 @@ export function LoginScreen({
               color: "#fda4af",
               fontSize: 12,
               lineHeight: 1.5,
+              display: "flex",
+              flexDirection: "column",
+              gap: 8,
             }}
           >
-            {error}
+            <div>{error}</div>
+            {onRetryAuth && (
+              <button
+                type="button"
+                className="btn"
+                style={{
+                  width: "100%",
+                  minBlockSize: 36,
+                  fontSize: 12,
+                  fontWeight: 700,
+                  border: "1px solid rgba(253,164,175,0.45)",
+                  color: "#fff",
+                  background: "rgba(244,63,94,0.22)",
+                }}
+                onClick={() => {
+                  setError(null);
+                  onRetryAuth();
+                }}
+              >
+                {isFa ? "تلاش مجدد اتصال" : "Retry Connection"}
+              </button>
+            )}
           </div>
         )}
 

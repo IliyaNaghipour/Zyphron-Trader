@@ -9,8 +9,39 @@ export PATH="/root/.local/bin:$PATH"
 trap 'systemctl start pip-core.service || true' EXIT
 systemctl stop pip-core.service || true
 
+# Atomic SQLite backup before updating dependencies or seeding V4 policy
+mkdir -p /root/pip-core-53/data/backups
+python3 - <<'PY' || true
+import pathlib, sqlite3, time
+stamp = time.strftime("%Y%m%d_%H%M%S", time.gmtime())
+data_dir = pathlib.Path("/root/pip-core-53/data")
+bdir = data_dir / "backups"
+bdir.mkdir(parents=True, exist_ok=True)
+for dbp in data_dir.glob("*.db"):
+    if dbp.stat().st_size == 0:
+        continue
+    dst = bdir / f"{dbp.stem}_pre_deploy_{stamp}.db"
+    s = sqlite3.connect(str(dbp), timeout=15.0)
+    d = sqlite3.connect(str(dst), timeout=15.0)
+    try:
+        s.backup(d)
+        print(f"Backed up {dbp.name} -> {dst.name}")
+    finally:
+        d.close()
+        s.close()
+PY
+
 uv sync
-uv run pytest -q -k "not test_mplfinance_memory_stability"
+
+# Fast low-RAM smoke verification on 2 GB VPS (full 302-test suite runs locally before upload)
+uv run pytest -q tests/test_pip_core_53_upgrade.py tests/test_structure_analyzer.py tests/test_safe_defaults.py tests/test_secret_failfast.py tests/test_daily_profit_target.py
+
+# Seed calibrated V5.1 policy (fallback to V4) + MetaVeto weights into active SQLite DB
+if [ -f config/calibrated_v5_1_policy.json ]; then
+  uv run python -m scripts.seed_v4_policy --policy config/calibrated_v5_1_policy.json
+else
+  uv run python -m scripts.seed_v4_policy --policy config/calibrated_v4_policy.json
+fi
 
 mkdir -p /var/www/pip-webapp/assets
 rm -rf /var/www/pip-webapp/assets/*
@@ -28,7 +59,7 @@ systemctl daemon-reload
 systemctl restart pip-core.service
 trap - EXIT
 
-sleep 3
+sleep 4
 systemctl is-active pip-core.service
 curl -sf http://127.0.0.1:8000/health
 echo ""

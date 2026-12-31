@@ -87,17 +87,36 @@ def compute_macro_bias(
     dgs2_chg_5d: float = 0.0,
     shock_tone: float = 0.0,
     signal_dir: int = 1,
+    oil_chg_5d_pct: float = 0.0,
+    oil_intraday_pct: float = 0.0,
+    gold_oil_ratio_z: float = 0.0,
 ) -> MacroBias:
     """Speed-brake MacroBiasScore (-100..+100) for Gold/USD-quoted symbols.
 
-    Positive score = bullish Gold (falling real yields, falling DXY, dovish DGS2).
+    Positive score = bullish Gold (falling real yields, falling DXY, dovish DGS2, inflationary Oil tailwind).
+    When oil arguments are all 0.0, preserves legacy 4-factor weights exactly.
     """
     real_yield_comp = max(-1.0, min(1.0, -(dfii10_chg_5d + 0.5 * slope_chg) / 0.25))
     dxy_comp = max(-1.0, min(1.0, -dxy_intraday_pct / 1.0))
     dgs2_comp = max(-1.0, min(1.0, -dgs2_chg_5d / 0.25))
     tone_comp = max(-1.0, min(1.0, shock_tone / 5.0))
 
-    raw = 100.0 * (0.40 * real_yield_comp + 0.30 * dxy_comp + 0.20 * dgs2_comp + 0.10 * tone_comp)
+    has_oil = (oil_chg_5d_pct != 0.0) or (oil_intraday_pct != 0.0) or (gold_oil_ratio_z != 0.0)
+    if has_oil:
+        oil_mom = max(-1.0, min(1.0, oil_chg_5d_pct / 6.0))
+        oil_intra = max(-1.0, min(1.0, oil_intraday_pct / 2.5))
+        ratio_z_comp = max(-1.0, min(1.0, -gold_oil_ratio_z / 2.5))
+        oil_comp = 0.50 * oil_mom + 0.25 * oil_intra + 0.25 * ratio_z_comp
+        raw = 100.0 * (
+            0.34 * real_yield_comp
+            + 0.26 * dxy_comp
+            + 0.17 * dgs2_comp
+            + 0.08 * tone_comp
+            + 0.15 * oil_comp
+        )
+    else:
+        raw = 100.0 * (0.40 * real_yield_comp + 0.30 * dxy_comp + 0.20 * dgs2_comp + 0.10 * tone_comp)
+
     score = max(-100.0, min(100.0, raw))
 
     counter_strong = abs(score) > 35.0 and (signal_dir * score < 0)

@@ -119,12 +119,12 @@ def test_zero_mock_defaults_and_paginated_history_over_30(tmp_path: Path) -> Non
                 },
             )
 
-        p1 = client.get("/api/journal?limit=50&offset=0", headers=hdr).json()
+        p1 = client.get("/api/journal?limit=50&offset=0&closing_only=false", headers=hdr).json()
         assert p1["total"] == 120
         assert len(p1["trades"]) == 50
         assert p1["has_more"] is True
 
-        p3 = client.get("/api/journal?limit=50&offset=100", headers=hdr).json()
+        p3 = client.get("/api/journal?limit=50&offset=100&closing_only=false", headers=hdr).json()
         assert len(p3["trades"]) == 20
         assert p3["has_more"] is False
 

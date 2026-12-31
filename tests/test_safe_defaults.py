@@ -14,7 +14,7 @@ def test_settings_safe_defaults_without_env() -> None:
     cfg = Settings(_env_file=None)
     assert cfg.AUTO_TRADE_ENABLED is False
     assert cfg.SCALP_TRADE_ENABLED is False
-    assert cfg.AUTO_TRADE_MAX_RISK_PCT == 0.5
+    assert cfg.AUTO_TRADE_MAX_RISK_PCT == 1.0
     assert cfg.MICRO_LIVE_RISK_PCT == 0.25
 
 

@@ -8,6 +8,7 @@ import { DrawingManager } from "../chart/drawing/DrawingManager";
 import type { DrawingObject, DrawingToolPreset, LineStyleName } from "../chart/drawing/types";
 import type { OhlcBar } from "../chart/heikinAshi";
 import type { ZoneItem } from "../chart/zonePrimitive";
+import { DEFAULT_AUTO_STRUCT_OPTIONS, type AutoStructureLayerOptions } from "../chart/autoStructurePrimitive";
 import { CandleCountdownBadge } from "../components/CandleCountdownBadge";
 import { FloatingChartToolbar } from "../components/FloatingChartToolbar";
 import {
@@ -27,6 +28,7 @@ import {
   TrendlineIcon,
   UnlockIcon,
 } from "../components/Icons";
+import { AutoAnalysisBanner, type AutoAnalysisData } from "../components/AutoAnalysisBanner";
 import { OneClickTradeBar } from "../components/OneClickTradeBar";
 import { AnalysisHubSheet } from "../sheets/AnalysisHubSheet";
 import { ChartTypeSheet } from "../sheets/ChartTypeSheet";
@@ -81,6 +83,7 @@ interface ChartScreenProps {
   showHeatmap?: boolean;
   onToggleHeatmap?: () => void;
   heatmapData?: PredictiveHeatmapResponse | null;
+  autoAnalysisRefreshNonce?: number;
   onAmendPositionSltp?: (posId: number, opts: PositionSltpAmend) => void;
   onClosePosition?: (posId: number) => void;
   onCancelPendingOrder?: (orderId: number) => void;
@@ -156,6 +159,7 @@ export function ChartScreen({
   showHeatmap = false,
   onToggleHeatmap,
   heatmapData = null,
+  autoAnalysisRefreshNonce = 0,
   onAmendPositionSltp,
   onClosePosition,
   onCancelPendingOrder,
@@ -177,6 +181,15 @@ export function ChartScreen({
   const [showSmc, setShowSmc] = useState(true);
   const [showPdh, setShowPdh] = useState(false);
   const [showSess, setShowSess] = useState(false);
+  const [showAutoStruct, setShowAutoStruct] = useState(false);
+  const [autoStructOpts, setAutoStructOpts] = useState<Omit<AutoStructureLayerOptions, "enabled">>({
+    trendlines: DEFAULT_AUTO_STRUCT_OPTIONS.trendlines,
+    zones: DEFAULT_AUTO_STRUCT_OPTIONS.zones,
+    choch: DEFAULT_AUTO_STRUCT_OPTIONS.choch,
+    density: DEFAULT_AUTO_STRUCT_OPTIONS.density,
+  });
+  const [wideFitTrigger, setWideFitTrigger] = useState(0);
+  const [autoStructData, setAutoStructData] = useState<AutoAnalysisData | null>(null);
   const [showPendingPlanner, setShowPendingPlanner] = useState(false);
   const [layersOpen, setLayersOpen] = useState(false);
   const [confirmClearOnChart, setConfirmClearOnChart] = useState(false);
@@ -295,6 +308,41 @@ export function ChartScreen({
       layout_config: { ...safeLayout, sync: safeSync, slots: nextSlots },
     });
   };
+
+  const effectiveAutoStructOptions = useMemo<AutoStructureLayerOptions>(
+    () => ({ enabled: showAutoStruct, ...autoStructOpts }),
+    [showAutoStruct, autoStructOpts],
+  );
+
+  // Route auto-structure drawing exclusively through AutoStructurePrimitive (no noisy boxes in ZonePrimitive)
+  const effectiveZones = zones;
+
+  const effectiveMarkers = useMemo<SeriesMarker<Time>[]>(() => {
+    // Clean preset hides noisy 1234/sweep arrows by default; shown only when user explicitly selects Full
+    if (!showAutoStruct || !autoStructData?.available || autoStructOpts.density !== "full") return markers;
+    const extra: SeriesMarker<Time>[] = [];
+    for (const lg of (autoStructData.legs_1234 ?? []).slice(-6)) {
+      extra.push({
+        time: lg.time as Time,
+        position: lg.is_high ? "aboveBar" : "belowBar",
+        color: lg.is_high ? "#fb7185" : "#34d399",
+        shape: lg.is_high ? "arrowDown" : "arrowUp",
+        text: lg.label || `${lg.leg_num}`,
+      });
+    }
+    for (const sw of (autoStructData.sweeps ?? []).slice(-3)) {
+      extra.push({
+        time: sw.time as Time,
+        position: sw.direction >= 0 ? "belowBar" : "aboveBar",
+        color: "#facc15",
+        shape: "circle",
+        text: sw.label || "SWP",
+      });
+    }
+    const combined = [...markers, ...extra];
+    combined.sort((a, b) => Number(a.time) - Number(b.time));
+    return combined;
+  }, [markers, showAutoStruct, autoStructData, autoStructOpts.density]);
 
   const drawings: readonly DrawingObject[] = drawingManager.drawings;
   const activeTool = drawingManager.activeTool;
@@ -434,7 +482,7 @@ export function ChartScreen({
         </div>
 
         {layersOpen && (
-          <div className="chart-layers-drawer">
+          <div className="chart-layers-drawer" role="toolbar" aria-label={lang === "fa" ? "لایه‌های چارت" : "Chart Layers"}>
             {sessionLabel && (
               <span className={`pill ${guardrails?.is_killzone ? "pill-accent" : ""}`} style={{ fontSize: 10 }}>
                 {sessionLabel}
@@ -452,28 +500,83 @@ export function ChartScreen({
               <button
                 key={k}
                 type="button"
+                aria-pressed={enabledIndicators[k]}
                 onClick={() => onToggleIndicator(k)}
                 className={`chart-mini-btn ${enabledIndicators[k] ? "active" : ""}`}
               >
                 {k.toUpperCase()}
               </button>
             ))}
-            <button type="button" onClick={() => setShowSmc((v) => !v)} className={`chart-mini-btn ${showSmc ? "active" : ""}`}>
+            <button type="button" aria-pressed={showSmc} onClick={() => setShowSmc((v) => !v)} className={`chart-mini-btn ${showSmc ? "active" : ""}`}>
               SMC
             </button>
-            <button type="button" onClick={() => setShowPdh((v) => !v)} className={`chart-mini-btn ${showPdh ? "active" : ""}`}>
+            <button type="button" aria-pressed={showPdh} onClick={() => setShowPdh((v) => !v)} className={`chart-mini-btn ${showPdh ? "active" : ""}`}>
               PDH
             </button>
-            <button type="button" onClick={() => setShowSess((v) => !v)} className={`chart-mini-btn ${showSess ? "active" : ""}`}>
+            <button type="button" aria-pressed={showSess} onClick={() => setShowSess((v) => !v)} className={`chart-mini-btn ${showSess ? "active" : ""}`}>
               {t(lang, "chart_sess_btn")}
             </button>
             <button
               type="button"
+              aria-pressed={showAutoStruct}
+              onClick={() => setShowAutoStruct((v) => !v)}
+              className={`chart-mini-btn ${showAutoStruct ? "active" : ""}`}
+              style={{ color: showAutoStruct ? "#fff" : "#a78bfa" }}
+            >
+              Auto
+            </button>
+            {showAutoStruct && (
+              <>
+                <button
+                  type="button"
+                  aria-pressed={autoStructOpts.trendlines}
+                  onClick={() => setAutoStructOpts((o) => ({ ...o, trendlines: !o.trendlines }))}
+                  className={`chart-mini-btn ${autoStructOpts.trendlines ? "active" : ""}`}
+                >
+                  TL
+                </button>
+                <button
+                  type="button"
+                  aria-pressed={autoStructOpts.zones}
+                  onClick={() => setAutoStructOpts((o) => ({ ...o, zones: !o.zones }))}
+                  className={`chart-mini-btn ${autoStructOpts.zones ? "active" : ""}`}
+                >
+                  Zones
+                </button>
+                <button
+                  type="button"
+                  aria-pressed={autoStructOpts.choch}
+                  onClick={() => setAutoStructOpts((o) => ({ ...o, choch: !o.choch }))}
+                  className={`chart-mini-btn ${autoStructOpts.choch ? "active" : ""}`}
+                >
+                  CHoCH
+                </button>
+                <button
+                  type="button"
+                  aria-pressed={autoStructOpts.density === "full"}
+                  onClick={() => setAutoStructOpts((o) => ({ ...o, density: o.density === "clean" ? "full" : "clean" }))}
+                  className={`chart-mini-btn ${autoStructOpts.density === "full" ? "active" : ""}`}
+                >
+                  {autoStructOpts.density === "clean" ? "Clean" : "Full"}
+                </button>
+              </>
+            )}
+            <button
+              type="button"
+              aria-pressed={showHeatmap}
               onClick={() => onToggleHeatmap?.()}
               className={`chart-mini-btn ${showHeatmap ? "active" : ""}`}
               style={{ color: showHeatmap ? "#fff" : "#38bdf8" }}
             >
               {t(lang, "chart_heatmap_btn")}
+            </button>
+            <button
+              type="button"
+              title={lang === "fa" ? "نمای گسترده چارت" : "Wide Structural View"}
+              onClick={() => setWideFitTrigger((n) => n + 1)}
+              className="chart-mini-btn"
+            >
+              Wide ⤢
             </button>
           </div>
         )}
@@ -493,6 +596,15 @@ export function ChartScreen({
         />
       )}
 
+      <AutoAnalysisBanner
+        symbol={symbol}
+        timeframe={timeframe}
+        enabled={showAutoStruct}
+        lang={lang}
+        refreshKey={`${bars.length}:${liveBar?.bar.time ?? 0}:${liveBar?.closed ? 1 : 0}:${autoAnalysisRefreshNonce}`}
+        onData={setAutoStructData}
+      />
+
       <div className="chart-stage">
         <MultiChartGrid
           lang={lang}
@@ -507,8 +619,8 @@ export function ChartScreen({
           loading={candlesLoading}
           loadingMore={loadingMoreHistory}
           isVisible={isVisible}
-          zones={zones}
-          markers={markers}
+          zones={effectiveZones}
+          markers={effectiveMarkers}
           indicators={indicators}
           enabledIndicators={enabledIndicators}
           liveTick={liveTick}
@@ -526,6 +638,9 @@ export function ChartScreen({
           showSess={showSess}
           showHeatmap={showHeatmap}
           heatmapData={heatmapData}
+          autoStructureData={autoStructData}
+          autoStructureOptions={effectiveAutoStructOptions}
+          wideFitTrigger={wideFitTrigger}
           showPendingPlanner={showPendingPlanner}
           unifiedEval={unifiedEval}
           onActivatePane={(idx) => setActivePaneIdx(idx)}

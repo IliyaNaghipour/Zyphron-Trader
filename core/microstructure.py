@@ -91,8 +91,8 @@ def check_weekend_guard(
         return GuardDecision(True)
     if is_new_entry and stage >= 1:
         return GuardDecision(False, "WEEKEND_NO_NEW_ENTRIES", "BLOCK")
-    if stage >= 2 and strategy_id in ("S2_SESSION", "S3_MR"):
+    if stage >= 2 and strategy_id in ("S2_SESSION", "S3_MR", "PIP_SCALP"):
         return GuardDecision(False, "WEEKEND_CLOSE_INTRADAY", "CLOSE_FULL")
-    if stage >= 3 and strategy_id in ("S1_SMC", "S4_TREND") and open_r < 1.5:
+    if stage >= 3 and strategy_id in ("S1_SMC", "S4_TREND", "PIP_UNIFIED", "PIP_SWING") and open_r < 1.5:
         return GuardDecision(False, "WEEKEND_HALVE_SWING", "HALVE_50")
     return GuardDecision(True)

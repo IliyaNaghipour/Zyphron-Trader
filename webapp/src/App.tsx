@@ -163,6 +163,8 @@ export function App() {
   const [unifiedEval, setUnifiedEval] = useState<UnifiedEvaluation | null>(null);
   const [showHeatmap, setShowHeatmap] = useState<boolean>(false);
   const [heatmapData, setHeatmapData] = useState<PredictiveHeatmapResponse | null>(null);
+  const [heatmapRefreshNonce, setHeatmapRefreshNonce] = useState<number>(0);
+  const [autoAnalysisRefreshNonce, setAutoAnalysisRefreshNonce] = useState<number>(0);
   const [macroInfo, setMacroInfo] = useState<{ mins_to_tier1: number | null; news_blocked: boolean } | null>(null);
   const [toast, setToast] = useState<string | null>(null);
   const symbolRef = useRef(symbol);
@@ -424,7 +426,7 @@ export function App() {
       const sym = symbolRef.current;
       const tf = timeframeRef.current;
       void apiClient
-        .getCandles(tf, 500, sym)
+        .getCandles(tf, 600, sym)
         .then((res) => {
           if (cancelled || sym !== symbolRef.current || tf !== timeframeRef.current) return;
           if (res.bars.length > 0) {
@@ -562,6 +564,26 @@ export function App() {
             setMacroInfo({ mins_to_tier1: mp.mins_to_tier1 ?? null, news_blocked: Boolean(mp.news_blocked) });
           } else if (ev.type === "unified_status" && ev.payload) {
             setUnifiedEval(ev.payload as unknown as UnifiedEvaluation);
+          } else if (ev.type === "heatmap_refresh") {
+            const hr = (ev.payload ?? ev) as { symbol?: string; tf?: string };
+            const hrSym = (hr.symbol ?? "").toUpperCase();
+            const hrTf = (hr.tf ?? "").toLowerCase();
+            if (
+              (!hrSym || hrSym === symbolRef.current.toUpperCase()) &&
+              (!hrTf || hrTf === timeframeRef.current.toLowerCase())
+            ) {
+              setHeatmapRefreshNonce((n) => n + 1);
+            }
+          } else if (ev.type === "auto_analysis_refresh") {
+            const ar = (ev.payload ?? ev) as { symbol?: string; tf?: string };
+            const arSym = (ar.symbol ?? "").toUpperCase();
+            const arTf = (ar.tf ?? "").toLowerCase();
+            if (
+              (!arSym || arSym === symbolRef.current.toUpperCase()) &&
+              (!arTf || arTf === timeframeRef.current.toLowerCase())
+            ) {
+              setAutoAnalysisRefreshNonce((n) => n + 1);
+            }
           } else if (ev.type === "watchlist_tick" && ev.payload) {
             const p = ev.payload as { symbol?: string; bid?: number; ask?: number; spread?: number };
             if (p.symbol && typeof p.bid === "number" && typeof p.ask === "number") {
@@ -632,7 +654,7 @@ export function App() {
     setCandlesLoading(true);
     setBars([]);
     void apiClient
-      .getCandles(timeframe, 500, symbol)
+      .getCandles(timeframe, 600, symbol)
       .then((res) => {
         if (stale) return;
         setBars(res.bars);
@@ -712,13 +734,14 @@ export function App() {
         })
         .catch(() => {});
     };
-    pullHeatmap();
+    const debounce = window.setTimeout(pullHeatmap, heatmapRefreshNonce === 0 ? 0 : 250);
     const timer = window.setInterval(pullHeatmap, 20_000);
     return () => {
       stale = true;
+      window.clearTimeout(debounce);
       window.clearInterval(timer);
     };
-  }, [authState, showHeatmap, symbol, timeframe, liveBar?.bar.time, bars.length]);
+  }, [authState, showHeatmap, symbol, timeframe, liveBar?.bar.time, liveBar?.closed, bars.length, heatmapRefreshNonce]);
 
   const handleLoadMoreHistory = useCallback(() => {
     const now = Date.now();
@@ -772,7 +795,7 @@ export function App() {
     const reqTf = timeframe;
     let stale = false;
     void apiClient
-      .getCandles(reqTf, 500, reqSym)
+      .getCandles(reqTf, 600, reqSym)
       .then((res) => {
         if (stale || reqSym !== symbolRef.current || reqTf !== timeframeRef.current) return;
         if (res.bars.length > 0) {
@@ -867,6 +890,11 @@ export function App() {
         initialError={authError}
         deepLinkAuth={deepLinkAuth}
         onClearDeepLink={() => setDeepLinkAuth(null)}
+        onRetryAuth={() => {
+          setAuthError(null);
+          setAuthState("loading");
+          setAuthSessionKey((k) => k + 1);
+        }}
         onAuthenticated={() => {
           setAuthError(null);
           setAuthState("authenticated");
@@ -941,6 +969,7 @@ export function App() {
           showHeatmap={showHeatmap}
           onToggleHeatmap={() => setShowHeatmap((v) => !v)}
           heatmapData={heatmapData}
+          autoAnalysisRefreshNonce={autoAnalysisRefreshNonce}
           onAmendPositionSltp={handleAmendPositionSltp}
           onClosePosition={handleClosePosition}
           onCancelPendingOrder={handleCancelPendingOrder}

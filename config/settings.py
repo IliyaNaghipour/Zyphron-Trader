@@ -47,7 +47,19 @@ class Settings(BaseSettings):
     PROP_MIN_DAILY_LOSS_USD: float = 15.0
     PROP_MIN_MAX_DD_USD: float = 25.0
     PROP_SMALL_ACCOUNT_THRESHOLD_USD: float = 600.0
-    PROP_MAX_SINGLE_TRADE_RISK_PCT: float = 15.0
+    PROP_MAX_SINGLE_TRADE_RISK_PCT: float = 2.5
+    SMALL_ACCOUNT_STRICT_SKIP: bool = True
+    DAILY_PROFIT_TARGET_USD: float = 0.0
+    DAILY_PROFIT_TARGET_MODE: Literal["HARD_STOP", "TRAIL_LOCK"] = "HARD_STOP"
+    DAILY_PROFIT_TRAIL_LOCK_PCT: float = 0.75
+    MAX_CONSECUTIVE_LOSSES_SESSION: int = 3
+    LOSS_STREAK_THROTTLE_AT: int = 2
+    AUTO_BE_MIN_R: float = 1.0
+    MIN_RR_SCALP: float = 1.6
+    MIN_RR_NORMAL: float = 2.0
+    MIN_RR_SWING: float = 2.5
+    MAX_SPREAD_SL_RATIO_SCALP: float = 0.10
+    MAX_SPREAD_SL_RATIO_NORMAL: float = 0.08
     HARD_MAX_PORTFOLIO_HEAT_PCT: float = 3.0
     HARD_MAX_SYMBOL_HEAT_PCT: float = 1.5
     HARD_MAX_USD_EXPOSURE_PCT: float = 2.0
@@ -58,11 +70,12 @@ class Settings(BaseSettings):
     SHADOW_SOAK_MIN_WEEKS: int = 8
 
     AUTO_TRADE_ENABLED: bool = False
-    AUTO_TRADE_MAX_RISK_PCT: float = 0.5
+    AUTO_TRADE_MAX_RISK_PCT: float = 1.0
     AUTO_TRADE_LOT_SIZE: float = 0.01
     AUTO_TRADE_MAX_POSITIONS: int = 3
     AUTO_TRADE_SYMBOLS: tuple[str, ...] = ("XAUUSD",)
-    AUTO_TRADE_TIMEFRAMES: tuple[str, ...] = ("1m", "5m", "15m", "30m", "1H", "4H")
+    AUTO_TRADE_TIMEFRAMES: tuple[str, ...] = ("15m", "30m", "1H")
+    UNIFIED_MIN_CONFIRMATIONS: int = 3
 
     SCALP_TRADE_ENABLED: bool = False
     SCALP_MAX_CONCURRENT_POSITIONS: int = 2
@@ -76,6 +89,16 @@ class Settings(BaseSettings):
 
     ENABLE_HEATMAP_AUTOTRADE: bool = False
     ENABLE_HEATMAP_DYNAMIC_TP1: bool = False
+    ENABLE_V5_ENTRY_ENGINE: bool = False
+    ENABLE_V5_FAST_5M_TRIGGER: bool = True
+    ENABLE_V5_ENTRY3_REJECTION: bool = False
+    TF_MIN_LIVE_EQUITY_USD: dict[str, float] = {
+        "5m": 500.0,
+        "15m": 500.0,
+        "30m": 750.0,
+        "1H": 1000.0,
+        "4H": 2000.0,
+    }
     PREDICTIVE_MODEL_DIR: str = "storage/models"
     PREDICTIVE_SHADOW_LOG: bool = True
 

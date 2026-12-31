@@ -81,9 +81,10 @@ def _scalp_feat_1m(**overrides) -> QuantFeatureBar:
 
 def test_settings_auto_trade_timeframes_include_1m_and_safe_defaults() -> None:
     cfg = Settings(_env_file=None)
-    assert "1m" in cfg.AUTO_TRADE_TIMEFRAMES
-    assert "5m" in cfg.AUTO_TRADE_TIMEFRAMES
     assert "15m" in cfg.AUTO_TRADE_TIMEFRAMES
+    assert "30m" in cfg.AUTO_TRADE_TIMEFRAMES
+    assert "1H" in cfg.AUTO_TRADE_TIMEFRAMES
+    assert "1m" not in cfg.AUTO_TRADE_TIMEFRAMES
     assert cfg.AUTO_TRADE_ENABLED is False
     assert cfg.SCALP_TRADE_ENABLED is False
 
@@ -110,7 +111,18 @@ def test_strategy_engine_supports_all_9_timeframes_and_dynamic_symbols() -> None
 def test_scalp_strategy_allows_1m_with_scaled_atr() -> None:
     strat = GoldScalpStrategy()
     prev = _scalp_feat_1m(low=3699.9, close=3700.1)
-    cur = _scalp_feat_1m(atr14=0.55)
+    cur = _scalp_feat_1m(
+        atr14=0.95,
+        htf_5m_trend=1,
+        htf_5m_warm=True,
+        htf_15m_trend=1,
+        htf_15m_warm=True,
+        mtf_consensus_score=80.0,
+        range_pos=0.25,
+        range_zone="DISCOUNT",
+        is_mid_range=False,
+        dist_ema20_atr=0.4,
+    )
     ev_1m = strat.evaluate(cur, prev, timeframe="1m", symbol="XAUUSD")
     assert ev_1m.direction == 1, f"1m scalp blocked: {ev_1m.filter_reason}"
     # 5m still blocks low ATR=0.55

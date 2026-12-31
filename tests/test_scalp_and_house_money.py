@@ -53,6 +53,13 @@ def _scalp_feat(**overrides) -> QuantFeatureBar:
         pdh=3720.0,
         pdl=3680.0,
         near_pdh_pdl=0,
+        range_pos=0.25,
+        range_zone="DISCOUNT",
+        is_mid_range=False,
+        htf_15m_trend=1,
+        htf_15m_warm=True,
+        mtf_consensus_score=80.0,
+        dist_ema20_atr=0.40,
     )
     base.update(overrides)
     return QuantFeatureBar(**base)
@@ -109,28 +116,31 @@ def test_gold_scalp_strategy_early_rf_targets_and_blocks() -> None:
     # Early RF check: tp1 < tp2 < tp3 and be_lock_price strictly in profit above entry!
     assert sc.entry_price < sc.be_lock_price < sc.tp1_price < sc.tp2_price < sc.tp3_price
 
-    # Illiquid midnight hour blocked cleanly
+    # Illiquid midnight hour blocked cleanly (V3 Peak Killzones)
     sc_off = strat.evaluate(_scalp_feat(utc_hour=22), prev, timeframe="5m", symbol="XAUUSD")
     assert sc_off.direction == 0
-    assert sc_off.filter_reason is not None and "ILLIQUID" in sc_off.filter_reason
+    assert sc_off.filter_reason is not None and "OUTSIDE_KILLZONE" in sc_off.filter_reason
 
     # Low ATR compression blocked on XAUUSD, and H4 mismatch / BB in TRENDING blocked
     sc_low_atr = strat.evaluate(_scalp_feat(atr14=1.1), prev, timeframe="5m", symbol="XAUUSD")
     assert sc_low_atr.direction == 0
     assert sc_low_atr.filter_reason is not None and "LOW_ATR" in sc_low_atr.filter_reason
 
-    sc_h4_mis = strat.evaluate(_scalp_feat(htf_4h_trend=-1), prev, timeframe="5m", symbol="XAUUSD")
+    # V4 blocks conflicting HTF when weighted MTF consensus drops below 35.0
+    sc_h4_mis = strat.evaluate(_scalp_feat(htf_4h_trend=-1, mtf_consensus_score=10.0), prev, timeframe="5m", symbol="XAUUSD")
     assert sc_h4_mis.direction == 0
 
     sc_bb_trend = strat.evaluate(
-        _scalp_feat(regime="TRENDING", bb_pos=-0.88, rsi14=30.0, close=3702.0, open=3700.0, htf_1h_trend=0, htf_4h_trend=0),
+        _scalp_feat(regime="TRENDING", bb_pos=-0.88, rsi14=30.0, close=3702.0, open=3700.0, htf_1h_trend=0, htf_4h_trend=0, mtf_consensus_score=0.0),
         prev,
         timeframe="5m",
         symbol="XAUUSD",
     )
     assert sc_bb_trend.direction == 0
-    sc_bb_range = strat.evaluate(
-        _scalp_feat(regime="RANGING", bb_pos=-0.88, rsi14=30.0, close=3702.0, open=3700.0, htf_1h_trend=0, htf_4h_trend=0),
+    # V3 disables SCALP_BB_MR by default; verify opt-in behavior explicitly
+    strat_mr = GoldScalpStrategy(enable_bb_mr=True, allowed_regimes=("TRENDING", "VOLATILE", "RANGING"), min_mtf_consensus=0.0)
+    sc_bb_range = strat_mr.evaluate(
+        _scalp_feat(regime="RANGING", bb_pos=-0.88, rsi14=30.0, close=3702.0, open=3700.0, htf_1h_trend=0, htf_4h_trend=0, htf_15m_trend=1, mtf_consensus_score=0.0),
         prev,
         timeframe="5m",
         symbol="XAUUSD",
@@ -151,6 +161,7 @@ def test_scalp_endpoint_house_money_api_and_e2e_execution(tmp_path: Path, monkey
         BROKER_MASTER_KEY="test-master-key-32-bytes-minimum!",
         JWT_SECRET="test-jwt-secret-32-bytes-minimum!",
         SCALP_TRADE_ENABLED=True,
+        TF_MIN_LIVE_EQUITY_USD={"5m": 200.0, "15m": 500.0, "30m": 750.0, "1H": 1000.0, "4H": 2000.0},
     )
     tok = create_session_jwt(805602761, cfg.JWT_SECRET, ttl_sec=600)
     hdr = {"Authorization": f"Bearer {tok}"}
@@ -181,6 +192,8 @@ def test_scalp_endpoint_house_money_api_and_e2e_execution(tmp_path: Path, monkey
         app.state.fsm.mark_reconciled()
         app.state.control_state["shadow"] = False
         app.state.market_data.load_bars_batch("XAUUSD", "5m", bars_5m)
+        from storage import repositories as _repo
+        _repo.set_state(app.state.db, "iterative_training_report_2020", {})
 
         r_hm = client.get("/api/v2/house-money", headers=hdr)
         assert r_hm.status_code == 200

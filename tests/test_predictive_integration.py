@@ -200,7 +200,14 @@ def test_e2e_server_unified_shadow_and_veto_without_breaking_guards(tmp_path: Pa
         app.state.control_state["shadow"] = False
         app.state.control_state["auto_trade"] = True
         app.state.market_data.load_bars_15m(bars, symbol="XAUUSD")
+        _lts = bars[-1].ts_ms
+        _h4 = [Bar(_lts - (60 - i) * 14_400_000, 2600.0 + i * 0.5, 2602.0 + i * 0.5, 2599.0 + i * 0.5, 2601.0 + i * 0.5, 500.0, "4H") for i in range(60)]
+        _d1 = [Bar(_lts - (60 - i) * 86_400_000, 2500.0 + i * 2.0, 2505.0 + i * 2.0, 2498.0 + i * 2.0, 2502.0 + i * 2.0, 2000.0, "1D") for i in range(60)]
+        app.state.market_data.load_bars_batch("XAUUSD", "4H", _h4)
+        app.state.market_data.load_bars_batch("XAUUSD", "1D", _d1)
         repo.set_state(app.state.db, "strategy_modes", {"PIP_UNIFIED": "LIVE"})
+        repo.set_state(app.state.db, "user_approved_live_tfs", ["15m"])
+        repo.set_state(app.state.db, "iterative_training_report_2020", {})
 
         # Force opposing prediction in SHADOW mode -> trade MUST still execute (0 interference)
         monkeypatch.setattr(
@@ -218,3 +225,54 @@ def test_e2e_server_unified_shadow_and_veto_without_breaking_guards(tmp_path: Pa
         assert len(logs) >= 1
         assert logs[0]["autotrade_active"] == 0
         assert logs[0]["vetoed"] == 0
+
+
+def test_heatmap_4th_confirmation_rescue_unlocks_entry() -> None:
+    from core.quant_brain.unified_strategy import UnifiedEvaluation, UnifiedModuleVote
+    from predictive_engine.integration_gate import apply_predictive_gate
+
+    ev = UnifiedEvaluation(
+        strategy_id="PIP_UNIFIED",
+        symbol="XAUUSD",
+        timeframe="15m",
+        ts_ms=1_797_100_000_000,
+        direction=0,
+        confluence_score=68.0,
+        agreeing_modules=3,
+        regime="TRENDING",
+        session="NEWYORK",
+        is_killzone=True,
+        htf_1h_trend=1,
+        htf_4h_trend=1,
+        macro_bias=10.0,
+        news_guard_ok=True,
+        entry_price=2650.0,
+        sl_price=2640.0,
+        tp1_price=2668.0,
+        tp2_price=2678.0,
+        rr_ratio=2.8,
+        filter_reason="LOW_CONFLUENCE_MODULES:3/4",
+        reasons=["3 modules aligned"],
+        modules=[
+            UnifiedModuleVote("TREND_MOMENTUM", 1, 24.0, 24.0, "Bullish EMA20 Pullback"),
+            UnifiedModuleVote("V5_AUTO_STRUCTURE", 1, 16.0, 16.0, "V5 TL Break ▲"),
+            UnifiedModuleVote("LIQUIDITY_SWEEP", 1, 28.0, 28.0, "Bullish Stop-Hunt Sweep"),
+        ],
+    )
+    hm = _sample_heatmap(p_bull=0.66, p_bear=0.22, model_ready=True)
+    hm["verdict"] = "BULL"
+    hm["structure_alignment"] = "ALIGNED"
+    hm["rr_estimate"] = 1.8
+
+    # SHADOW mode must leave ev completely untouched
+    res_shadow = apply_predictive_gate(ev, hm, enable_autotrade=False)
+    assert res_shadow.evaluation.direction == 0
+    assert res_shadow.evaluation.agreeing_modules == 3
+
+    # ACTIVE mode must rescue the entry as the 4th confirmation
+    res_active = apply_predictive_gate(ev, hm, enable_autotrade=True)
+    assert res_active.evaluation.direction == 1
+    assert res_active.evaluation.agreeing_modules == 4
+    assert res_active.evaluation.filter_reason is None
+    assert res_active.boosted is True
+

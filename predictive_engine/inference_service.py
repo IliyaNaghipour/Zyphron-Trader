@@ -12,6 +12,7 @@ from typing import Any, Sequence
 import numpy as np
 
 from core.models import Bar
+from core.quant_brain.structure_entry_engine import CausalStructureTracker, get_v5_profile
 from core.sessions import classify as classify_session
 from fundamental.models import EconomicEvent
 from predictive_engine.calibrator import IsotonicCalibrator, PlattCalibrator
@@ -303,9 +304,12 @@ class PredictiveInferenceService:
                 p_neutral=0.0,
                 drivers=["داده تاریخی کافی برای تحلیل مدل موجود نیست"],
                 model_source="Insufficient History",
+                bars_analyzed=len(bars),
+                atr_vol_ratio=1.0,
+                structure_context=None,
             )
 
-        win_bars = bars[-220:] if len(bars) > 220 else bars
+        win_bars = bars[-500:] if len(bars) > 500 else bars
         last_bar = win_bars[-1]
         eff_close = float(anchor_close) if anchor_close is not None and anchor_close > 0 else float(last_bar.close)
         eff_ts_ms = int(anchor_ts_ms) if anchor_ts_ms is not None and anchor_ts_ms > 0 else int(last_bar.ts_ms)
@@ -320,6 +324,7 @@ class PredictiveInferenceService:
         cache_key = (
             sym_u,
             tf_str,
+            len(win_bars),
             int(last_bar.ts_ms),
             round(eff_close, digits_round),
             bool(nb_key),
@@ -360,6 +365,9 @@ class PredictiveInferenceService:
                 inference_ms=(time.perf_counter() - t0) * 1000.0,
                 p_neutral=0.34,
                 model_source="Warmup",
+                bars_analyzed=len(win_bars),
+                atr_vol_ratio=1.0,
+                structure_context=None,
             )
 
         x_last = frame.X[-1:]
@@ -368,6 +376,57 @@ class PredictiveInferenceService:
         m2t1_final = mins_to_tier1_override if mins_to_tier1_override is not None else (frame.mins_to_tier1[-1] if frame.mins_to_tier1[-1] is not None else m2t1_key)
         bsl_dist = float((frame.nearest_bsl[-1] - eff_close) / max(1e-6, atr14))
         ssl_dist = float((eff_close - frame.nearest_ssl[-1]) / max(1e-6, atr14))
+
+        # 500-bar causal realized ATR regime ratio (current ATR14 / 500-bar median TR14)
+        atr_vol_ratio = 1.0
+        structure_context: dict[str, Any] | None = None
+        try:
+            n_w = len(win_bars)
+            highs_arr = np.fromiter((float(b.high) for b in win_bars), dtype=np.float64, count=n_w)
+            lows_arr = np.fromiter((float(b.low) for b in win_bars), dtype=np.float64, count=n_w)
+            closes_arr = np.fromiter((float(b.close) for b in win_bars), dtype=np.float64, count=n_w)
+            prev_c = np.concatenate(([closes_arr[0]], closes_arr[:-1]))
+            tr_arr = np.maximum(
+                highs_arr - lows_arr,
+                np.maximum(np.abs(highs_arr - prev_c), np.abs(lows_arr - prev_c)),
+            )
+            if n_w >= 28:
+                cs = np.concatenate(([0.0], np.cumsum(tr_arr)))
+                tr14_roll = (cs[14:] - cs[:-14]) / 14.0
+                med_atr = float(np.median(tr14_roll))
+                raw_atr = float(frame.atr14[-1])
+                if med_atr > 1e-9 and raw_atr > 0:
+                    atr_vol_ratio = max(0.70, min(1.45, raw_atr / med_atr))
+
+            # V5.1 CausalStructureTracker fusion over trailing lookback window (strictly causal)
+            prof = get_v5_profile(tf_str)
+            t_bars = win_bars[-240:] if n_w > 240 else win_bars
+            n_t = len(t_bars)
+            tracker = CausalStructureTracker(profile=prof, lookback=n_t, compute_touches=False)
+            opens_l = [float(b.open) for b in t_bars]
+            highs_l = highs_arr[-n_t:].tolist()
+            lows_l = lows_arr[-n_t:].tolist()
+            closes_l = closes_arr[-n_t:].tolist()
+            ts_l = [int(b.ts_ms) for b in t_bars]
+            tr_l = tr_arr[-n_t:].tolist()
+            ema_atr = tr_l[0]
+            alpha_atr = 1.0 / 14.0
+            snap = None
+            for i in range(n_t):
+                ema_atr = (1.0 - alpha_atr) * ema_atr + alpha_atr * tr_l[i]
+                snap = tracker.update(i, opens_l, highs_l, lows_l, closes_l, ts_l, ema_atr)
+            if snap is not None:
+                z = snap.zones
+                structure_context = {
+                    "state": str(snap.structure_state),
+                    "trendline_break_dir": int(snap.trendline_break_dir),
+                    "major_res": round(float(z.major_immediate_res), digits_round) if z.major_immediate_res > 0 else None,
+                    "major_sup": round(float(z.major_immediate_sup), digits_round) if z.major_immediate_sup > 0 else None,
+                    "next_supply_tp1": round(float(z.next_supply_tp1), digits_round) if z.next_supply_tp1 > 0 else None,
+                    "next_demand_tp1": round(float(z.next_demand_tp1), digits_round) if z.next_demand_tp1 > 0 else None,
+                }
+        except Exception:
+            structure_context = None
 
         if art is not None and art.sym_tree is not None and art.lin_head is not None and art.sym_cal is not None:
             zt = float(art.sym_tree.predict_raw(x_last)[0])
@@ -428,6 +487,19 @@ class PredictiveInferenceService:
                 if k_s in art.session_hit_rates:
                     sess_edge = {"session": cur_s, "engine": prefix, **art.session_hit_rates[k_s]}
                     break
+        drivers_out = list(frame.drivers_last) if model_ready else ["مدل آموزش‌دیده واقعی روی دیتای 2021→الان موجود نیست"]
+        if model_ready and structure_context:
+            st_s = str(structure_context.get("state") or "")
+            tl_d = int(structure_context.get("trendline_break_dir") or 0)
+            if "BULL" in st_s or tl_d == 1:
+                drivers_out.append("هم‌گرایی ساختار V5.1 صعودی")
+            elif "BEAR" in st_s or tl_d == -1:
+                drivers_out.append("هم‌گرایی ساختار V5.1 نزولی")
+        if model_ready and atr_vol_ratio >= 1.25:
+            drivers_out.append(f"نوسان بالاتر از میانه ۵۰۰ کندل (×{atr_vol_ratio:.2f})")
+        elif model_ready and atr_vol_ratio <= 0.80:
+            drivers_out.append(f"نوسان فشرده نسبت به ۵۰۰ کندل (×{atr_vol_ratio:.2f})")
+
         payload = build_heatmap_payload(
             symbol=sym_u,
             timeframe=tf_str,
@@ -452,7 +524,7 @@ class PredictiveInferenceService:
             p_neutral=p_neutral,
             exp_mean_h=exp_mean_h,
             exp_vol_h=exp_vol_h,
-            drivers=(frame.drivers_last if model_ready else ["مدل آموزش‌دیده واقعی روی دیتای 2021→الان موجود نیست"]),
+            drivers=drivers_out,
             model_source=m_src,
             date_from=art.date_from if art is not None else None,
             date_to=art.date_to if art is not None else None,
@@ -461,6 +533,9 @@ class PredictiveInferenceService:
             session_edge=sess_edge,
             bull_rate=art.bull_rate if art is not None else None,
             bear_rate=art.bear_rate if art is not None else None,
+            bars_analyzed=len(win_bars),
+            atr_vol_ratio=atr_vol_ratio,
+            structure_context=structure_context,
         )
 
         self._cache[cache_key] = payload

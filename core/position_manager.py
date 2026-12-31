@@ -9,6 +9,7 @@ from typing import Optional
 class PositionAction:
     new_sl: Optional[float] = None
     close_half: bool = False
+    close_ratio: float = 0.0
     reason: Optional[str] = None
 
 
@@ -87,6 +88,11 @@ class PositionAutoManager:
         tp1_price: Optional[float] = None,
         tp2_price: Optional[float] = None,
         tp3_price: Optional[float] = None,
+        min_be_r: float = 1.0,
+        partial_close_ratio: float = 0.40,
+        is_split_leg: bool = False,
+        step_lock_trigger_r: float = 0.0,
+        step_lock_sl_r: float = 0.50,
     ) -> PositionAction:
         if entry <= 0 or current_price <= 0 or direction not in (1, -1):
             return PositionAction()
@@ -111,33 +117,54 @@ class PositionAutoManager:
 
         tp1_reached = pos_id in self._tp1_hit
         tp2_reached = pos_id in self._tp2_hit
+        be_r_gate = max(0.5, float(min_be_r))
+        # Match backtest parity: BE activates as soon as r_now >= min_be_r OR TP1 is reached.
+        be_eligible = (r_now >= be_r_gate) or tp1_reached
 
         close_half = False
+        close_ratio = 0.0
+        eff_ratio = max(0.0, min(0.85, float(partial_close_ratio)))
         if (
             partial_tp1
+            and not is_split_leg
+            and eff_ratio > 0.0
             and tp1_reached
+            and be_eligible
             and pos_id not in self._partial_done
             and min_volume > 0
             and volume_cents >= 2 * min_volume
         ):
-            self._partial_done.add(pos_id)
-            close_half = True
+            max_closable_ratio = max(0.0, (volume_cents - min_volume) / float(volume_cents))
+            adj_ratio = min(eff_ratio, max_closable_ratio)
+            if adj_ratio > 0.0 and int(volume_cents * adj_ratio) >= min_volume:
+                self._partial_done.add(pos_id)
+                close_ratio = round(adj_ratio, 4)
+                close_half = True
 
         new_sl: Optional[float] = None
         reason: Optional[str] = "PARTIAL_TP1" if close_half else None
 
-        # Only move SL AFTER TP1 is reached (prevents premature BE wick-outs before TP1)
-        if tp2_reached:
+        # Structural swing buffer prevents stop-hunt wicks during trailing
+        wick_buf = max(0.0, atr * 0.25) if atr > 0 else 0.0
+
+        # Only move SL AFTER min_be_r / TP1 is reached (prevents premature 0.14R BE wick-outs)
+        if tp2_reached and r_now >= max(be_r_gate, 1.5):
+            lock_floor_r = round(entry + direction * init_risk * max(1.0, be_r_gate), 5)
             lock_floor = round(eff_tp1, 5)
+            if direction == 1:
+                lock_floor = max(lock_floor, lock_floor_r)
+            else:
+                lock_floor = min(lock_floor, lock_floor_r)
             cand = lock_floor
             if trailing:
-                trail_d = max(atr * 1.2, init_risk * 0.6) if atr > 0 else init_risk * 0.75
+                trail_d = max(atr * 1.25, init_risk * 0.75) if atr > 0 else init_risk * 0.85
                 trail_cand = round(current_price - direction * trail_d, 5)
                 if swing_level is not None and swing_level > 0:
-                    if direction == 1 and swing_level > lock_floor and swing_level < current_price:
-                        trail_cand = max(trail_cand, round(float(swing_level), 5))
-                    elif direction == -1 and swing_level < lock_floor and swing_level > current_price:
-                        trail_cand = min(trail_cand, round(float(swing_level), 5))
+                    sw_buf = float(swing_level) - direction * wick_buf
+                    if direction == 1 and sw_buf > lock_floor and sw_buf < current_price:
+                        trail_cand = max(trail_cand, round(sw_buf, 5))
+                    elif direction == -1 and sw_buf < lock_floor and sw_buf > current_price:
+                        trail_cand = min(trail_cand, round(sw_buf, 5))
                 if direction == 1:
                     cand = max(lock_floor, trail_cand)
                 else:
@@ -148,7 +175,23 @@ class PositionAutoManager:
                 new_sl = cand
                 reason = "TP2_LOCK_TP1"
 
-        if new_sl is None and tp1_reached:
+        # Single-leg step-lock: protect profit at +step_lock_sl_r once r_now >= step_lock_trigger_r
+        is_single_leg_non_partial = (not partial_tp1) or is_split_leg or (min_volume > 0 and volume_cents < 2 * min_volume)
+        if (
+            new_sl is None
+            and not tp2_reached
+            and is_single_leg_non_partial
+            and float(step_lock_trigger_r) > 0.0
+            and r_now >= float(step_lock_trigger_r)
+        ):
+            step_sl = round(entry + direction * init_risk * max(0.05, float(step_lock_sl_r)), 5)
+            is_better_step_long = direction == 1 and step_sl > entry and (sl <= 0 or step_sl > sl + 1e-6)
+            is_better_step_short = direction == -1 and step_sl < entry and (sl <= 0 or step_sl < sl - 1e-6)
+            if is_better_step_long or is_better_step_short:
+                new_sl = step_sl
+                reason = "STEP_LOCK_PROFIT"
+
+        if new_sl is None and be_eligible:
             if auto_be:
                 be_target = round(entry + direction * max(0.0, be_buffer), 5)
                 needs_be_long = direction == 1 and (sl <= 0 or sl < be_target - 1e-6)
@@ -156,22 +199,37 @@ class PositionAutoManager:
                 if needs_be_long or needs_be_short:
                     new_sl = be_target
                     reason = "PARTIAL_TP1+RISK_FREE" if close_half else "TP1_RISK_FREE"
-            if trailing:
-                trail_d = max(atr * 1.2, init_risk * 0.6) if atr > 0 else init_risk * 0.75
+            if trailing and r_now >= max(1.35, be_r_gate + 0.35):
+                trail_d = max(atr * 1.25, init_risk * 0.75) if atr > 0 else init_risk * 0.85
                 cand = round(current_price - direction * trail_d, 5)
                 if swing_level is not None and swing_level > 0:
-                    if direction == 1 and swing_level > entry and swing_level < current_price:
-                        cand = max(cand, round(float(swing_level), 5))
-                    elif direction == -1 and swing_level < entry and swing_level > current_price:
-                        cand = min(cand, round(float(swing_level), 5))
+                    sw_buf = float(swing_level) - direction * wick_buf
+                    if direction == 1 and sw_buf > entry and sw_buf < current_price:
+                        cand = max(cand, round(sw_buf, 5))
+                    elif direction == -1 and sw_buf < entry and sw_buf > current_price:
+                        cand = min(cand, round(sw_buf, 5))
                 base_cmp = new_sl if new_sl is not None else sl
                 is_better_long = direction == 1 and cand > entry and (base_cmp <= 0 or cand > base_cmp + 1e-6)
                 is_better_short = direction == -1 and cand < entry and (base_cmp <= 0 or cand < base_cmp - 1e-6)
                 if is_better_long or is_better_short:
                     new_sl = cand
                     reason = "PARTIAL_TP1+TRAILING" if close_half else "TRAILING_SL"
+        elif new_sl is not None and trailing and r_now >= max(1.35, be_r_gate + 0.35):
+            trail_d = max(atr * 1.25, init_risk * 0.75) if atr > 0 else init_risk * 0.85
+            cand = round(current_price - direction * trail_d, 5)
+            if swing_level is not None and swing_level > 0:
+                sw_buf = float(swing_level) - direction * wick_buf
+                if direction == 1 and sw_buf > entry and sw_buf < current_price:
+                    cand = max(cand, round(sw_buf, 5))
+                elif direction == -1 and sw_buf < entry and sw_buf > current_price:
+                    cand = min(cand, round(sw_buf, 5))
+            is_better_long = direction == 1 and cand > new_sl + 1e-6
+            is_better_short = direction == -1 and cand < new_sl - 1e-6
+            if is_better_long or is_better_short:
+                new_sl = cand
+                reason = "PARTIAL_TP1+TRAILING" if close_half else "TRAILING_SL"
 
-        return PositionAction(new_sl=new_sl, close_half=close_half, reason=reason)
+        return PositionAction(new_sl=new_sl, close_half=close_half, close_ratio=close_ratio, reason=reason)
 
     def evaluate_position(
         self,

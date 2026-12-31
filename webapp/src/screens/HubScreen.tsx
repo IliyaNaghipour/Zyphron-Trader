@@ -1,5 +1,6 @@
 import { useEffect, useState } from "react";
 import { apiClient, type DeepHealthResponse, type MacroSnapshotResponse, type ReadinessResponse, type StatusResponse } from "../api/client";
+import { BullBearGauge } from "../components/BullBearGauge";
 import { ConfirmDialog } from "../components/ConfirmDialog";
 import { ShieldAlertIcon } from "../components/Icons";
 import { t, type AppLanguage } from "../i18n";
@@ -69,6 +70,27 @@ export function HubScreen({
   const [events, setEvents] = useState<Record<string, unknown>[]>([]);
   const [macro, setMacro] = useState<MacroSnapshotResponse | null>(null);
   const [propGuard, setPropGuard] = useState<Awaited<ReturnType<typeof apiClient.getPropGuard>> | null>(null);
+  const [riskControls, setRiskControls] = useState<Awaited<ReturnType<typeof apiClient.getRiskControls>> | null>(null);
+  const [brainInsights, setBrainInsights] = useState<Awaited<ReturnType<typeof apiClient.getBrainInsights>> | null>(null);
+  const [rcDraft, setRcDraft] = useState<{
+    daily_profit_target_usd: string;
+    daily_profit_target_mode: "HARD_STOP" | "TRAIL_LOCK";
+    daily_profit_trail_lock_pct: string;
+    max_single_trade_risk_pct: string;
+    small_account_strict_skip: boolean;
+    max_consecutive_losses_session: string;
+    auto_be_min_r: string;
+  }>({
+    daily_profit_target_usd: "0",
+    daily_profit_target_mode: "HARD_STOP",
+    daily_profit_trail_lock_pct: "75",
+    max_single_trade_risk_pct: "3.0",
+    small_account_strict_skip: true,
+    max_consecutive_losses_session: "3",
+    auto_be_min_r: "1.0",
+  });
+  const [rcSaving, setRcSaving] = useState(false);
+  const [rcMsg, setRcMsg] = useState<string | null>(null);
   const [houseMoney, setHouseMoney] = useState<Awaited<ReturnType<typeof apiClient.getHouseMoney>> | null>(null);
   const [realBacktest, setRealBacktest] = useState<Awaited<ReturnType<typeof apiClient.getRealBacktestReport>> | null>(null);
   const [eqCurve, setEqCurve] = useState<{ ts_utc: number; equity: number }[]>([]);
@@ -115,6 +137,22 @@ export function HubScreen({
       .catch((err) => setError(err instanceof Error ? err.message : String(err)));
     void apiClient.getMacro().then(setMacro).catch(() => {});
     void apiClient.getPropGuard().then(setPropGuard).catch(() => {});
+    void apiClient
+      .getRiskControls()
+      .then((rc) => {
+        setRiskControls(rc);
+        setRcDraft({
+          daily_profit_target_usd: String(rc.daily_profit_target_usd ?? 0),
+          daily_profit_target_mode: rc.daily_profit_target_mode === "TRAIL_LOCK" ? "TRAIL_LOCK" : "HARD_STOP",
+          daily_profit_trail_lock_pct: String(Math.round((rc.daily_profit_trail_lock_pct ?? 0.75) * 100)),
+          max_single_trade_risk_pct: String(rc.max_single_trade_risk_pct ?? 3.0),
+          small_account_strict_skip: Boolean(rc.small_account_strict_skip),
+          max_consecutive_losses_session: String(rc.max_consecutive_losses_session ?? 3),
+          auto_be_min_r: String(rc.auto_be_min_r ?? 1.0),
+        });
+      })
+      .catch(() => {});
+    void apiClient.getBrainInsights().then(setBrainInsights).catch(() => {});
     void apiClient.getHouseMoney().then(setHouseMoney).catch(() => {});
     void apiClient.getRealBacktestReport().then(setRealBacktest).catch(() => {});
     void apiClient.getEquityCurve().then((r) => setEqCurve(r.snapshots)).catch(() => {});
@@ -545,6 +583,291 @@ export function HubScreen({
           <span>{isFa ? "توقف اضطراری و بستن همه پوزیشن‌ها (Kill Switch)" : "Emergency Kill Switch (Flatten All)"}</span>
         </button>
       </div>
+
+      {/* 5b. Daily Profit Target & Risk Controls (All Modes User-Controllable) */}
+      <div className="card" style={{ marginBottom: 12 }}>
+        <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginBottom: 10 }}>
+          <span className="section-label" style={{ marginBottom: 0 }}>
+            {isFa ? "🎯 تارگت سود روزانه و کنترل کامل ریسک" : "🎯 Daily Profit Target & Risk Controls"}
+          </span>
+          {riskControls && riskControls.daily_profit_target_usd > 0 && (
+            <span className={`pill ltr-val ${riskControls.daily_target_reached ? "pill-bull" : "pill-accent"}`} style={{ fontSize: 10.5 }}>
+              ${riskControls.daily_profit_usd.toFixed(2)} / ${riskControls.daily_profit_target_usd.toFixed(2)}
+            </span>
+          )}
+        </div>
+
+        {riskControls && riskControls.daily_profit_target_usd > 0 && (
+          <div style={{ marginBottom: 10 }}>
+            <div className="gauge-bar">
+              <div
+                className="gauge-fill"
+                style={{
+                  width: `${Math.max(0, Math.min(100, (riskControls.daily_profit_usd / Math.max(1, riskControls.daily_profit_target_usd)) * 100))}%`,
+                  background: "var(--bull)",
+                }}
+              />
+            </div>
+            {riskControls.daily_trail_floor_usd > 0 && (
+              <div style={{ fontSize: 10.5, color: "var(--text-3)", marginTop: 4 }}>
+                {isFa
+                  ? `کف قفل سود تریلینگ: $${riskControls.daily_trail_floor_usd.toFixed(2)}`
+                  : `Trailing Profit Lock Floor: $${riskControls.daily_trail_floor_usd.toFixed(2)}`}
+              </div>
+            )}
+          </div>
+        )}
+
+        {riskControls?.profit_target_realism_warning && (
+          <div style={{ fontSize: 11, color: "#fbbf24", background: "rgba(251,191,36,0.10)", borderRadius: 8, padding: "6px 8px", marginBottom: 10 }}>
+            ⚠️ {riskControls.profit_target_realism_warning}
+          </div>
+        )}
+
+        <div className="deck-grid" style={{ gap: 8, marginBottom: 10 }}>
+          <label style={{ display: "flex", flexDirection: "column", gap: 3, fontSize: 11, color: "var(--text-2)" }}>
+            <span>{isFa ? "هدف سود روزانه ($ دلخواه)" : "Daily Profit Target ($)"}</span>
+            <input
+              type="number"
+              min={0}
+              step={1}
+              value={rcDraft.daily_profit_target_usd}
+              onChange={(e) => setRcDraft((d) => ({ ...d, daily_profit_target_usd: e.target.value }))}
+              style={{ padding: "7px 9px", borderRadius: 8, border: "1px solid var(--border)", background: "var(--surface-2)", color: "var(--text-1)" }}
+            />
+          </label>
+          <label style={{ display: "flex", flexDirection: "column", gap: 3, fontSize: 11, color: "var(--text-2)" }}>
+            <span>{isFa ? "حالت پس از رسیدن به هدف" : "Target Hit Mode"}</span>
+            <select
+              value={rcDraft.daily_profit_target_mode}
+              onChange={(e) => setRcDraft((d) => ({ ...d, daily_profit_target_mode: e.target.value === "TRAIL_LOCK" ? "TRAIL_LOCK" : "HARD_STOP" }))}
+              style={{ padding: "7px 9px", borderRadius: 8, border: "1px solid var(--border)", background: "var(--surface-2)", color: "var(--text-1)" }}
+            >
+              <option value="HARD_STOP">{isFa ? "توقف کامل تا فردا (HARD_STOP)" : "HARD_STOP (Lock Day)"}</option>
+              <option value="TRAIL_LOCK">{isFa ? "قفل درصدی + نصف ریسک (TRAIL_LOCK)" : "TRAIL_LOCK (Half Risk)"}</option>
+            </select>
+          </label>
+          <label style={{ display: "flex", flexDirection: "column", gap: 3, fontSize: 11, color: "var(--text-2)" }}>
+            <span>{isFa ? "حداکثر ریسک تک‌معامله (%)" : "Max Single-Trade Risk (%)"}</span>
+            <input
+              type="number"
+              min={0.25}
+              max={10}
+              step={0.25}
+              value={rcDraft.max_single_trade_risk_pct}
+              onChange={(e) => setRcDraft((d) => ({ ...d, max_single_trade_risk_pct: e.target.value }))}
+              style={{ padding: "7px 9px", borderRadius: 8, border: "1px solid var(--border)", background: "var(--surface-2)", color: "var(--text-1)" }}
+            />
+          </label>
+          <label style={{ display: "flex", flexDirection: "column", gap: 3, fontSize: 11, color: "var(--text-2)" }}>
+            <span>{isFa ? "درصد قفل سود در TRAIL_LOCK" : "Trail Lock %"}</span>
+            <input
+              type="number"
+              min={25}
+              max={95}
+              step={5}
+              value={rcDraft.daily_profit_trail_lock_pct}
+              onChange={(e) => setRcDraft((d) => ({ ...d, daily_profit_trail_lock_pct: e.target.value }))}
+              style={{ padding: "7px 9px", borderRadius: 8, border: "1px solid var(--border)", background: "var(--surface-2)", color: "var(--text-1)" }}
+            />
+          </label>
+          <label style={{ display: "flex", flexDirection: "column", gap: 3, fontSize: 11, color: "var(--text-2)" }}>
+            <span>{isFa ? "توقف بعد از باخت متوالی" : "Max Consecutive Losses"}</span>
+            <input
+              type="number"
+              min={1}
+              max={10}
+              step={1}
+              value={rcDraft.max_consecutive_losses_session}
+              onChange={(e) => setRcDraft((d) => ({ ...d, max_consecutive_losses_session: e.target.value }))}
+              style={{ padding: "7px 9px", borderRadius: 8, border: "1px solid var(--border)", background: "var(--surface-2)", color: "var(--text-1)" }}
+            />
+          </label>
+          <label style={{ display: "flex", flexDirection: "column", gap: 3, fontSize: 11, color: "var(--text-2)" }}>
+            <span>{isFa ? "حداقل R برای ریسک‌فری (BE)" : "Min R for Auto-BE"}</span>
+            <input
+              type="number"
+              min={0.5}
+              max={2.5}
+              step={0.1}
+              value={rcDraft.auto_be_min_r}
+              onChange={(e) => setRcDraft((d) => ({ ...d, auto_be_min_r: e.target.value }))}
+              style={{ padding: "7px 9px", borderRadius: 8, border: "1px solid var(--border)", background: "var(--surface-2)", color: "var(--text-1)" }}
+            />
+          </label>
+        </div>
+
+        <label style={{ display: "flex", alignItems: "center", gap: 8, fontSize: 11.5, color: "var(--text-2)", marginBottom: 10, cursor: "pointer" }}>
+          <input
+            type="checkbox"
+            checked={rcDraft.small_account_strict_skip}
+            onChange={(e) => setRcDraft((d) => ({ ...d, small_account_strict_skip: e.target.checked }))}
+          />
+          <span>
+            {isFa
+              ? "رد سخت معامله پرریسک در حساب کوچک (جلوگیری از ضرر سنگین روی 0.01 لات)"
+              : "Strict Skip over-risked trades on small accounts (0.01 lot guard)"}
+          </span>
+        </label>
+
+        <div style={{ display: "flex", gap: 8, alignItems: "center", flexWrap: "wrap" }}>
+          <button
+            type="button"
+            className="btn btn-bull"
+            disabled={rcSaving}
+            onClick={() => {
+              setRcSaving(true);
+              setRcMsg(null);
+              void apiClient
+                .updateRiskControls({
+                  daily_profit_target_usd: Number(rcDraft.daily_profit_target_usd) || 0,
+                  daily_profit_target_mode: rcDraft.daily_profit_target_mode,
+                  daily_profit_trail_lock_pct: Math.min(0.95, Math.max(0.25, (Number(rcDraft.daily_profit_trail_lock_pct) || 75) / 100)),
+                  max_single_trade_risk_pct: Number(rcDraft.max_single_trade_risk_pct) || 3.0,
+                  small_account_strict_skip: rcDraft.small_account_strict_skip,
+                  max_consecutive_losses_session: Number(rcDraft.max_consecutive_losses_session) || 3,
+                  auto_be_min_r: Number(rcDraft.auto_be_min_r) || 1.0,
+                })
+                .then(() => {
+                  setRcMsg(isFa ? "ذخیره شد ✅" : "Saved ✅");
+                  loadAll();
+                })
+                .catch((err) => setRcMsg(err instanceof Error ? err.message : "Error"))
+                .finally(() => setRcSaving(false));
+            }}
+          >
+            {rcSaving ? "..." : isFa ? "ذخیره تنظیمات ریسک و تارگت" : "Save Risk & Target"}
+          </button>
+          <button
+            type="button"
+            className="btn"
+            style={{ fontSize: 11, padding: "6px 10px" }}
+            onClick={() => setRcDraft((d) => ({ ...d, daily_profit_target_usd: "20" }))}
+          >
+            $20
+          </button>
+          <button
+            type="button"
+            className="btn"
+            style={{ fontSize: 11, padding: "6px 10px" }}
+            onClick={() => setRcDraft((d) => ({ ...d, daily_profit_target_usd: "50" }))}
+          >
+            $50
+          </button>
+          {rcMsg && <span style={{ fontSize: 11.5, color: "var(--text-2)" }}>{rcMsg}</span>}
+        </div>
+      </div>
+
+      {/* 5c. Oil/Gold Macro & Active Mistake-Memory Insights */}
+      {brainInsights && (
+        <div className="card" style={{ marginBottom: 12 }}>
+          <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginBottom: 8 }}>
+            <span className="section-label" style={{ marginBottom: 0 }}>
+              {isFa ? "🧠 شاخص گاوی/خرسی، حافظه اشتباهات و نفت/طلا" : "🧠 Bull/Bear Index, Mistake-Memory & Oil/Gold"}
+            </span>
+            {brainInsights.mistake_memory.total_fingerprints > 0 && (
+              <button
+                type="button"
+                className="pill"
+                style={{ cursor: "pointer", fontSize: 10.5 }}
+                onClick={() => {
+                  void apiClient.resetBrainMistakes().then(() => loadAll()).catch(() => {});
+                }}
+              >
+                {isFa ? "ریست حافظه" : "Reset Memory"}
+              </button>
+            )}
+          </div>
+          <BullBearGauge data={brainInsights.bull_bear_index} lang={lang} />
+          <div style={{ fontSize: 11.5, color: "var(--text-2)", marginBottom: 8 }}>
+            <strong>{isFa ? "نفت/طلا:" : "Oil/Gold:"}</strong>{" "}
+            {brainInsights.oil_gold_macro.available ? (
+              <span className="ltr-val">
+                {brainInsights.oil_gold_macro.source} · Ratio {brainInsights.oil_gold_macro.gold_oil_ratio} (Z={brainInsights.oil_gold_macro.gold_oil_ratio_z}) · 5dOil {brainInsights.oil_gold_macro.oil_chg_5d_pct}% · {brainInsights.oil_gold_macro.regime}
+              </span>
+            ) : (
+              <span>{isFa ? "فید زنده نفت در بروکر موجود نیست (داده واقعی بدون ماک)" : "Live oil feed unavailable on broker (no mock data)"}</span>
+            )}
+          </div>
+          <div style={{ fontSize: 11.5, color: "var(--text-2)" }}>
+            {brainInsights.mistake_memory.lessons.length > 0 ? (
+              <ul style={{ margin: "4px 0 0", paddingInlineStart: 18 }}>
+                {brainInsights.mistake_memory.lessons.map((ls, idx) => (
+                  <li key={idx} style={{ marginBottom: 2 }}>{ls}</li>
+                ))}
+              </ul>
+            ) : (
+              <span>
+                {isFa
+                  ? `الگوهای ثبت‌شده: ${brainInsights.mistake_memory.total_fingerprints} · فعلاً خطای تکراری مسدودشده وجود ندارد.`
+                  : `Tracked fingerprints: ${brainInsights.mistake_memory.total_fingerprints} · No blocked repeating mistakes yet.`}
+              </span>
+            )}
+          </div>
+          {(() => {
+            const rep = brainInsights.training_report_2020 as {
+              timeframes?: Record<string, {
+                strategy_id?: string;
+                graduation_passed?: boolean;
+                meta_veto?: { enabled?: boolean; threshold?: number | null };
+                locked_holdout?: { profit_factor?: number; win_rate_pct?: number; net_r?: number };
+                monte_carlo_1000?: { by_account_tier?: Record<string, { mc95_dd_pct?: number }> };
+              }>;
+            } | null;
+            const tfEntries = rep?.timeframes ? Object.entries(rep.timeframes) : [];
+            if (tfEntries.length === 0) return null;
+            const ordered = ["15m", "30m", "1H", "4H", "5m", "1m", "1D", "1W"];
+            const sorted = ordered
+              .filter((k) => rep?.timeframes && k in rep.timeframes)
+              .map((k) => [k, rep!.timeframes![k]] as const);
+            return (
+              <div style={{ marginTop: 10, paddingTop: 8, borderTop: "1px solid var(--border)" }}>
+                <div style={{ fontSize: 11, fontWeight: 600, marginBottom: 6, color: "var(--text-1)" }}>
+                  {isFa ? "🛡️ وضعیت فارغ‌التحصیلی V4 و گیت MetaVeto" : "🛡️ V4 Graduation Gates & MetaVeto"}
+                </div>
+                <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fill, minmax(145px, 1fr))", gap: 6 }}>
+                  {sorted.map(([tfKey, info]) => {
+                    const isLive = info.graduation_passed === true;
+                    const mvOn = Boolean(info.meta_veto?.enabled);
+                    const hoPf = info.locked_holdout?.profit_factor ?? 0;
+                    const dd1k = info.monte_carlo_1000?.by_account_tier?.["$1000"]?.mc95_dd_pct;
+                    return (
+                      <div
+                        key={tfKey}
+                        style={{
+                          padding: "6px 8px",
+                          borderRadius: 8,
+                          background: "var(--bg-2)",
+                          border: `1px solid ${isLive ? "rgba(16,185,129,0.45)" : "var(--border)"}`,
+                          fontSize: 10.5,
+                        }}
+                      >
+                        <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginBottom: 2 }}>
+                          <strong className="ltr-val">{tfKey}</strong>
+                          <span
+                            className={`pill ${isLive ? "pill-bull" : ""}`}
+                            style={{ fontSize: 9.5, padding: "1px 6px" }}
+                          >
+                            {isLive ? "LIVE" : "SHADOW"}
+                          </span>
+                        </div>
+                        <div className="ltr-val" style={{ color: "var(--text-2)" }}>
+                          PF {hoPf.toFixed(2)}{typeof dd1k === "number" ? ` · DD ${dd1k.toFixed(1)}%` : ""}
+                        </div>
+                        {mvOn && (
+                          <div className="ltr-val" style={{ color: "#38bdf8", fontSize: 9.5 }}>
+                            MetaVeto ACTIVE ({info.meta_veto?.threshold ?? ""})
+                          </div>
+                        )}
+                      </div>
+                    );
+                  })}
+                </div>
+              </div>
+            );
+          })()}
+        </div>
+      )}
 
       {/* 6. Analytics & Performance Accordions */}
       <details className="ux-accordion perf-region">

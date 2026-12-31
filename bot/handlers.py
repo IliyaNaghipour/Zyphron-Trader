@@ -175,6 +175,7 @@ def get_bot_commands() -> list[BotCommand]:
         BotCommand(command="pause", description="توقف موقت ورود جدید (۲مرحله‌ای)"),
         BotCommand(command="shadow", description="حالت سایه فقط‌تحلیل (۲مرحله‌ای)"),
         BotCommand(command="unlock", description="آزادسازی قفل Prop-Guard (۲مرحله‌ای)"),
+        BotCommand(command="dailytarget", description="تارگت سود روزانه دلخواه ($20/$50) (۲مرحله‌ای)"),
         BotCommand(command="flatten", description="بستن اضطراری همه معاملات (۲مرحله‌ای)"),
         BotCommand(command="help", description="راهنمای کامل بات و امکانات"),
     ]
@@ -499,12 +500,24 @@ def build_dispatcher(
         pos_cnt = len(u_ad.get_open_positions()) if u_ad is not None else 0
         eq = u_ad.get_equity() if u_ad is not None else 0.0
         feed = getattr(u_ad, "feed_source", "CTRADER" if u_ad is not None else "NOT_CONNECTED")
+        v4_line = ""
+        if db is not None:
+            rep_v4 = repo.get_state(db, "iterative_training_report_2020", None)
+            if isinstance(rep_v4, dict) and isinstance(rep_v4.get("timeframes"), dict):
+                tfs_v4 = rep_v4["timeframes"]
+                live_v4 = [k for k, v in tfs_v4.items() if isinstance(v, dict) and v.get("graduation_passed") is True]
+                mv_cnt = sum(1 for v in tfs_v4.values() if isinstance(v, dict) and bool((v.get("meta_veto") or {}).get("enabled", False)))
+                v4_line = f"\nV4 LIVE TFs: {', '.join(live_v4) if live_v4 else 'NONE (SHADOW)'} | MetaVeto ACTIVE: {mv_cnt}"
+            rc_st = repo.get_state(db, "risk_controls", None)
+            if isinstance(rc_st, dict) and float(rc_st.get("daily_profit_target_usd", 0.0) or 0.0) > 0.0:
+                v4_line += f" | Daily Target: ${float(rc_st['daily_profit_target_usd']):.0f} ({rc_st.get('daily_profit_target_mode', 'HARD_STOP')})"
         await msg.answer(
             f"Zyphron Trader [{u_env}] · {feed}\n"
             f"XAUUSD: {px} | Regime: {reg}\n"
             f"Feed: {'UP' if brk else 'OFF'} | Reconciled: {rec} | Trading: {trd}\n"
             f"Equity: ${eq:.2f} | Open Positions: {pos_cnt}\n"
             f"auto_trade={u_state.get('auto_trade', True)} | paused={u_state.get('paused', False)} | shadow={u_state.get('shadow', False)}"
+            f"{v4_line}"
         )
 
     @router.message(Command("stats"))
@@ -588,6 +601,8 @@ def build_dispatcher(
         _u_ad, _u_fsm, u_state, _u_env, u_sess = _ctx_for(uid)
         u_state["auto_trade"] = not bool(u_state.get("auto_trade", False))
         u_state["auto_trade_explicit"] = True
+        if u_state["auto_trade"]:
+            u_state["flatten_requested"] = False
         _save_user_state(uid, u_state, u_sess)
         await msg.answer(f"🤖 Auto-Trade is now {'ON' if u_state['auto_trade'] else 'OFF'}.")
 
@@ -635,6 +650,34 @@ def build_dispatcher(
     async def cmd_unlock(msg: Message) -> None:
         await _ask_confirm(msg, "UNLOCK_PROP_GUARD", "UNLOCK PROP GUARD")
 
+    @router.message(Command("dailytarget"))
+    async def cmd_dailytarget(msg: Message) -> None:
+        if db is None:
+            await msg.answer("Database unavailable.")
+            return
+        parts = (msg.text or "").strip().split()
+        prev = repo.get_state(db, "risk_controls", None)
+        rc = dict(prev) if isinstance(prev, dict) else {}
+        if len(parts) == 1:
+            tgt = float(rc.get("daily_profit_target_usd", 0.0))
+            mode = str(rc.get("daily_profit_target_mode", "HARD_STOP"))
+            await msg.answer(
+                f"🎯 تارگت سود روزانه فعلی: ${tgt:.2f} | حالت: {mode}\n"
+                "برای تغییر:\n/dailytarget 20 HARD_STOP\n/dailytarget 50 TRAIL_LOCK\n/dailytarget 0 (غیرفعال)"
+            )
+            return
+        try:
+            tgt_val = max(0.0, min(100_000.0, float(parts[1])))
+        except ValueError:
+            await msg.answer("عدد نامعتبر است. مثال: /dailytarget 20 HARD_STOP")
+            return
+        mode_val = parts[2].strip().upper() if len(parts) >= 3 else str(rc.get("daily_profit_target_mode", "HARD_STOP"))
+        if mode_val not in ("HARD_STOP", "TRAIL_LOCK"):
+            await msg.answer("حالت باید HARD_STOP یا TRAIL_LOCK باشد.")
+            return
+        pending_action = f"SET_DAILY_TARGET:{tgt_val:.2f}:{mode_val}"
+        await _ask_confirm(msg, pending_action, f"TARGET ${tgt_val:.2f} ({mode_val})")
+
     @router.callback_query(F.data.startswith("cfm:"))
     async def on_confirm(cb: CallbackQuery) -> None:
         uid = int(cb.from_user.id) if cb.from_user else admin_id
@@ -646,8 +689,27 @@ def build_dispatcher(
         u_ad, u_fsm, u_state, _u_env, u_sess = _ctx_for(uid)
         if action == "PAUSE_NEW_ENTRIES":
             u_state["paused"] = not bool(u_state.get("paused", False))
+            if not u_state["paused"]:
+                u_state["flatten_requested"] = False
         elif action == "SHADOW_ONLY":
             u_state["shadow"] = not bool(u_state.get("shadow", False))
+        elif action.startswith("SET_DAILY_TARGET:"):
+            parts_t = action.split(":")
+            if len(parts_t) == 3 and db is not None:
+                t_usd = float(parts_t[1])
+                t_mode = parts_t[2]
+                prev = repo.get_state(db, "risk_controls", None)
+                rc = dict(prev) if isinstance(prev, dict) else {}
+                rc["daily_profit_target_usd"] = round(t_usd, 2)
+                rc["daily_profit_target_mode"] = t_mode
+                repo.set_state(db, "risk_controls", rc)
+                pb = getattr(u_sess, "prop_breaker", None) if u_sess is not None else None
+                if pb is not None and hasattr(pb, "configure_daily_target"):
+                    pb.configure_daily_target(t_usd, t_mode)
+                await cb.answer(f"Daily target saved: ${t_usd:.2f} ({t_mode})", show_alert=True)
+            else:
+                await cb.answer("Failed to save daily target.", show_alert=True)
+            return
         elif action == "UNLOCK_PROP_GUARD":
             pb = getattr(u_sess, "prop_breaker", None) if u_sess is not None else None
             if pb is not None:

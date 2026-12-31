@@ -246,8 +246,18 @@ class HeatmapPaneRenderer implements IPrimitivePaneRenderer {
           ctx.strokeRect(xPos.position, yPos.position, xPos.length, yPos.length);
         }
 
+        // Collect right-edge pill tags and resolve vertical collisions cleanly
+        const pendingTags: Array<{
+          priority: number;
+          x: number;
+          y: number;
+          text: string;
+          borderColor: string;
+          textColor: string;
+        }> = [];
+
         // 4. Render Invalidation Level with clear right tag
-        if (yInv !== null && xAnchor !== null && xEnd !== null) {
+        if (yInv !== null && xAnchor !== null && xEnd !== null && data.invalidation_price !== null) {
           const lineY = positionsLine(yInv, dprV, 1);
           const xPos = positionsBox(xAnchor, xEnd, dprH);
           ctx.strokeStyle = "rgba(245, 158, 11, 0.78)";
@@ -258,16 +268,14 @@ class HeatmapPaneRenderer implements IPrimitivePaneRenderer {
           ctx.lineTo(xPos.position + xPos.length, lineY.position);
           ctx.stroke();
 
-          drawPillTag(
-            ctx,
-            xEnd * dprH,
-            yInv * dprV,
-            `Inval ${Number(data.invalidation_price).toFixed(digits)}`,
-            "rgba(245, 158, 11, 0.65)",
-            "#fbbf24",
-            dprH,
-            dprV,
-          );
+          pendingTags.push({
+            priority: 2,
+            x: xEnd * dprH,
+            y: yInv * dprV,
+            text: `Inval ${Number(data.invalidation_price).toFixed(digits)}`,
+            borderColor: "rgba(245, 158, 11, 0.65)",
+            textColor: "#fbbf24",
+          });
         }
 
         // 5. Render Path B (secondary / pullback trajectory)
@@ -283,16 +291,14 @@ class HeatmapPaneRenderer implements IPrimitivePaneRenderer {
           ctx.stroke();
 
           const lastB = pathBCoords[pathBCoords.length - 1];
-          drawPillTag(
-            ctx,
-            lastB.x * dprH,
-            lastB.y * dprV,
-            `Alt ${pathB.t1.toFixed(digits)} (${(pathB.prob * 100).toFixed(0)}%)`,
-            "rgba(148, 163, 184, 0.5)",
-            "#cbd5e1",
-            dprH,
-            dprV,
-          );
+          pendingTags.push({
+            priority: 1,
+            x: lastB.x * dprH,
+            y: lastB.y * dprV,
+            text: `Alt ${pathB.t1.toFixed(digits)} (${(pathB.prob * 100).toFixed(0)}%)`,
+            borderColor: "rgba(148, 163, 184, 0.5)",
+            textColor: "#cbd5e1",
+          });
         }
 
         // 6. Render Path A (dominant scenario trajectory) + arrowhead + Target tag
@@ -327,17 +333,33 @@ class HeatmapPaneRenderer implements IPrimitivePaneRenderer {
 
           const tagLabel = isNeutral
             ? `Range ${data.last_close.toFixed(digits)}`
-            : `${isBull ? "Target" : "Target"} ${pathA.t1.toFixed(digits)} (${(pathA.prob * 100).toFixed(0)}%)`;
-          drawPillTag(
-            ctx,
-            pEnd.x * dprH,
-            pEnd.y * dprV,
-            tagLabel,
-            lineColor,
-            isNeutral ? "#cbd5e1" : isBull ? "#6ee7b7" : "#fda4af",
-            dprH,
-            dprV,
-          );
+            : `Target ${pathA.t1.toFixed(digits)} (${(pathA.prob * 100).toFixed(0)}%)`;
+          pendingTags.push({
+            priority: 3,
+            x: pEnd.x * dprH,
+            y: pEnd.y * dprV,
+            text: tagLabel,
+            borderColor: lineColor,
+            textColor: isNeutral ? "#cbd5e1" : isBull ? "#6ee7b7" : "#fda4af",
+          });
+        }
+
+        // Resolve vertical overlaps (priority: Target > Inval > Alt, minGap = 18 * dprV)
+        const minGap = 18 * dprV;
+        const maxH = scope.bitmapSize.height - 12 * dprV;
+        const minH = 12 * dprV;
+        pendingTags.sort((a, b) => b.priority - a.priority);
+        const placedYs: number[] = [];
+        for (const tag of pendingTags) {
+          let ty = Math.max(minH, Math.min(maxH, tag.y));
+          for (let attempt = 0; attempt < 6; attempt++) {
+            const clash = placedYs.find((py) => Math.abs(py - ty) < minGap);
+            if (clash === undefined) break;
+            const shift = ty >= clash ? minGap : -minGap;
+            ty = Math.max(minH, Math.min(maxH, clash + shift));
+          }
+          placedYs.push(ty);
+          drawPillTag(ctx, tag.x, ty, tag.text, tag.borderColor, tag.textColor, dprH, dprV);
         }
       } finally {
         ctx.restore();

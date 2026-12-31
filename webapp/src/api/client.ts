@@ -80,6 +80,19 @@ export interface PredictiveHeatmapResponse {
   verdict_fa?: string;
   verdict_en?: string;
   confidence_tier?: "HIGH" | "MODERATE" | "LOW" | "NONE";
+  confidence_score?: number;
+  bars_analyzed?: number;
+  rr_estimate?: number | null;
+  structure_alignment?: "ALIGNED" | "CONFLICT" | "NEUTRAL" | string;
+  structure_context?: {
+    state?: string;
+    trendline_break_dir?: number;
+    major_res?: number | null;
+    major_sup?: number | null;
+    next_supply_tp1?: number | null;
+    next_demand_tp1?: number | null;
+    blocking_wall?: number | null;
+  } | null;
   drivers?: string[];
   target_zone?: { low: number; high: number } | null;
   cone?: { time_offset_bars: number; low: number; mid: number; high: number }[];
@@ -94,6 +107,8 @@ export interface PredictiveHeatmapResponse {
     date_to?: string | null;
     bull_rate?: number | null;
     bear_rate?: number | null;
+    bars_analyzed?: number;
+    atr_vol_ratio?: number;
   };
   session_edge?: { session: string; engine: string; trades: number; win_rate_pct: number; profit_factor: number; net_r: number; expectancy_r: number } | null;
   peak_density_target: number | null;
@@ -272,6 +287,7 @@ export interface UnifiedEvaluation {
   adr_usage_dir?: number;
   adr_range_pct?: number;
   mtf_mode?: string;
+  min_confirmations?: number;
   macro_bias: number;
   news_guard_ok: boolean;
   entry_price: number;
@@ -310,6 +326,7 @@ export interface UnifiedStatusResponse {
   auto_trade: boolean;
   anti_hedge_locked?: boolean;
   mtf_mode?: string;
+  min_confirmations?: number;
   mtf_snapshot?: MtfSnapshotData | null;
   empirical_gating?: {
     updated_utc?: number;
@@ -599,33 +616,129 @@ async function fetchWithTimeout(url: string, init: RequestInit = {}, timeoutMs =
   }
 }
 
+function isNetworkError(err: unknown): boolean {
+  if (err instanceof TypeError) return true;
+  if (err instanceof Error) {
+    const m = err.message.toLowerCase();
+    return (
+      m.includes("failed to fetch") ||
+      m.includes("load failed") ||
+      m.includes("networkerror") ||
+      m.includes("network request failed") ||
+      m.includes("timeout")
+    );
+  }
+  return false;
+}
+
+function isTransientStatus(status: number): boolean {
+  return status === 502 || status === 503 || status === 504;
+}
+
+function delayMs(ms: number): Promise<void> {
+  return new Promise((resolve) => globalThis.setTimeout(resolve, ms));
+}
+
+function extractTgInitDataFromUrl(): string {
+  try {
+    const hash = window.location.hash.startsWith("#") ? window.location.hash.slice(1) : window.location.hash;
+    if (hash) {
+      const hp = new URLSearchParams(hash);
+      const fromHash = hp.get("tgWebAppData");
+      if (fromHash) return fromHash;
+    }
+    const sp = new URLSearchParams(window.location.search);
+    const fromSearch = sp.get("tgWebAppData");
+    if (fromSearch) return fromSearch;
+  } catch {
+    // ignore malformed URL
+  }
+  return "";
+}
+
+async function resolveTelegramInitData(): Promise<string> {
+  const readBridge = (): {
+    initData?: string;
+    ready?: () => void;
+    expand?: () => void;
+  } | undefined =>
+    (
+      window as unknown as {
+        Telegram?: {
+          WebApp?: { initData?: string; ready?: () => void; expand?: () => void; openLink?: (u: string) => void };
+        };
+      }
+    ).Telegram?.WebApp;
+
+  const tryRead = (): string => {
+    const bridge = readBridge();
+    try {
+      bridge?.ready?.();
+      bridge?.expand?.();
+    } catch {
+      // ignore Telegram WebApp bridge glitches
+    }
+    if (bridge?.initData) return bridge.initData;
+    return extractTgInitDataFromUrl();
+  };
+
+  const immediate = tryRead();
+  if (immediate) return immediate;
+
+  const hasTgScript = Boolean(document.querySelector('script[src*="telegram-web-app.js"]'));
+  if (!hasTgScript) return "";
+
+  const maxWaitMs = 2500;
+  const stepMs = 100;
+  let elapsed = 0;
+  while (elapsed < maxWaitMs) {
+    await delayMs(stepMs);
+    elapsed += stepMs;
+    const found = tryRead();
+    if (found) return found;
+  }
+  return "";
+}
+
 async function rotateStoredSession(): Promise<string | null> {
   const stored = await getStoredRefreshToken();
   if (!stored) return null;
-  try {
-    const res = await fetchWithTimeout(
-      "/api/auth/session/refresh",
-      {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ refresh_token: stored }),
-      },
-      12_000,
-    );
-    if (!res.ok) {
-      if (res.status === 401 || res.status === 403) {
-        await clearStoredRefreshToken();
+  for (let attempt = 0; attempt < 2; attempt += 1) {
+    try {
+      const res = await fetchWithTimeout(
+        "/api/auth/session/refresh",
+        {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ refresh_token: stored }),
+        },
+        12_000,
+      );
+      if (!res.ok) {
+        if (res.status === 401 || res.status === 403) {
+          await clearStoredRefreshToken();
+          return null;
+        }
+        if (attempt === 0 && isTransientStatus(res.status)) {
+          await delayMs(1200);
+          continue;
+        }
+        return null;
+      }
+      const data = (await res.json()) as { access_token?: string; refresh_token?: string };
+      if (data.access_token && data.refresh_token) {
+        cachedToken = data.access_token;
+        await persistRefreshToken(data.refresh_token);
+        return cachedToken;
       }
       return null;
+    } catch {
+      if (attempt === 0) {
+        await delayMs(1200);
+        continue;
+      }
+      // keep stored token on transient network error
     }
-    const data = (await res.json()) as { access_token?: string; refresh_token?: string };
-    if (data.access_token && data.refresh_token) {
-      cachedToken = data.access_token;
-      await persistRefreshToken(data.refresh_token);
-      return cachedToken;
-    }
-  } catch {
-    // keep stored token on transient network error
   }
   return null;
 }
@@ -640,30 +753,40 @@ export async function authenticateTma(): Promise<string | null> {
     return cachedToken;
   }
 
-  // Priority 2: Telegram Mini App (100% preserved, never interfered with by standalone session)
-  const tg = (window as unknown as { Telegram?: { WebApp?: { initData?: string; ready?: () => void; expand?: () => void; openLink?: (u: string) => void } } }).Telegram?.WebApp;
-  try {
-    tg?.ready?.();
-    tg?.expand?.();
-  } catch {
-    // ignore Telegram WebApp bridge glitches
-  }
-  const initData = tg?.initData || "";
+  // Priority 2: Telegram Mini App (handles async script load + tgWebAppData hash fallback)
+  const initData = await resolveTelegramInitData();
   if (initData) {
-    const res = await fetchWithTimeout(
-      "/api/auth/tma",
-      {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ init_data: initData }),
-      },
-      12_000,
-    );
-    if (!res.ok) return null;
-    const data = (await res.json()) as { access_token?: string };
-    if (data.access_token) {
-      cachedToken = data.access_token;
-      return cachedToken;
+    for (let attempt = 0; attempt < 2; attempt += 1) {
+      try {
+        const res = await fetchWithTimeout(
+          "/api/auth/tma",
+          {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ init_data: initData }),
+          },
+          12_000,
+        );
+        if (!res.ok) {
+          if (attempt === 0 && isTransientStatus(res.status)) {
+            await delayMs(1000);
+            continue;
+          }
+          return null;
+        }
+        const data = (await res.json()) as { access_token?: string };
+        if (data.access_token) {
+          cachedToken = data.access_token;
+          return cachedToken;
+        }
+        return null;
+      } catch (err) {
+        if (attempt === 0) {
+          await delayMs(1000);
+          continue;
+        }
+        throw err;
+      }
     }
     return null;
   }
@@ -710,7 +833,7 @@ export async function refreshAuthToken(): Promise<string | null> {
   return refreshInFlight;
 }
 
-async function apiFetch<T>(url: string, init: RequestInit = {}, retried = false): Promise<T> {
+async function apiFetch<T>(url: string, init: RequestInit = {}, retried = false, netRetried = false): Promise<T> {
   const headers: Record<string, string> = {
     "Content-Type": "application/json",
     ...(init.headers as Record<string, string> | undefined),
@@ -718,11 +841,29 @@ async function apiFetch<T>(url: string, init: RequestInit = {}, retried = false)
   if (cachedToken) {
     headers["Authorization"] = `Bearer ${cachedToken}`;
   }
-  const res = await fetchWithTimeout(url, { ...init, headers }, 20_000);
+  const method = (init.method || "GET").toUpperCase();
+  const canRetryTransient = method === "GET" || url === "/api/auth/tg-otp/start";
+  let res: Response;
+  try {
+    res = await fetchWithTimeout(url, { ...init, headers }, 20_000);
+  } catch (err) {
+    if (!netRetried && canRetryTransient && isNetworkError(err)) {
+      await delayMs(800);
+      return apiFetch<T>(url, init, retried, true);
+    }
+    if (isNetworkError(err)) {
+      throw new Error("خطا در اتصال به سرور. اینترنت خود را بررسی کرده و دوباره تلاش کنید. / Connection error. Please check your network and retry.");
+    }
+    throw err;
+  }
+  if (!netRetried && canRetryTransient && isTransientStatus(res.status)) {
+    await delayMs(800);
+    return apiFetch<T>(url, init, retried, true);
+  }
   if (res.status === 401 && !retried && !url.startsWith("/api/auth/")) {
     const nextTok = await refreshAuthToken();
     if (nextTok) {
-      return apiFetch<T>(url, init, true);
+      return apiFetch<T>(url, init, true, netRetried);
     }
   }
   if (!res.ok) {
@@ -749,6 +890,120 @@ export function openExternalUrl(url: string): void {
       window.open(url, "_blank", "noopener,noreferrer");
     }
   });
+}
+
+export interface AutoTrendlineItem {
+  kind: "DOWN_RES" | "UP_SUP" | string;
+  t1: number;
+  p1: number;
+  t2: number;
+  p2: number;
+  t_now: number;
+  p_now: number;
+  slope: number;
+  broken: boolean;
+  break_time: number | null;
+  break_price: number | null;
+  touches: number;
+}
+
+export interface AutoStructureBreakItem {
+  t_start: number;
+  t_end: number;
+  price: number;
+  kind: string;
+}
+
+export interface AutoArmedSetupItem {
+  setup_id: string;
+  symbol: string;
+  timeframe: string;
+  direction: number;
+  created_time: number;
+  ttl_bars: number;
+  retest_zone: number;
+  breakout_level: number;
+  invalidation_price: number;
+  tp1_structural: number;
+  tp2_structural: number;
+  confluence_score: number;
+  status: string;
+}
+
+export interface AutoFvgZoneItem {
+  kind: "BULL_FVG" | "BEAR_FVG" | string;
+  low: number;
+  high: number;
+  mid: number;
+  t_start: number;
+  mitigated?: boolean;
+}
+
+export interface AutoOrderBlockItem {
+  kind: "BULL_OB" | "BEAR_OB" | string;
+  low: number;
+  high: number;
+  t_start: number;
+}
+
+export interface AutoFibOteItem {
+  direction: number;
+  swing_high: number;
+  swing_low: number;
+  fib_50: number;
+  ote_618: number;
+  ote_786: number;
+}
+
+export interface AutoAnalysisResponse {
+  symbol: string;
+  timeframe: string;
+  available: boolean;
+  bars_analyzed?: number;
+  reason?: string;
+  as_of_ts?: number;
+  legs_1234: { time: number; price: number; is_high: boolean; leg_num: number; label: string }[];
+  flags: {
+    direction: number;
+    label: string;
+    t_start: number;
+    t_end: number;
+    top_start: number;
+    top_end: number;
+    bot_start: number;
+    bot_end: number;
+    pole_strength: number;
+    retracement_pct: number;
+  }[];
+  sr_zones: { price: number; low: number; high: number; touches: number; kind: string; t_start: number }[];
+  fvg_zones?: AutoFvgZoneItem[];
+  order_blocks?: AutoOrderBlockItem[];
+  fib_ote?: AutoFibOteItem | null;
+  dealing_range: { high: number; low: number; eq_50: number; range_pos: number; zone: string; is_mid_range: boolean } | null;
+  liquidity_targets: { kind: string; label: string; price: number; time: number }[];
+  sweeps: { time: number; direction: number; price: number; label: string }[];
+  trendlines?: AutoTrendlineItem[];
+  structure_breaks?: AutoStructureBreakItem[];
+  armed_setup?: AutoArmedSetupItem | null;
+  summary: {
+    bias: string;
+    range_zone: string;
+    is_mid_range: boolean;
+    range_pos: number;
+    struct_leg_num: number;
+    magnetic_target_price: number;
+    magnetic_target_kind: string;
+    room_to_target_atr: number;
+    safe_sl_long: number;
+    safe_sl_short: number;
+    structure_state?: string;
+    trendline_break_dir?: number;
+    choch_dir?: number;
+    immediate_res?: number;
+    immediate_sup?: number;
+    fvg_count?: number;
+    ob_count?: number;
+  } | null;
 }
 
 export const apiClient = {
@@ -1076,6 +1331,16 @@ export const apiClient = {
       effective_dd_limit_usd?: number;
       locked: boolean;
       lock_reason: string | null;
+      daily_profit_usd?: number;
+      daily_profit_pct?: number;
+      daily_profit_target_usd?: number;
+      daily_profit_target_mode?: "HARD_STOP" | "TRAIL_LOCK";
+      daily_profit_peak_usd?: number;
+      daily_target_reached?: boolean;
+      daily_trail_floor_usd?: number;
+      daily_trail_lock_pct?: number;
+      profit_target_realism_warning?: string | null;
+      risk_scale_multiplier?: number;
     }>("/api/v2/prop-guard"),
   unlockPropGuard: (reason = "Manual admin review", forcePeakReset = false) =>
     apiFetch<{ ok: boolean; locked: boolean; start_equity: number }>("/api/v2/prop-guard/unlock", {
@@ -1205,4 +1470,87 @@ export const apiClient = {
     apiFetch<{ ok: boolean }>(`/api/v2/brokers/${encodeURIComponent(connId)}/disconnect`, { method: "POST" }),
   deleteBroker: (connId: string) =>
     apiFetch<{ ok: boolean; deleted_id: string }>(`/api/v2/brokers/${encodeURIComponent(connId)}`, { method: "DELETE" }),
+  getChartAutoAnalysis: (symbol: string, tf: string) =>
+    apiFetch<AutoAnalysisResponse>(`/api/v2/chart/auto-analysis?symbol=${encodeURIComponent(symbol)}&tf=${encodeURIComponent(tf)}`),
+  getRiskControls: () =>
+    apiFetch<{
+      daily_profit_target_usd: number;
+      daily_profit_target_mode: "HARD_STOP" | "TRAIL_LOCK";
+      daily_profit_trail_lock_pct: number;
+      max_single_trade_risk_pct: number;
+      small_account_strict_skip: boolean;
+      max_consecutive_losses_session: number;
+      auto_be_min_r: number;
+      current_equity: number;
+      daily_profit_usd: number;
+      daily_profit_pct: number;
+      daily_target_reached: boolean;
+      daily_trail_floor_usd: number;
+      profit_target_realism_warning: string | null;
+      locked: boolean;
+      lock_reason: string | null;
+      env: string;
+    }>("/api/v2/risk/controls"),
+  updateRiskControls: (payload: {
+    daily_profit_target_usd?: number;
+    daily_profit_target_mode?: "HARD_STOP" | "TRAIL_LOCK";
+    daily_profit_trail_lock_pct?: number;
+    max_single_trade_risk_pct?: number;
+    small_account_strict_skip?: boolean;
+    max_consecutive_losses_session?: number;
+    auto_be_min_r?: number;
+  }) =>
+    apiFetch<{
+      ok: boolean;
+      daily_profit_usd: number;
+      daily_target_reached: boolean;
+      profit_target_realism_warning: string | null;
+      locked: boolean;
+      lock_reason: string | null;
+    }>("/api/v2/risk/controls", { method: "POST", body: JSON.stringify(payload) }),
+  getBrainInsights: () =>
+    apiFetch<{
+      mistake_memory: {
+        total_fingerprints: number;
+        total_excursion_samples: number;
+        blocked_patterns: { key: string; trades: number; mean_r: number }[];
+        throttled_patterns: { key: string; trades: number; mean_r: number }[];
+        lessons: string[];
+      };
+      oil_gold_macro: {
+        available: boolean;
+        source: string;
+        gold_oil_ratio?: number;
+        gold_oil_ratio_z?: number;
+        oil_chg_5d_pct?: number;
+        oil_intraday_pct?: number;
+        oil_gold_corr_20?: number;
+        regime?: string;
+        oil_macro_bias?: number;
+      };
+      bull_bear_index?: {
+        available: boolean;
+        score: number;
+        label: string;
+        fa_label: string;
+        symbol?: string;
+        components?: {
+          mtf: number;
+          structure: number;
+          momentum: number;
+          macro_oil: number;
+        };
+      };
+      training_report_2020: Record<string, unknown> | null;
+    }>("/api/v2/brain/insights"),
+  resetBrainMistakes: (key?: string) =>
+    apiFetch<{ ok: boolean; cleared: number }>("/api/v2/brain/mistakes/reset", {
+      method: "POST",
+      body: JSON.stringify(key ? { key } : {}),
+    }),
+  updateUnifiedSettings: (payload: { min_confirmations: number }) =>
+    apiFetch<{ ok: boolean; min_confirmations: number }>("/api/v2/unified/settings", {
+      method: "POST",
+      body: JSON.stringify(payload),
+    }),
 };

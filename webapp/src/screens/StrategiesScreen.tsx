@@ -37,6 +37,7 @@ export function StrategiesScreen({
   const [uniSym, setUniSym] = useState<string>("XAUUSD");
   const [unified, setUnified] = useState<UnifiedStatusResponse | null>(null);
   const [calibrating, setCalibrating] = useState(false);
+  const [savingConfirms, setSavingConfirms] = useState(false);
   const [learning, setLearning] = useState<LearningSummary | null>(null);
   const [learnStatus, setLearnStatus] = useState<LearningStatus | null>(null);
   const [predStatus, setPredStatus] = useState<PredictiveStatusResponse | null>(null);
@@ -369,8 +370,75 @@ export function StrategiesScreen({
                   {uniEval ? tRegime(lang, uniEval.regime) : "—"}
                 </div>
                 <div style={{ fontSize: 11, color: "var(--text-3)", marginTop: 2 }}>
-                  {uniEval ? `${tSession(lang, uniEval.session)} · ${uniEval.agreeing_modules}/5 ${isFa ? "موافق" : "agree"}` : "—"}
+                  {uniEval ? `${tSession(lang, uniEval.session)} · ${uniEval.agreeing_modules}/${uniEval.min_confirmations ?? unified?.min_confirmations ?? 3} ${isFa ? "تأیید" : "confirm"}` : "—"}
                 </div>
+              </div>
+            </div>
+
+            {/* Manual Confirmation Count Selector */}
+            <div style={{ background: "var(--bg-2)", borderRadius: 10, padding: "10px 10px 11px", marginBottom: 12, border: "1px solid var(--border)" }}>
+              <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginBottom: 8 }}>
+                <span style={{ fontSize: 11.5, fontWeight: 700, color: "var(--text-1)" }}>
+                  {isFa ? "تعداد تایید لازم برای ورود" : "Required Confirmations"}
+                </span>
+                <span className="pill pill-accent ltr-val" style={{ fontSize: 10.5 }}>
+                  {unified?.min_confirmations ?? uniEval?.min_confirmations ?? 3} / 5
+                </span>
+              </div>
+              <div style={{ display: "grid", gridTemplateColumns: "repeat(5, 1fr)", gap: 6 }}>
+                {[1, 2, 3, 4, 5].map((n) => {
+                  const activeN = unified?.min_confirmations ?? uniEval?.min_confirmations ?? 3;
+                  const isActive = activeN === n;
+                  return (
+                    <button
+                      key={n}
+                      type="button"
+                      disabled={savingConfirms}
+                      className={`btn ltr-val ${isActive ? "btn-primary" : ""}`}
+                      style={{
+                        minBlockSize: 34,
+                        padding: "4px 0",
+                        fontSize: 13,
+                        fontWeight: 800,
+                        border: isActive ? "1px solid var(--accent)" : "1px solid var(--border)",
+                        background: isActive ? undefined : "var(--bg-1)",
+                      }}
+                      onClick={() => {
+                        setSavingConfirms(true);
+                        void apiClient
+                          .updateUnifiedSettings({ min_confirmations: n })
+                          .then((res) => {
+                            setUnified((prev) =>
+                              prev
+                                ? {
+                                    ...prev,
+                                    min_confirmations: res.min_confirmations,
+                                    evaluation: prev.evaluation
+                                      ? { ...prev.evaluation, min_confirmations: res.min_confirmations }
+                                      : prev.evaluation,
+                                  }
+                                : prev,
+                            );
+                            onNotify(
+                              isFa
+                                ? `تعداد تایید لازم روی ${res.min_confirmations} تنظیم شد`
+                                : `Required confirmations set to ${res.min_confirmations}`,
+                            );
+                            void apiClient.getUnifiedStatus(uniSym).then(setUnified).catch(() => {});
+                          })
+                          .catch((e) => onNotify(String(e)))
+                          .finally(() => setSavingConfirms(false));
+                      }}
+                    >
+                      {n}
+                    </button>
+                  );
+                })}
+              </div>
+              <div style={{ fontSize: 10.5, color: "var(--text-3)", marginTop: 6 }}>
+                {isFa
+                  ? "هرچه عدد کمتر باشد، سیستم سریع‌تر و با تاییدهای کمتر وارد معامله می‌شود."
+                  : "Lower values allow faster entries with fewer agreeing modules."}
               </div>
             </div>
 

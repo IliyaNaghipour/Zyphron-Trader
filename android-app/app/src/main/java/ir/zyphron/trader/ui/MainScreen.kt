@@ -345,7 +345,7 @@ fun MainScreen(
                             Spacer(modifier = Modifier.height(18.dp))
                             Button(
                                 onClick = {
-                                    runCatching { webViewRef?.clearCache(true) }
+                                    runCatching { webViewRef?.clearCache(false) }
                                     loadError = null
                                     lastJsError = null
                                     isLoading = true

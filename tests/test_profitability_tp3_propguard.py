@@ -129,19 +129,19 @@ def test_prop_guard_unlock_endpoint(tmp_path: Path) -> None:
 def test_position_manager_no_premature_be_before_tp1_then_tp1_rf_tp2_lock() -> None:
     pm = PositionAutoManager()
     # Entry 3700, SL 3692 (risk=8), TP1=3709.6 (1.2R), TP2=3716 (2.0R), TP3=3724 (3.0R)
-    # At +1.0R (3708.0 < TP1 3709.6): MUST NOT move SL to BE prematurely!
-    act_1r = pm.evaluate_position_v2(
-        10, 3700.0, 3692.0, 3724.0, 1, 3708.0,
+    # At +0.5R (3704.0 < min_be_r=1.0): MUST NOT move SL to BE prematurely!
+    act_05r = pm.evaluate_position_v2(
+        10, 3700.0, 3692.0, 3724.0, 1, 3704.0,
         volume_cents=100, min_volume=100, be_buffer=0.25,
         auto_be=True, trailing=False, partial_tp1=True,
         tp1_price=3709.6, tp2_price=3716.0, tp3_price=3724.0,
     )
-    assert act_1r.new_sl is None
-    assert act_1r.close_half is False
+    assert act_05r.new_sl is None
+    assert act_05r.close_half is False
 
-    # Once TP1 is touched (3709.8 >= 3709.6): MUST move SL to Risk-Free (3700.25)
+    # At +1.0R (3708.0 >= min_be_r=1.0, matching backtest parity): MUST move SL to Risk-Free (3700.25)
     act_tp1 = pm.evaluate_position_v2(
-        10, 3700.0, 3692.0, 3724.0, 1, 3709.8,
+        10, 3700.0, 3692.0, 3724.0, 1, 3708.0,
         volume_cents=100, min_volume=100, be_buffer=0.25,
         auto_be=True, trailing=False, partial_tp1=True,
         tp1_price=3709.6, tp2_price=3716.0, tp3_price=3724.0,
@@ -208,7 +208,7 @@ def test_single_lot_auto_trade_targets_tp3_on_5m_xauusd(tmp_path: Path, monkeypa
             return []
 
         def get_equity(self) -> float:
-            return 250.0
+            return 1000.0
 
         async def submit_market_order_rpc(self, req):
             submitted_reqs.append(req)
@@ -254,6 +254,7 @@ def test_single_lot_auto_trade_targets_tp3_on_5m_xauusd(tmp_path: Path, monkeypa
         app.state.control_state["auto_trade"] = True
         app.state.market_data.load_bars_batch("XAUUSD", "5m", bars_5m)
         repo.set_state(app.state.db, "strategy_modes", {"PIP_UNIFIED": "LIVE"})
+        repo.set_state(app.state.db, "user_approved_live_tfs", ["5m"])
 
         client.portal.call(app.state.on_bar_closed, "XAUUSD", Bar(bars_5m[-1].ts_ms + 300_000, 3700.0, 3701.0, 3699.0, 3700.5, 40.0, "5m"))
         import time

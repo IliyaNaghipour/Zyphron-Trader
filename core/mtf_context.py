@@ -8,6 +8,8 @@ from core.indicators import tv_atr, tv_ema
 from core.market_structure import MarketStructureEngine
 from core.models import Bar
 
+PERIOD_5M_MS = 300_000
+PERIOD_15M_MS = 900_000
 PERIOD_1H_MS = 3_600_000
 PERIOD_4H_MS = 14_400_000
 PERIOD_1D_MS = 86_400_000
@@ -97,6 +99,28 @@ def _align_closed_bucket_indices(base_bars: list[Bar], htf_bars: list[Bar], peri
             j += 1
         idx_out.append(j)
     return idx_out
+
+
+def compute_sub_htf_arrays(
+    base_bars: list[Bar],
+    period_ms: int,
+    label: str = "HTF",
+    need_fractal: bool = False,
+    fractal_len: int = 2,
+) -> dict[str, list[Any]]:
+    """Compute strictly closed-bar-only aligned HTF EMA trend (and optional fractal) arrays for 5m/15m bridges."""
+    n = len(base_bars)
+    if n == 0:
+        return {"ema": [], "frac": [], "warm": []}
+    buckets = aggregate_htf_bars(base_bars, period_ms, label)
+    idxs = _align_closed_bucket_indices(base_bars, buckets, period_ms)
+    emas = _ema_trend_states(buckets)
+    fracs = _fractal_states(buckets, fractal_len=fractal_len) if need_fractal else [0] * len(buckets)
+    return {
+        "ema": [emas[k] if k >= 0 else 0 for k in idxs],
+        "frac": [fracs[k] if k >= 0 else 0 for k in idxs],
+        "warm": [k >= 50 for k in idxs],
+    }
 
 
 def compute_mtf_arrays(

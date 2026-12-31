@@ -93,6 +93,9 @@ class Settings(BaseSettings):
     ENABLE_V5_ENTRY_ENGINE: bool = False
     ENABLE_V5_FAST_5M_TRIGGER: bool = True
     ENABLE_V5_ENTRY3_REJECTION: bool = False
+    ENABLE_ORDER_LIFECYCLE_TRACKER: bool = True
+    ENABLE_MODEL_GOVERNANCE_GATE: bool = True
+    ENABLE_EXPERIMENT_REGISTRY: bool = True
     TF_MIN_LIVE_EQUITY_USD: dict[str, float] = {
         "5m": 500.0,
         "15m": 500.0,

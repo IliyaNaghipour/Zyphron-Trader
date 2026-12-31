@@ -55,6 +55,7 @@ def _make_15m_bars(n: int = 240, base_px: float = 3700.0) -> list[Bar]:
 def test_auto_trade_end_to_end_live_vs_shadow_and_disabled(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.delenv("PYTEST_CURRENT_TEST", raising=False)
     monkeypatch.setattr("api.routes_v2.check_rollover_blackout", lambda _dt: SimpleNamespace(allowed=True, reason="OK"))
+    monkeypatch.setattr("api.server.check_rollover_blackout", lambda _dt: SimpleNamespace(allowed=True, reason="OK"))
     cfg = Settings(
         PIP_ENV="DEMO",
         DB_PATH=str(tmp_path / "demo_auto.db"),
@@ -185,18 +186,26 @@ def test_auto_trade_end_to_end_live_vs_shadow_and_disabled(tmp_path: Path, monke
         # 2. SHADOW mode -> does NOT execute, stays PENDING
         repo.set_state(app.state.db, "strategy_modes", {"PIP_UNIFIED": "SHADOW"})
         client.portal.call(app.state.on_bar_closed, "XAUUSD", Bar(last_ts + 1_800_000, 3730.5, 3731.5, 3729.5, 3731.0, 50.0, "15m"))
-        time.sleep(0.2)
+        rows2 = []
+        for _ in range(40):
+            rows2 = quant_repo.list_trade_proposals(app.state.db, limit=10)
+            if any(r["status"] == "PENDING" for r in rows2):
+                break
+            time.sleep(0.05)
         assert len(submitted) == 1
-        rows2 = quant_repo.list_trade_proposals(app.state.db, limit=10)
         assert any(r["status"] == "PENDING" for r in rows2)
 
         # 3. LIVE + auto_trade=False -> does NOT execute, stays PENDING
         repo.set_state(app.state.db, "strategy_modes", {"PIP_UNIFIED": "LIVE"})
         app.state.control_state["auto_trade"] = False
         client.portal.call(app.state.on_bar_closed, "XAUUSD", Bar(last_ts + 2_700_000, 3731.0, 3732.0, 3730.0, 3731.5, 50.0, "15m"))
-        time.sleep(0.2)
+        rows3 = []
+        for _ in range(40):
+            rows3 = quant_repo.list_trade_proposals(app.state.db, limit=10)
+            if sum(1 for r in rows3 if r["status"] == "PENDING") >= 2:
+                break
+            time.sleep(0.05)
         assert len(submitted) == 1
-        rows3 = quant_repo.list_trade_proposals(app.state.db, limit=10)
         assert sum(1 for r in rows3 if r["status"] == "PENDING") >= 2
 
 
@@ -307,6 +316,7 @@ def test_forming_candle_tracked_separately_and_never_jumps_back() -> None:
 def test_auto_trade_default_on_rpc_and_hedging_group_count(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.delenv("PYTEST_CURRENT_TEST", raising=False)
     monkeypatch.setattr("api.routes_v2.check_rollover_blackout", lambda _dt: SimpleNamespace(allowed=True, reason="OK"))
+    monkeypatch.setattr("api.server.check_rollover_blackout", lambda _dt: SimpleNamespace(allowed=True, reason="OK"))
     cfg = Settings(
         PIP_ENV="DEMO",
         DB_PATH=str(tmp_path / "demo_rpc.db"),

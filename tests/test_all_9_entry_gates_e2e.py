@@ -159,6 +159,7 @@ def _patch_uni_pass(monkeypatch: pytest.MonkeyPatch, *, score: float = 84.0, sl_
 
 
 def test_gates_1_2_3_server_control_adapter_strategy_and_htf(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr("api.server.check_rollover_blackout", lambda _dt: SimpleNamespace(allowed=True, reason="OK"))
     app, _tok, _hdr = _make_base_app(tmp_path, monkeypatch, "g123")
     _patch_uni_pass(monkeypatch)
     submitted: list[Any] = []

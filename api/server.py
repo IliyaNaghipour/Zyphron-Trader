@@ -52,7 +52,7 @@ from config.settings import Settings
 from core.adaptive_capital import compute_adaptive_capital_profile
 from core.drawing_alert_engine import DrawingAlertEngine, DrawingAlertSpec
 from core.execution_fsm import ExecutionFSM, make_client_order_id
-from core.execution_service import resolve_exit_reference_price
+from core.execution_service import make_correlation_id, resolve_exit_reference_price
 from core.house_money import HouseMoneyManager
 from core.indicators import tv_atr
 from core.microstructure import (
@@ -1463,8 +1463,10 @@ def create_app(
                     app.state.last_auto_trade_skip_reason = f"META_VETO_BLOCKED:{mv_p:.2f}"
                     logger.info("PIP_UNIFIED [%s %s] META_VETO_BLOCKED(p=%.3f)", sym_u, tf_key, mv_p)
                     return
+            corr_id = make_correlation_id(ev.symbol, ev.timeframe, int(bar_ts_ms or now_s * 1000), ev.strategy_id)
             rec = {
                 "proposal_id": prop_id,
+                "correlation_id": corr_id,
                 "symbol": ev.symbol,
                 "timeframe": ev.timeframe,
                 "strategy_id": ev.strategy_id,

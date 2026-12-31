@@ -151,6 +151,7 @@ def test_gold_scalp_strategy_early_rf_targets_and_blocks() -> None:
 
 def test_scalp_endpoint_house_money_api_and_e2e_execution(tmp_path: Path, monkeypatch) -> None:
     monkeypatch.delenv("PYTEST_CURRENT_TEST", raising=False)
+    monkeypatch.setattr("api.server.check_rollover_blackout", lambda _dt: SimpleNamespace(allowed=True, reason="OK"))
     cfg = Settings(
         _env_file=None,
         PIP_ENV="DEMO",

@@ -1,6 +1,8 @@
 import { useEffect, useState } from "react";
 
 const TF_SECONDS: Record<string, number> = {
+  "10s": 10,
+  "30s": 30,
   "1m": 60,
   "5m": 300,
   "15m": 900,

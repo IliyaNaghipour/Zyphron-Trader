@@ -10,7 +10,21 @@ from core.models import Bar
 from core.risk_calculator import get_symbol_meta
 from core.sessions import classify as classify_session
 
-ALL_TIMEFRAMES: tuple[str, ...] = ("1m", "5m", "15m", "30m", "1H", "4H", "1D", "1W", "1M")
+ALL_TIMEFRAMES: tuple[str, ...] = ("10s", "30s", "1m", "5m", "15m", "30m", "1H", "4H", "1D", "1W", "1M")
+
+TF_SECONDS: dict[str, int] = {
+    "10s": 10,
+    "30s": 30,
+    "1m": 60,
+    "5m": 300,
+    "15m": 900,
+    "30m": 1800,
+    "1H": 3600,
+    "4H": 14400,
+    "1D": 86400,
+    "1W": 604800,
+    "1M": 2592000,
+}
 
 TF_MINUTES: dict[str, int] = {
     "1m": 1,
@@ -25,6 +39,8 @@ TF_MINUTES: dict[str, int] = {
 }
 
 _DEFAULT_TIME_STOP_BY_TF: dict[str, int] = {
+    "10s": 36,
+    "30s": 30,
     "1m": 24,
     "5m": 20,
     "15m": 16,
@@ -38,11 +54,15 @@ _DEFAULT_TIME_STOP_BY_TF: dict[str, int] = {
 
 
 def normalize_engine_tf(tf: str) -> str:
-    """Strictly distinguish '1m' (1-minute) from '1M' (1-month)."""
+    """Strictly distinguish '1m' (1-minute) from '1M' (1-month) and support sub-minute '10s'/'30s'."""
     clean = (tf or "").strip()
     low = clean.lower()
     if clean == "1M" or low == "1mo":
         return "1M"
+    if low == "10s":
+        return "10s"
+    if low == "30s":
+        return "30s"
     if low == "1m":
         return "1m"
     if low == "5m":
@@ -65,6 +85,10 @@ def normalize_engine_tf(tf: str) -> str:
 def _default_min_atr(symbol: str, norm_tf: str) -> float:
     sym_u = (symbol or "XAUUSD").upper()
     if sym_u.startswith(("XAU", "GOLD")):
+        if norm_tf == "10s":
+            return 0.08
+        if norm_tf == "30s":
+            return 0.15
         if norm_tf == "1m":
             return 0.25
         if norm_tf == "5m":
@@ -73,20 +97,24 @@ def _default_min_atr(symbol: str, norm_tf: str) -> float:
             return 1.20
         return 1.50
     meta = get_symbol_meta(sym_u)
-    scale = 1.0 if norm_tf == "1m" else (2.0 if norm_tf == "5m" else 3.0)
+    scale = 0.5 if norm_tf in ("10s", "30s") else (1.0 if norm_tf == "1m" else (2.0 if norm_tf == "5m" else 3.0))
     return max(meta.pip_size * scale, 1e-6)
 
 
 def _sl_floor_for_symbol(symbol: str, norm_tf: str) -> float:
     sym_u = (symbol or "XAUUSD").upper()
     if sym_u.startswith(("XAU", "GOLD")):
+        if norm_tf == "10s":
+            return 0.50
+        if norm_tf == "30s":
+            return 0.65
         if norm_tf == "1m":
             return 0.80
         if norm_tf == "5m":
             return 1.40
         return 2.00
     meta = get_symbol_meta(sym_u)
-    return max(meta.pip_size * (4.0 if norm_tf == "1m" else 6.0), 1e-5)
+    return max(meta.pip_size * (2.5 if norm_tf in ("10s", "30s") else (4.0 if norm_tf == "1m" else 6.0)), 1e-5)
 
 
 @dataclass(slots=True, frozen=True)
@@ -129,12 +157,14 @@ def should_time_stop(
     current_ts_ms: int,
     *,
     tf_minutes: int = 15,
+    tf_seconds: int | None = None,
     max_hold_bars: int = 16,
 ) -> bool:
     """Return True when a position has been held for at least max_hold_bars."""
-    if entry_ts_ms <= 0 or current_ts_ms < entry_ts_ms or tf_minutes <= 0 or max_hold_bars <= 0:
+    period_ms = (tf_seconds * 1_000) if (tf_seconds is not None and tf_seconds > 0) else (tf_minutes * 60_000)
+    if entry_ts_ms <= 0 or current_ts_ms < entry_ts_ms or period_ms <= 0 or max_hold_bars <= 0:
         return False
-    bars_held = (current_ts_ms - entry_ts_ms) // (tf_minutes * 60_000)
+    bars_held = (current_ts_ms - entry_ts_ms) // period_ms
     return bars_held >= max_hold_bars
 
 

@@ -4,6 +4,7 @@ import { t, type AppLanguage, type I18nKey } from "../i18n";
 import { BottomSheet } from "./BottomSheet";
 
 const GROUPS: { titleKey: I18nKey; items: string[] }[] = [
+  { titleKey: "sheet_seconds", items: ["10s", "30s"] },
   { titleKey: "sheet_minutes", items: ["1m", "5m", "15m", "30m"] },
   { titleKey: "sheet_hours", items: ["1H", "4H"] },
   { titleKey: "sheet_days", items: ["1D", "1W", "1M"] },

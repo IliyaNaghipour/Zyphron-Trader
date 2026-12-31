@@ -14,6 +14,8 @@ from core.strategies.s1_pip_smc import S1BacktestResult, S1Config, run_s1_backte
 MAX_CACHED_BARS: int = 15_000
 
 _TF_ALIASES: dict[str, str] = {
+    "10s": "10s",
+    "30s": "30s",
     "1m": "1m",
     "5m": "5m",
     "15m": "15m",
@@ -90,6 +92,8 @@ def _align_bucket_ms(ts_ms: int, tf: str) -> int:
     """Align a millisecond UTC timestamp to the opening timestamp of its timeframe bucket."""
     clean = normalize_tf(tf)
     tf_ms = {
+        "10s": 10_000,
+        "30s": 30_000,
         "1m": 60_000,
         "5m": 300_000,
         "15m": 900_000,
@@ -152,7 +156,7 @@ class MarketDataService:
         self.mode = mode
         self.symbol = "XAUUSD"
         self.bars_by_symbol_tf: dict[str, dict[str, list[Bar]]] = {
-            "XAUUSD": {tf: [] for tf in ("1m", "5m", "15m", "30m", "1H", "4H", "1D", "1W", "1M")}
+            "XAUUSD": {tf: [] for tf in ("10s", "30s", "1m", "5m", "15m", "30m", "1H", "4H", "1D", "1W", "1M")}
         }
         self.s1_result: S1BacktestResult | None = None
         self.regime_name: str = "RANGING"
@@ -162,6 +166,7 @@ class MarketDataService:
         self.updated_utc: str = ""
         self.live_quotes: dict[str, tuple[float, float, int]] = {}
         self.forming_bars: dict[str, dict[str, Bar]] = {}
+        self.on_subminute_bar_closed: Any = None
         self._history_exhausted: set[tuple[str, str]] = set()
         self._history_exhausted_at: dict[tuple[str, str], float] = {}
         self._resampler_ref = Resampler
@@ -169,7 +174,7 @@ class MarketDataService:
     @property
     def bars_by_tf(self) -> dict[str, list[Bar]]:
         return self.bars_by_symbol_tf.setdefault(
-            self.symbol, {tf: [] for tf in ("1m", "5m", "15m", "30m", "1H", "4H", "1D", "1W", "1M")}
+            self.symbol, {tf: [] for tf in ("10s", "30s", "1m", "5m", "15m", "30m", "1H", "4H", "1D", "1W", "1M")}
         )
 
     @bars_by_tf.setter
@@ -284,8 +289,34 @@ class MarketDataService:
         fmap = self.forming_bars.setdefault(sym, {})
         sym_map = self.bars_by_symbol_tf.get(sym, {})
         htf_set = {"30m", "1H", "4H", "1D", "1W", "1M"}
-        for tf in ("1m", "5m", "15m", "30m", "1H", "4H", "1D", "1W", "1M"):
+        for tf in ("10s", "30s", "1m", "5m", "15m", "30m", "1H", "4H", "1D", "1W", "1M"):
             b_ms = _align_bucket_ms(ts_ms, tf)
+            if tf in ("10s", "30s"):
+                # Strictly causal live-tick aggregation (zero fabricated historical bars!)
+                sub_sym_map = self.bars_by_symbol_tf.setdefault(
+                    sym, {tf_k: [] for tf_k in ("10s", "30s", "1m", "5m", "15m", "30m", "1H", "4H", "1D", "1W", "1M")}
+                )
+                sub_closed = sub_sym_map.setdefault(tf, [])
+                if sub_closed and b_ms < sub_closed[-1].ts_ms:
+                    continue
+                cur = fmap.get(tf)
+                if cur is None:
+                    fmap[tf] = Bar(b_ms, mid, mid, mid, mid, 1.0, tf)
+                elif b_ms > cur.ts_ms:
+                    finished = Bar(cur.ts_ms, cur.open, cur.high, cur.low, cur.close, cur.volume, tf)
+                    if not sub_closed or finished.ts_ms > sub_closed[-1].ts_ms:
+                        sub_closed.append(finished)
+                        if len(sub_closed) > 600:
+                            del sub_closed[:-600]
+                        if self.on_subminute_bar_closed is not None:
+                            self.on_subminute_bar_closed(sym, finished)
+                    fmap[tf] = Bar(b_ms, mid, mid, mid, mid, 1.0, tf)
+                elif b_ms == cur.ts_ms:
+                    cur.high = max(cur.high, mid)
+                    cur.low = min(cur.low, mid)
+                    cur.close = mid
+                    cur.volume += 1.0
+                continue
             closed = sym_map.get(tf, [])
             if closed and b_ms < closed[-1].ts_ms:
                 continue
@@ -371,7 +402,7 @@ class MarketDataService:
             return
         sym = symbol.upper()
         sym_map = self.bars_by_symbol_tf.setdefault(
-            sym, {tf_k: [] for tf_k in ("1m", "5m", "15m", "30m", "1H", "4H", "1D", "1W", "1M")}
+            sym, {tf_k: [] for tf_k in ("10s", "30s", "1m", "5m", "15m", "30m", "1H", "4H", "1D", "1W", "1M")}
         )
         by_ts = {b.ts_ms: b for b in sym_map.get(tf, [])}
         for b in bars:
@@ -410,7 +441,7 @@ class MarketDataService:
         sym = symbol.upper()
         norm_tf = normalize_tf(tf)
         sym_map = self.bars_by_symbol_tf.setdefault(
-            sym, {tf_k: [] for tf_k in ("1m", "5m", "15m", "30m", "1H", "4H", "1D", "1W", "1M")}
+            sym, {tf_k: [] for tf_k in ("10s", "30s", "1m", "5m", "15m", "30m", "1H", "4H", "1D", "1W", "1M")}
         )
         existing = sym_map.get(norm_tf, [])
         by_ts = {b.ts_ms: b for b in existing}
@@ -455,7 +486,7 @@ class MarketDataService:
         sym = symbol.upper()
         tf = normalize_tf(bar.tf)
         sym_map = self.bars_by_symbol_tf.setdefault(
-            sym, {tf_k: [] for tf_k in ("1m", "5m", "15m", "30m", "1H", "4H", "1D", "1W", "1M")}
+            sym, {tf_k: [] for tf_k in ("10s", "30s", "1m", "5m", "15m", "30m", "1H", "4H", "1D", "1W", "1M")}
         )
         # Prevent partial Resampler HTF emissions from corrupting 15m-derived HTF bars
         if tf in ("30m", "1H", "4H", "1D", "1W", "1M") and sym_map.get("15m"):
@@ -671,8 +702,8 @@ class MarketDataService:
                         })
                 zones = zones[-6:]
 
-        canonical_tfs = ["1m", "5m", "15m", "30m", "1H", "4H", "1D", "1W", "1M"]
-        avail_tfs = canonical_tfs if can_backfill else [k for k in canonical_tfs if sym_map.get(k)]
+        canonical_tfs = ["10s", "30s", "1m", "5m", "15m", "30m", "1H", "4H", "1D", "1W", "1M"]
+        avail_tfs = canonical_tfs if can_backfill else [k for k in canonical_tfs if sym_map.get(k) or k in ("10s", "30s")]
         return {
             "symbol": sym,
             "tf": tf_key,

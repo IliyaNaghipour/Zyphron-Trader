@@ -78,6 +78,7 @@ class Settings(BaseSettings):
     UNIFIED_MIN_CONFIRMATIONS: int = 3
 
     SCALP_TRADE_ENABLED: bool = False
+    SUBMINUTE_TRADE_ENABLED: bool = False
     SCALP_MAX_CONCURRENT_POSITIONS: int = 2
     SCALP_USE_LIMIT_PULLBACK: bool = True
     SCALP_LIMIT_TTL_SEC: int = 600

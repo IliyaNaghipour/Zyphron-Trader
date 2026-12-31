@@ -159,7 +159,8 @@ const DICT = {
 
     // Sheets
     sheet_interval_title: "تایم‌فریم",
-    sheet_minutes: "دقیقه‌ای",
+    sheet_seconds: "ثانیه‌ای",
+  sheet_minutes: "دقیقه‌ای",
     sheet_hours: "ساعتی",
     sheet_days: "روزانه و بالاتر",
     sheet_fav: "علاقه‌مندی",
@@ -504,7 +505,8 @@ const DICT = {
     planner_del_tp: "Delete Take Profit",
 
     sheet_interval_title: "Timeframe",
-    sheet_minutes: "MINUTES",
+    sheet_seconds: "SECONDS",
+  sheet_minutes: "MINUTES",
     sheet_hours: "HOURS",
     sheet_days: "DAYS",
     sheet_fav: "Favorite",

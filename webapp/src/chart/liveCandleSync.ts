@@ -1,6 +1,8 @@
 import type { OhlcBar } from "./heikinAshi";
 
 const TF_SECONDS: Record<string, number> = {
+  "10s": 10,
+  "30s": 30,
   "1m": 60,
   "5m": 300,
   "15m": 900,
@@ -16,6 +18,8 @@ const TF_SECONDS: Record<string, number> = {
 export function normalizeChartTf(tf: string): string {
   const clean = tf.trim();
   const low = clean.toLowerCase();
+  if (low === "10s") return "10s";
+  if (low === "30s") return "30s";
   if (low === "1m" && clean !== "1M") return "1m";
   if (low === "5m") return "5m";
   if (low === "15m") return "15m";

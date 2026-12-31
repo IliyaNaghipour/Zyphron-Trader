@@ -75,4 +75,28 @@ describe("liveCandleSync", () => {
     expect(skewUpd!.time).toBe(m15Start);
     expect(skewUpd!.close).toBe(2651.2);
   });
+
+  it("normalizes, aligns, and rolls over sub-minute 10s and 30s buckets", () => {
+    expect(normalizeChartTf("10S")).toBe("10s");
+    expect(normalizeChartTf("30s")).toBe("30s");
+
+    const t = Date.UTC(2026, 11, 17, 10, 37, 45) / 1000;
+    expect(alignBucketSec(t, "10s")).toBe(Date.UTC(2026, 11, 17, 10, 37, 40) / 1000);
+    expect(alignBucketSec(t, "30s")).toBe(Date.UTC(2026, 11, 17, 10, 37, 30) / 1000);
+
+    const b10 = Date.UTC(2026, 11, 17, 10, 37, 40) / 1000;
+    const prev10 = { time: b10, open: 3500.0, high: 3500.2, low: 3499.9, close: 3500.1 };
+    const same10 = applyLiveTickToBar(prev10, 3500.4, b10 + 8, "10s");
+    expect(same10!.time).toBe(b10);
+    expect(same10!.high).toBe(3500.4);
+    const next10 = applyLiveTickToBar(same10!, 3500.6, b10 + 11, "10s");
+    expect(next10!.time).toBe(b10 + 10);
+    expect(next10!.close).toBe(3500.6);
+
+    const b30 = Date.UTC(2026, 11, 17, 10, 37, 30) / 1000;
+    const prev30 = { time: b30, open: 3500.0, high: 3500.5, low: 3499.8, close: 3500.2 };
+    const next30 = applyLiveTickToBar(prev30, 3500.9, b30 + 32, "30s");
+    expect(next30!.time).toBe(b30 + 30);
+    expect(next30!.close).toBe(3500.9);
+  });
 });

@@ -90,7 +90,7 @@ from core.risk_calculator import compute_fx_quote_to_acct, get_symbol_meta
 from core.risk_engine import RiskEngine
 from core.reward_engine import RewardSelfCorrectionEngine
 from core.sessions import in_rollover_blackout
-from core.strategy_engine import ALL_TIMEFRAMES, MarketSnapshot, SingleEngineOrchestrator, normalize_engine_tf, should_time_stop
+from core.strategy_engine import ALL_TIMEFRAMES, TF_SECONDS, MarketSnapshot, SingleEngineOrchestrator, normalize_engine_tf, should_time_stop
 from fundamental.macro_scorer import evaluate_news_guard
 from fundamental.models import EconomicEvent
 from predictive_engine.inference_service import PredictiveInferenceService
@@ -336,6 +336,7 @@ def create_app(
         ctrl_dict.setdefault("auto_be", True)
         ctrl_dict.setdefault("trailing_sl", True)
         ctrl_dict.setdefault("scalp_trade", bool(cfg.SCALP_TRADE_ENABLED))
+        ctrl_dict.setdefault("subminute_trade", bool(getattr(cfg, "SUBMINUTE_TRADE_ENABLED", False)))
         app.state.control_state = ctrl_dict
 
         house_money = HouseMoneyManager(
@@ -2401,9 +2402,8 @@ def create_app(
                     app.state.last_strategy_intents_by_key[(sym_u, norm_tf)] = ser
                     app.state.last_strategy_intents = ser
             # Real Time-Stop: close stagnant positions after max_hold_bars when not in strong profit (r_now < 0.8)
-            tf_min_map = {"1m": 1, "5m": 5, "15m": 15, "30m": 30, "1H": 60, "4H": 240, "1D": 1440}
-            tf_mins = tf_min_map.get(norm_tf, 0)
-            if tf_mins > 0 and os.environ.get("PYTEST_CURRENT_TEST") is None:
+            tf_secs = TF_SECONDS.get(norm_tf, 0)
+            if tf_secs > 0 and os.environ.get("PYTEST_CURRENT_TEST") is None:
                 cur_ts_ms = int(bar.ts_ms)
                 for _uid_ts, cur_ad_ts, _fsm_ts, _pb_ts, _ctrl_ts, _pam_ts, is_leg_ts in _iter_spot_targets():
                     if not getattr(cur_ad_ts, "reconciled", False) or not hasattr(cur_ad_ts, "close_position"):
@@ -2415,8 +2415,8 @@ def create_app(
                         if normalize_engine_tf(str(meta_ts.get("tf") or "")) != norm_tf:
                             continue
                         entry_bar_ms = int(meta_ts.get("entry_bar_ts_ms") or 0)
-                        max_hold = int(meta_ts.get("max_hold_bars") or (48 if norm_tf in ("1m", "5m") else 96))
-                        if entry_bar_ms <= 0 or not should_time_stop(entry_bar_ms, cur_ts_ms, tf_minutes=tf_mins, max_hold_bars=max_hold):
+                        max_hold = int(meta_ts.get("max_hold_bars") or (36 if norm_tf in ("10s", "30s") else (48 if norm_tf in ("1m", "5m") else 96)))
+                        if entry_bar_ms <= 0 or not should_time_stop(entry_bar_ms, cur_ts_ms, tf_seconds=tf_secs, max_hold_bars=max_hold):
                             continue
                         sl_d_ts = abs(op_ts.entry_price - op_ts.stop_loss) if op_ts.stop_loss else 0.0
                         q_ts = mds.live_quotes.get(sym_u)
@@ -2487,6 +2487,7 @@ def create_app(
         app.state.evaluate_scalp_strategy = _evaluate_scalp_strategy
 
         app.state.on_bar_closed = _on_bar_closed
+        mds.on_subminute_bar_closed = _on_bar_closed
 
         def _on_deal_closed(rec: dict[str, Any]) -> None:
             cid = str(rec.get("client_order_id") or "")

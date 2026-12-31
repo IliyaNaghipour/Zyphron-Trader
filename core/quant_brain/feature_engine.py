@@ -170,6 +170,7 @@ def _infer_tf_ms(bars: list[Bar]) -> int:
         return deltas[len(deltas) // 2]
     tf_raw = (bars[0].tf if bars else "15m").strip()
     return {
+        "10s": 10_000, "30s": 30_000,
         "1m": 60_000, "5m": 300_000, "15m": 900_000, "30m": 1_800_000,
         "1H": 3_600_000, "1h": 3_600_000, "4H": 14_400_000, "4h": 14_400_000,
         "1D": 86_400_000, "1d": 86_400_000, "1W": 604_800_000, "1M": 2_592_000_000,
@@ -179,6 +180,8 @@ def _infer_tf_ms(bars: list[Bar]) -> int:
 def _infer_tf_label(bars: list[Bar], tf_ms: int) -> str:
     """Infer normalized timeframe label from period_ms (fallback to Bar.tf)."""
     ms_map = {
+        10_000: "10s",
+        30_000: "30s",
         60_000: "1m",
         300_000: "5m",
         900_000: "15m",

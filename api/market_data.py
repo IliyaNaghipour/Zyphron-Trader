@@ -553,7 +553,7 @@ class MarketDataService:
         digits = _symbol_digits(sym)
         sym_map = self.bars_by_symbol_tf.get(sym, {})
         req_tf = normalize_tf(tf)
-        tf_key = req_tf if sym_map.get(req_tf) else ("15m" if sym_map.get("15m") else req_tf)
+        tf_key = req_tf if (sym_map.get(req_tf) or req_tf in ("10s", "30s")) else ("15m" if sym_map.get("15m") else req_tf)
         all_tf_bars = sym_map.get(tf_key, [])
         eligible = [b for b in all_tf_bars if int(b.ts_ms // 1000) < before] if before is not None else all_tf_bars
         bars = eligible[-limit:]

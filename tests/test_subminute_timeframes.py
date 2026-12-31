@@ -41,9 +41,14 @@ def test_subminute_bucket_alignment_and_causal_tick_rollover() -> None:
     b10 = _align_bucket_ms(base, "10s")
     b30 = _align_bucket_ms(base, "30s")
 
-    # Initially zero fabricated historical bars
+    # Initially zero fabricated historical bars (and never silently fall back to 15m!)
     assert mds.bars_by_symbol_tf["XAUUSD"]["10s"] == []
     assert mds.bars_by_symbol_tf["XAUUSD"]["30s"] == []
+    mds.bars_by_symbol_tf["XAUUSD"]["15m"] = [Bar(b30 - 900_000, 3500.0, 3505.0, 3495.0, 3502.0, 100.0, "15m")]
+    p10_empty = mds.get_candles_payload(tf="10s", symbol="XAUUSD")
+    assert p10_empty["tf"] == "10s" and p10_empty["bars"] == []
+    p30_empty = mds.get_candles_payload(tf="30s", symbol="XAUUSD")
+    assert p30_empty["tf"] == "30s" and p30_empty["bars"] == []
 
     # Feed real ticks spanning 35 seconds
     mds.on_live_spot("XAUUSD", 3500.0, 3500.2, b30 + 1_000)   # mid 3500.1

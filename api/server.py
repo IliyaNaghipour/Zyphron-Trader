@@ -3392,7 +3392,7 @@ p{{color:#8a94a6;font-size:13px;line-height:1.5;margin:0 0 18px}}
             and adapter.connected
             and (sym_u in adapter.symbol_specs or sym_u in adapter.available_symbols)
         )
-        if can_bf and not mds.is_history_exhausted(sym_u, req_tf):
+        if can_bf and req_tf not in ("10s", "30s") and not mds.is_history_exhausted(sym_u, req_tf):
             existing = mds.bars_by_symbol_tf.get(sym_u, {}).get(req_tf, [])
             if before is None:
                 need_bf = len(existing) < min(limit, 260)

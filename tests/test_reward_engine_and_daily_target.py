@@ -267,22 +267,22 @@ async def test_telegram_dailytarget_confirm_syncs_session_manager(tmp_path: Path
             cb_handler = obs.callback
             break
     assert cb_handler is not None
-    orig_confirm = mgr.confirm
-    mgr.confirm = lambda tok, user_id=None: "SET_DAILY_TARGET:25.00:TRAIL_LOCK"  # type: ignore[method-assign]
+    tok = mgr.create("SET_DAILY_TARGET:25.00:TRAIL_LOCK", user_id=805602761)
+    answered: list[str] = []
+
+    class _FakeCB:
+        from_user = SimpleNamespace(id=805602761)
+        data = f"cfm:{tok}"
+
+        async def answer(self, text: str = "", show_alert: bool = False):
+            answered.append(text)
+
     try:
-        answered: list[str] = []
-
-        class _FakeCB:
-            from_user = SimpleNamespace(id=805602761)
-            data = "cfm:deadbeef"
-
-            async def answer(self, text: str = "", show_alert: bool = False):
-                answered.append(text)
-
         await cb_handler(_FakeCB())
         assert synced == [(25.0, "TRAIL_LOCK", 0.75)]
         assert repo.get_state(db, "risk_controls", {})["daily_profit_target_usd"] == 25.0
         assert any("25.00" in a for a in answered)
+        with pytest.raises(ValueError, match="Unsupported action"):
+            mgr.create("SET_DAILY_TARGET:bad:TRAIL_LOCK", user_id=805602761)
     finally:
-        mgr.confirm = orig_confirm  # type: ignore[method-assign]
         db.close()

@@ -115,7 +115,10 @@ class TwoStepConfirmManager:
         self._tokens: dict[str, _PendingAction] = {}
 
     def create(self, action: str, now: float | None = None, user_id: int | None = None) -> str:
-        if action not in self.ALLOWED_ACTIONS:
+        allowed = action in self.ALLOWED_ACTIONS or bool(
+            re.fullmatch(r"SET_DAILY_TARGET:\d+(?:\.\d{1,2})?:(?:HARD_STOP|TRAIL_LOCK)", action)
+        )
+        if not allowed:
             raise ValueError(f"Unsupported action: {action}")
         t = now if now is not None else time.monotonic()
         token = secrets.token_hex(6)

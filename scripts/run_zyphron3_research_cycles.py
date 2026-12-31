@@ -129,33 +129,44 @@ def main() -> None:
     db.init_schema()
 
     results: list[dict[str, Any]] = []
-    base_15m_tv_pf = 0.0
-    base_1h_tv_pf = 0.0
+    base_15m_val_pf = 0.0
+    base_1h_val_pf = 0.0
     for ex in experiments:
         bars = b15 if ex["tf"] == "15m" else b1h
         feats = f15 if ex["tf"] == "15m" else f1h
         strat = UnifiedConfluenceStrategy(**ex["kw"])
         ts = _sim(bars, feats, strat, ex["tf"], tp_mode=ex["tp_mode"])
+        train = [t for t in ts if t["ts_ms"] < TRAIN_END_MS]
+        val = [t for t in ts if TRAIN_END_MS <= t["ts_ms"] < VAL_END_MS]
         tv = [t for t in ts if t["ts_ms"] < VAL_END_MS]
         ho = [t for t in ts if t["ts_ms"] >= VAL_END_MS]
+        m_train = evaluate_trades_with_cost_stress(train, start_equity=1000.0, cost_multiplier=1.0).to_dict()
+        m_val = evaluate_trades_with_cost_stress(val, start_equity=1000.0, cost_multiplier=1.0).to_dict()
+        m_val_15 = evaluate_trades_with_cost_stress(val, start_equity=1000.0, cost_multiplier=1.5).to_dict()
         m_tv = evaluate_trades_with_cost_stress(tv, start_equity=1000.0, cost_multiplier=1.0).to_dict()
+        # Reporting-only metrics on 2025-2026 (prior leakage invalidated untouched holdout status).
         m_ho_10 = evaluate_trades_with_cost_stress(ho, start_equity=1000.0, cost_multiplier=1.0).to_dict()
         m_ho_15 = evaluate_trades_with_cost_stress(ho, start_equity=1000.0, cost_multiplier=1.5).to_dict()
         m_ho_20 = evaluate_trades_with_cost_stress(ho, start_equity=1000.0, cost_multiplier=2.0).to_dict()
+
+        # Selection/decision uses strictly Train + Validation (zero holdout dependence).
         if ex["id"] == "Z3-EXP-001":
-            base_15m_tv_pf = m_tv["profit_factor"]
-            decision, reason = "REJECTED", "SUPERSEDED_BY_Z3-EXP-002_HIGH_DD"
+            base_15m_val_pf = m_val["profit_factor"]
+            decision, reason = "REJECTED", "BASELINE_15M_HIGH_DD_ON_TRAIN_VAL"
         elif ex["id"] == "Z3-EXP-008":
-            base_1h_tv_pf = m_tv["profit_factor"]
-            decision, reason = "ACCEPTED", "CHAMPION_1H_PROFITABLE_ALL_SPLITS"
+            base_1h_val_pf = m_val["profit_factor"]
+            decision, reason = "SHADOW", "CHAMPION_1H_REQUIRES_LARGER_FORWARD_SAMPLE"
         elif ex["id"] == "Z3-EXP-002":
-            decision, reason = ("ACCEPTED", "IMPROVES_TV_PF_AND_CUTS_DD_STRESS_POSITIVE") if m_tv["profit_factor"] > base_15m_tv_pf and m_ho_15["profit_factor"] >= 1.0 else ("REJECTED", "DID_NOT_BEAT_BASELINE")
-        else:
-            ref_pf = base_15m_tv_pf if ex["tf"] == "15m" else base_1h_tv_pf
-            if m_tv["profit_factor"] > ref_pf and m_ho_15["profit_factor"] >= 1.05 and m_ho_10["trade_groups"] >= 15:
-                decision, reason = "SHADOW", "VALID_CHALLENGER_FOR_SHADOW_TRACKING"
+            if m_val["profit_factor"] > base_15m_val_pf and m_val_15["profit_factor"] >= 1.0 and m_train["profit_factor"] >= 1.0:
+                decision, reason = "SHADOW", "IMPROVES_VAL_PF_STRESS_POSITIVE_NO_HO_LEAK"
             else:
-                decision, reason = "REJECTED", "INSUFFICIENT_OOS_OR_STRESS_EDGE"
+                decision, reason = "REJECTED", "TRAIN_VAL_DID_NOT_CLEAR_STRESS_GATE"
+        else:
+            ref_pf = base_15m_val_pf if ex["tf"] == "15m" else base_1h_val_pf
+            if m_val["profit_factor"] > ref_pf and m_val_15["profit_factor"] >= 1.05 and m_val["trade_groups"] >= 15 and m_train["profit_factor"] >= 0.95:
+                decision, reason = "SHADOW", "VALID_CHALLENGER_ON_TRAIN_VAL_FOR_FORWARD_SHADOW"
+            else:
+                decision, reason = "REJECTED", "INSUFFICIENT_TRAIN_VAL_OR_STRESS_EDGE"
 
         rec = {
             "experiment_id": ex["id"],
@@ -165,20 +176,39 @@ def main() -> None:
             "timeframe": ex["tf"],
             "hypothesis": ex["hyp"],
             "params": {k: (sorted(list(v)) if isinstance(v, set) else v) for k, v in ex["kw"].items()},
-            "metrics": {"train_val_1x": m_tv, "holdout_1x": m_ho_10, "holdout_1_5x": m_ho_15, "holdout_2x": m_ho_20},
+            "metrics": {
+                "train_1x": m_train,
+                "val_1x": m_val,
+                "val_1_5x": m_val_15,
+                "train_val_1x": m_tv,
+                "holdout_1x_reporting_only": m_ho_10,
+                "holdout_1_5x_reporting_only": m_ho_15,
+                "holdout_2x_reporting_only": m_ho_20,
+            },
             "decision": decision,
             "rejection_reason": None if decision == "ACCEPTED" else reason,
         }
         experiment_repo.record_experiment(db, rec)
         results.append(rec)
-        print(f"{ex['id']} [{ex['tf']}] {decision:<8} | TV PF={m_tv['profit_factor']:.2f} DD={m_tv['max_drawdown_pct']:.1f}% | HO 1x PF={m_ho_10['profit_factor']:.2f} 1.5x PF={m_ho_15['profit_factor']:.2f} 2x PF={m_ho_20['profit_factor']:.2f} n={m_ho_10['trade_groups']}", flush=True)
+        print(f"{ex['id']} [{ex['tf']}] {decision:<8} | TR PF={m_train['profit_factor']:.2f} | VAL PF={m_val['profit_factor']:.2f} (1.5x={m_val_15['profit_factor']:.2f}, n={m_val['trade_groups']}) | TV PF={m_tv['profit_factor']:.2f} DD={m_tv['max_drawdown_pct']:.1f}% | [REPORTING-ONLY 2025-26] PF={m_ho_10['profit_factor']:.2f} n={m_ho_10['trade_groups']}", flush=True)
 
     tiers = [r.to_dict() for r in evaluate_11_tiers()]
     sc_50_300 = analyze_50_to_300_monthly_scenario()
     out_path = REPO / "docs" / "zyphron-3.0" / "research_results.json"
     out_path.parent.mkdir(parents=True, exist_ok=True)
     out_path.write_text(
-        json.dumps({"git_commit": git_commit, "dataset_hash": ds_hash, "experiments": results, "scalability_11_tiers": tiers, "scenario_50_to_300": sc_50_300}, indent=2) + "\n",
+        json.dumps(
+            {
+                "git_commit": git_commit,
+                "dataset_hash": ds_hash,
+                "holdout_status": "INVALIDATED_PRIOR_LEAKAGE_REPORTING_ONLY",
+                "new_chronological_protocol": "2027_FORWARD_SHADOW_ONLY",
+                "experiments": results,
+                "scalability_11_tiers": tiers,
+                "scenario_50_to_300": sc_50_300,
+            },
+            indent=2,
+        ) + "\n",
         encoding="utf-8",
         newline="\n",
     )

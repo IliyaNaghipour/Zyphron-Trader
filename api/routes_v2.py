@@ -38,7 +38,7 @@ from core.risk_engine import RiskEngine
 from core.sessions import classify as classify_session, weekend_guard_stage
 from fundamental.macro_scorer import evaluate_news_guard
 from fundamental.models import EconomicEvent
-from storage import brokers_repo, quant_repo, repositories as repo
+from storage import brokers_repo, experiment_repo, quant_repo, repositories as repo
 from storage.drawings_repo import (
     DrawingCreate,
     DrawingPatch,
@@ -2824,6 +2824,21 @@ def create_v2_router(require_jwt: Callable[..., dict]) -> APIRouter:
                 "d1_warm": bool((getattr(request.app.state, "unified_eval", None) or {}).get("htf_d1_trend", 0) != 0),
             },
         }
+        trackers_obj = getattr(request.app.state, "order_trackers", None)
+        exp_enabled = bool(getattr(request.app.state, "experiment_registry_enabled", False))
+        recent_exp_count = 0
+        if exp_enabled:
+            try:
+                recent_exp_count = len(experiment_repo.list_experiments(db, limit=10))
+            except Exception:
+                recent_exp_count = 0
+        zyphron3_gov = {
+            "order_lifecycle_tracker_enabled": trackers_obj is not None,
+            "tracked_orders_count": len(trackers_obj) if trackers_obj is not None else 0,
+            "model_governance_gate_enabled": getattr(request.app.state, "model_governance_gate", None) is not None,
+            "experiment_registry_enabled": exp_enabled,
+            "recent_experiments_count": recent_exp_count,
+        }
         return {
             "mistake_memory": mistakes,
             "reward_engine": rw_d.status_dict() if rw_d is not None and hasattr(rw_d, "status_dict") else None,
@@ -2831,6 +2846,7 @@ def create_v2_router(require_jwt: Callable[..., dict]) -> APIRouter:
             "oil_gold_macro": oil_info,
             "bull_bear_index": bull_bear,
             "training_report_2020": train_rep if isinstance(train_rep, dict) else None,
+            "zyphron3_governance": zyphron3_gov,
         }
 
     @router.get("/brain/status")

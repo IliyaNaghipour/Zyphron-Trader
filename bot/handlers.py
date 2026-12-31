@@ -865,32 +865,32 @@ def build_dispatcher(
             await cb.answer(f"Blocked ({sltp_err}): Invalid SL/TP.", show_alert=True)
             return
         eq_tg = float(u_ad.get_equity() or 0.0) if hasattr(u_ad, "get_equity") else 0.0
-        if eq_tg > 0:
-            acp_tg = compute_adaptive_capital_profile(
-                equity=eq_tg, symbol=sym, sl_dist=abs(entry_px - norm_sl), min_lot=min_lot
-            )
-            if not acp_tg.allowed:
-                await cb.answer(f"Blocked ({acp_tg.reject_reason}): Risk exceeds capital cap.", show_alert=True)
-                return
-            rk_tg = RiskEngine(
-                max_auto_risk_pct=max(0.25, acp_tg.max_single_trade_risk_pct),
-                max_cost_r=acp_tg.max_cost_r,
-                max_quote_age_sec=10.0,
-            ).evaluate(
-                symbol=sym,
-                direction=prop_dir,
-                entry_price=entry_px,
-                sl_price=norm_sl,
-                equity=eq_tg,
-                requested_risk_pct=acp_tg.est_risk_pct,
-                enforce_quote_age=False,
-            )
-            if not rk_tg.approved:
-                await cb.answer(f"Blocked ({rk_tg.reason}): Unified RiskEngine rejected order.", show_alert=True)
-                return
-            eff_lot = acp_tg.lot_size
-        else:
-            eff_lot = min_lot
+        if eq_tg <= 0:
+            await cb.answer("Blocked (EQUITY_UNAVAILABLE): Cannot size risk without broker equity.", show_alert=True)
+            return
+        acp_tg = compute_adaptive_capital_profile(
+            equity=eq_tg, symbol=sym, sl_dist=abs(entry_px - norm_sl), min_lot=min_lot
+        )
+        if not acp_tg.allowed:
+            await cb.answer(f"Blocked ({acp_tg.reject_reason}): Risk exceeds capital cap.", show_alert=True)
+            return
+        rk_tg = RiskEngine(
+            max_auto_risk_pct=max(0.25, acp_tg.max_single_trade_risk_pct),
+            max_cost_r=acp_tg.max_cost_r,
+            max_quote_age_sec=10.0,
+        ).evaluate(
+            symbol=sym,
+            direction=prop_dir,
+            entry_price=entry_px,
+            sl_price=norm_sl,
+            equity=eq_tg,
+            requested_risk_pct=acp_tg.est_risk_pct,
+            enforce_quote_age=False,
+        )
+        if not rk_tg.approved:
+            await cb.answer(f"Blocked ({rk_tg.reason}): Unified RiskEngine rejected order.", show_alert=True)
+            return
+        eff_lot = acp_tg.lot_size
         vol_cents = max(min_vol, int(round(eff_lot * lot_size / step_vol)) * step_vol)
         gid = f"TG{int(time.time())}"
         prop["sl_price"] = norm_sl

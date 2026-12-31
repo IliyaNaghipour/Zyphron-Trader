@@ -72,7 +72,9 @@ _VALID_ORDER_TRANSITIONS: dict[OrderLifecycleState, frozenset[OrderLifecycleStat
         OrderLifecycleState.EXPIRED,
         OrderLifecycleState.UNKNOWN,
     }),
-    OrderLifecycleState.FILLED: frozenset(),
+    OrderLifecycleState.FILLED: frozenset({
+        OrderLifecycleState.RECONCILING,
+    }),
     OrderLifecycleState.REJECTED: frozenset(),
     OrderLifecycleState.CANCELLED: frozenset(),
     OrderLifecycleState.EXPIRED: frozenset(),
@@ -118,6 +120,13 @@ class OrderLifecycleTracker:
     def transition(self, new_state: OrderLifecycleState, reason: str = "", ts_utc: int | None = None) -> None:
         if new_state == self.state:
             return
+        # Safely ignore stale out-of-order broker ACKs arriving after fill/reconciliation.
+        if new_state == OrderLifecycleState.ACCEPTED and self.state in (
+            OrderLifecycleState.PARTIALLY_FILLED,
+            OrderLifecycleState.FILLED,
+            OrderLifecycleState.RECONCILING,
+        ):
+            return
         if new_state not in _VALID_ORDER_TRANSITIONS[self.state]:
             raise RuntimeError(f"Invalid order transition {self.state.value} -> {new_state.value}")
         self.state = new_state
@@ -139,9 +148,12 @@ class OrderLifecycleTracker:
         self.filled_volume = round(self.filled_volume + deal.volume, 8)
         self.avg_fill_price = round((prev_notional + deal.fill_price * deal.volume) / self.filled_volume, 8)
         self.actual_commission = round(self.actual_commission + deal.commission, 6)
-        target = OrderLifecycleState.FILLED if self.remaining_volume <= 1e-8 else OrderLifecycleState.PARTIALLY_FILLED
         if self.state == OrderLifecycleState.CREATED:
             self.transition(OrderLifecycleState.SENT, "implicit_broker_deal", deal.ts_utc or None)
+        if self.filled_volume > self.requested_volume + 1e-8:
+            self.transition(OrderLifecycleState.RECONCILING, f"OVERFILL_DETECTED:{deal.deal_id}", deal.ts_utc or None)
+            return True
+        target = OrderLifecycleState.FILLED if self.remaining_volume <= 1e-8 else OrderLifecycleState.PARTIALLY_FILLED
         if target != self.state:
             self.transition(target, f"deal:{deal.deal_id}", deal.ts_utc or None)
         return True

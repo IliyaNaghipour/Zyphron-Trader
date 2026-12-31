@@ -51,8 +51,15 @@ from brokers.session_manager import UserSessionManager
 from config.settings import Settings
 from core.adaptive_capital import compute_adaptive_capital_profile
 from core.drawing_alert_engine import DrawingAlertEngine, DrawingAlertSpec
-from core.execution_fsm import ExecutionFSM, make_client_order_id
+from core.execution_fsm import (
+    ExecutionFSM,
+    OrderLifecycleState,
+    OrderLifecycleTracker,
+    make_client_order_id,
+    plan_multileg_compensation,
+)
 from core.execution_service import make_correlation_id, resolve_exit_reference_price
+from core.model_governance import ChampionChallengerGate
 from core.house_money import HouseMoneyManager
 from core.indicators import tv_atr
 from core.microstructure import (
@@ -338,6 +345,12 @@ def create_app(
         ctrl_dict.setdefault("scalp_trade", bool(cfg.SCALP_TRADE_ENABLED))
         ctrl_dict.setdefault("subminute_trade", bool(getattr(cfg, "SUBMINUTE_TRADE_ENABLED", False)))
         app.state.control_state = ctrl_dict
+        app.state.order_trackers = {} if bool(getattr(cfg, "ENABLE_ORDER_LIFECYCLE_TRACKER", True)) else None
+        app.state.last_multileg_compensation = None
+        app.state.model_governance_gate = (
+            ChampionChallengerGate() if bool(getattr(cfg, "ENABLE_MODEL_GOVERNANCE_GATE", True)) else None
+        )
+        app.state.experiment_registry_enabled = bool(getattr(cfg, "ENABLE_EXPERIMENT_REGISTRY", True))
 
         house_money = HouseMoneyManager(
             base_lot=cfg.AUTO_TRADE_LOT_SIZE,
@@ -1807,14 +1820,33 @@ def create_app(
                                         legs.append(("S1", vol_c, tp_single, "SINGLE"))
                                 else:
                                     legs = [("S1", vol_c, tp_single, "SINGLE")]
+                                leg_trackers: list[OrderLifecycleTracker] = []
                                 for leg_suffix, leg_vol, leg_tp, leg_tag in legs:
                                     cid = make_client_order_id(gid, leg_suffix)
+                                    tracker: OrderLifecycleTracker | None = None
+                                    if app.state.order_trackers is not None:
+                                        tracker = OrderLifecycleTracker(
+                                            client_order_id=cid,
+                                            correlation_id=corr_id,
+                                            requested_volume=float(leg_vol),
+                                        )
+                                        tracker.transition(OrderLifecycleState.SENT, "rpc_submit")
+                                        app.state.order_trackers[cid] = tracker
+                                        leg_trackers.append(tracker)
                                     rpc_res = await cur_adapter.submit_market_order_rpc(
                                         OrderRequest(cid, gid, "PIP_UNIFIED", sym_u, ev.direction, leg_vol, ev.sl_price, leg_tp, leg_tag)
                                     )
                                     if not rpc_res.get("ok"):
-                                        rpc_failed = f"{rpc_res.get('error_code', 'ERR')}: {rpc_res.get('description', 'Rejected')}"
+                                        err_code = str(rpc_res.get("error_code", "ERR"))
+                                        if tracker is not None:
+                                            if "TIMEOUT" in err_code.upper():
+                                                tracker.mark_timeout(f"RPC_TIMEOUT:{err_code}")
+                                            else:
+                                                tracker.transition(OrderLifecycleState.REJECTED, f"RPC_REJECTED:{err_code}")
+                                        rpc_failed = f"{err_code}: {rpc_res.get('description', 'Rejected')}"
                                         break
+                                    if tracker is not None:
+                                        tracker.transition(OrderLifecycleState.ACCEPTED, "rpc_ok")
                                     cids.append(cid)
                                     leg_vols[cid] = leg_vol
                             else:
@@ -1825,6 +1857,10 @@ def create_app(
                                     leg_vols[ck] = max(1, vol_c // max(1, len(cids)))
 
                             if rpc_failed is not None:
+                                if cids and leg_trackers:
+                                    comp = plan_multileg_compensation(gid, leg_trackers)
+                                    app.state.last_multileg_compensation = comp
+                                    logger.error("MULTI-LEG PARTIAL FAILURE [%s]: %s", gid, comp)
                                 if is_legacy:
                                     app.state.last_auto_trade_skip_reason = f"BROKER_REJECTED:{rpc_failed}"
                                     quant_repo.update_proposal_status(app.state.db, prop_id, "FAILED")

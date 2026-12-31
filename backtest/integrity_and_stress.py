@@ -3,8 +3,11 @@ from __future__ import annotations
 
 import datetime
 import math
+import random
 from dataclasses import asdict, dataclass
 from typing import Any, Sequence
+
+from core.risk_calculator import get_symbol_meta
 
 
 @dataclass(slots=True, frozen=True)
@@ -38,14 +41,32 @@ class EquityPerformanceReport:
 
 
 def group_closed_executions(executions: Sequence[dict[str, Any]]) -> list[dict[str, Any]]:
-    """Group partial/multi-leg broker executions into authoritative closed trade groups."""
+    """Group partial/multi-leg broker executions into authoritative closed trade groups.
+
+    Deduplicates by broker_deal_id when present, avoids empty-string collisions, and accumulates swap.
+    """
     groups: dict[str, dict[str, Any]] = {}
-    for ex in sorted(executions, key=lambda r: int(r.get("exec_ts_ms") or 0)):
+    seen_deals: set[str] = set()
+    for idx, ex in enumerate(sorted(executions, key=lambda r: int(r.get("exec_ts_ms") or 0))):
+        deal_id = str(ex.get("broker_deal_id") or "").strip()
+        if deal_id:
+            if deal_id in seen_deals:
+                continue
+            seen_deals.add(deal_id)
         gid = str(ex.get("position_group_id") or "").strip()
         if not gid:
             cid = str(ex.get("client_order_id") or "").strip()
             parts = cid.rsplit("-", 1)
-            gid = parts[0] if (len(parts) == 2 and parts[1] in ("L1", "L2", "S1", "P1", "SINGLE")) else (cid or str(ex.get("broker_deal_id") or ""))
+            if len(parts) == 2 and parts[1] in ("L1", "L2", "S1", "P1", "SINGLE"):
+                gid = parts[0]
+            elif cid:
+                gid = cid
+            elif ex.get("broker_position_id"):
+                gid = f"pos-{ex.get('broker_position_id')}"
+            elif deal_id:
+                gid = f"deal-{deal_id}"
+            else:
+                gid = f"unlinked-{idx}"
         g = groups.setdefault(
             gid,
             {
@@ -53,6 +74,7 @@ def group_closed_executions(executions: Sequence[dict[str, Any]]) -> list[dict[s
                 "legs": 0,
                 "gross_profit": 0.0,
                 "commission": 0.0,
+                "swap": 0.0,
                 "net_profit": 0.0,
                 "volume_lots": 0.0,
                 "close_ts_ms": 0,
@@ -61,6 +83,7 @@ def group_closed_executions(executions: Sequence[dict[str, Any]]) -> list[dict[s
         g["legs"] += 1
         g["gross_profit"] = round(g["gross_profit"] + float(ex.get("gross_profit") or 0.0), 4)
         g["commission"] = round(g["commission"] + float(ex.get("commission") or 0.0), 4)
+        g["swap"] = round(g["swap"] + float(ex.get("swap") or 0.0), 4)
         g["net_profit"] = round(g["net_profit"] + float(ex.get("net_profit") or 0.0), 4)
         g["volume_lots"] = round(g["volume_lots"] + float(ex.get("volume_lots") or 0.0), 4)
         g["close_ts_ms"] = max(g["close_ts_ms"], int(ex.get("exec_ts_ms") or 0))
@@ -91,8 +114,14 @@ def evaluate_trades_with_cost_stress(
     risk_pct_per_trade: float = 1.0,
     cost_multiplier: float = 1.0,
     base_cost_r: float = 0.08,
+    symbol: str = "XAUUSD",
+    fx_quote_to_acct: float = 1.0,
 ) -> EquityPerformanceReport:
-    """Evaluate trade sequence under realistic cost expansion (1.0x, 1.5x, 2.0x)."""
+    """Evaluate trade sequence under realistic per-trade cost expansion (1.0x, 1.5x, 2.0x).
+
+    When a trade provides its own baseline `cost_r`, only `(cost_multiplier - 1.0) * trade["cost_r"]`
+    is deducted so baseline 1.0x never double-charges transaction costs.
+    """
     eq = float(start_equity)
     peak = eq
     max_dd_pct = 0.0
@@ -103,16 +132,19 @@ def evaluate_trades_with_cost_stress(
     net_rs: list[float] = []
     turnover_lots = 0.0
     eq_snaps: list[tuple[int, float]] = []
-    extra_cost_r = max(0.0, float(cost_multiplier) - 1.0) * max(0.0, float(base_cost_r))
+    mult_delta = max(0.0, float(cost_multiplier) - 1.0)
+    contract_sz = max(1e-9, float(get_symbol_meta(symbol).contract_size) * max(1e-9, float(fx_quote_to_acct)))
 
     for t in sorted(trades, key=lambda x: int(x.get("ts_ms") or 0)):
         if eq <= 1.0:
             break
+        trade_base_cost_r = float(t["cost_r"]) if (t.get("cost_r") is not None) else max(0.0, float(base_cost_r))
+        extra_cost_r = mult_delta * max(0.0, trade_base_cost_r)
         r_adj = float(t["r"]) - extra_cost_r
         net_rs.append(r_adj)
-        sl_dist = max(0.5, float(t.get("sl_dist") or 3.0))
+        sl_dist = max(1e-6, float(t.get("sl_dist") or 3.0))
         risk_usd = eq * (float(risk_pct_per_trade) / 100.0)
-        lots = risk_usd / (sl_dist * 100.0)
+        lots = risk_usd / (sl_dist * contract_sz)
         turnover_lots += lots
         pnl = risk_usd * r_adj
         eq += pnl
@@ -162,7 +194,8 @@ def evaluate_trades_with_cost_stress(
     ann_ret_pct = net_ret_pct / yrs
     calmar = (ann_ret_pct / max_dd_pct) if max_dd_pct > 1e-6 else 0.0
 
-    # Simple risk-of-ruin heuristic (Balsara approximation using edge & payoff)
+    # Risk-of-ruin heuristic: Balsara approximation at 20% drawdown ruin threshold
+    # Assumes stationary iid trade win/loss edge; treat as indicative only on small samples.
     edge = wr - (1.0 - wr) / max(0.1, payoff)
     if edge <= 0.0:
         ror_pct = 100.0
@@ -195,3 +228,90 @@ def evaluate_trades_with_cost_stress(
         turnover_lots=round(turnover_lots, 3),
         days_observed=len(daily_rets),
     )
+
+
+def block_bootstrap_stats(
+    r_values: Sequence[float],
+    *,
+    block_size: int = 5,
+    n_boot: int = 2000,
+    seed: int = 42,
+) -> dict[str, Any]:
+    """Moving-block bootstrap accounting for serial dependence & trade clustering."""
+    xs = [float(x) for x in r_values]
+    n = len(xs)
+    if n == 0:
+        return {
+            "method": "moving_block_bootstrap",
+            "block_size": int(block_size),
+            "n_boot": int(n_boot),
+            "seed": int(seed),
+            "n": 0,
+            "pf": 0.0,
+            "pf_ci95": [0.0, 0.0],
+            "exp_r": 0.0,
+            "exp_ci95": [0.0, 0.0],
+            "win_rate_pct": 0.0,
+            "max_dd_r": 0.0,
+            "pf_drop_top1": 0.0,
+            "pf_drop_top3": 0.0,
+            "p_exp_gt_0": 0.0,
+            "p_pf_gt_1": 0.0,
+            "sample_warning": "EMPTY_SAMPLE",
+        }
+
+    def _pf(vals: Sequence[float]) -> float:
+        gw = sum(v for v in vals if v > 0)
+        gl = abs(sum(v for v in vals if v < 0))
+        return (gw / gl) if gl > 1e-9 else (9.99 if gw > 0 else 0.0)
+
+    def _max_dd_r(vals: Sequence[float]) -> float:
+        eq = 0.0
+        peak = 0.0
+        mdd = 0.0
+        for v in vals:
+            eq += v
+            if eq > peak:
+                peak = eq
+            dd = peak - eq
+            if dd > mdd:
+                mdd = dd
+        return mdd
+
+    b = max(1, min(int(block_size), n))
+    rng = random.Random(seed)
+    pfs: list[float] = []
+    exps: list[float] = []
+    for _ in range(int(n_boot)):
+        samp: list[float] = []
+        while len(samp) < n:
+            start = rng.randrange(0, n)
+            for k in range(b):
+                samp.append(xs[(start + k) % n])
+                if len(samp) >= n:
+                    break
+        pfs.append(_pf(samp))
+        exps.append(sum(samp) / n)
+    pfs.sort()
+    exps.sort()
+    s_desc = sorted(xs, reverse=True)
+    wins = sum(1 for v in xs if v > 0)
+    warn = "LOW_SAMPLE_N_LT_100" if n < 100 else "ADEQUATE_SAMPLE"
+    return {
+        "method": "moving_block_bootstrap",
+        "block_size": b,
+        "n_boot": int(n_boot),
+        "seed": int(seed),
+        "n": n,
+        "pf": round(_pf(xs), 3),
+        "pf_ci95": [round(pfs[int(0.025 * len(pfs))], 3), round(pfs[min(len(pfs) - 1, int(0.975 * len(pfs)))], 3)],
+        "exp_r": round(sum(xs) / n, 4),
+        "exp_ci95": [round(exps[int(0.025 * len(exps))], 4), round(exps[min(len(exps) - 1, int(0.975 * len(exps)))], 4)],
+        "win_rate_pct": round((wins / n) * 100.0, 2),
+        "max_dd_r": round(_max_dd_r(xs), 3),
+        "pf_drop_top1": round(_pf(s_desc[1:]), 3) if n > 1 else 0.0,
+        "pf_drop_top3": round(_pf(s_desc[3:]), 3) if n > 3 else 0.0,
+        "p_exp_gt_0": round(sum(1 for e in exps if e > 0.0) / len(exps), 3),
+        "p_pf_gt_1": round(sum(1 for p in pfs if p > 1.0) / len(pfs), 3),
+        "sample_warning": warn,
+    }

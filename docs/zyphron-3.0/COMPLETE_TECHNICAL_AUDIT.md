@@ -1,28 +1,25 @@
 # Complete Technical Audit
 
 - Repository inventory: 312+ source/config files, Python 3.12 target, LF line endings enforced.
-- Key defects discovered and resolved across initial audit passes:
-  1. Telegram manual execution (`bot/handlers.py`) bypassed `RiskEngine`, `AdaptiveCapital`, and `validate_and_normalize_sltp` — **fixed** by routing through the unified risk path.
-  2. `TwoStepConfirmManager.create()` rejected `SET_DAILY_TARGET:<usd>:<mode>` causing `/dailytarget` crash — **fixed** (`5e43546`).
-  3. `PropFirmCircuitBreaker` lacked an explicit opt-in micro floor on `$55` Gold — **fixed** via `adaptive_micro_floor=True` (`13d7b1a`).
-  4. `MetaVetoFilter.from_dict()` allowed under-sampled serialized models (`5m` n=66, `1H` n=57) — **fixed** (`min_train_samples=120`).
-  5. Sub-minute `10s`/`30s` charts silently fell back to `15m`, lacked `secondsVisible`, and did not seed from first live tick — **fixed** (`ce2bcec`, `2f2a84b`, `0a28f83`).
-  6. 6 E2E tests failed inside live `16:45–18:30 ET` rollover window due to unmocked `api.server.check_rollover_blackout` — **fixed** in `feat/zyphron-3.0`.
+- All prior audit fixes preserved (`5e43546`, `13d7b1a`, `ce2bcec`, `2f2a84b`, `0a28f83`, `e081fc1`, `4077750`).
 
-## Independent Verification Mission Findings & Fixes (`feat/zyphron-3.0`)
+## Critical Remediation Summary (Phases 1–6)
 
-Five concrete defects were uncovered in PR #1 (`e081fc1`) and remediated on `feat/zyphron-3.0`:
+1. **Phase 1 — Normalized Broker Events & Durable Order Lifecycle Storage:**
+   - Added `BrokerExecutionEventType`, `BrokerExecutionEvent`, `DealFillRecord.swap`, `apply_event()`, `has_real_exposure`, `to_record()`, `from_record()` to `core/execution_fsm.py` (including safe handling of out-of-order `SENT`/`ACCEPTED` and overfill -> `RECONCILING`).
+   - Added SQLite migration `storage/migrations/011_order_lifecycle.sql` (`order_lifecycle`, `order_lifecycle_deals`, `compensation_actions`) and `storage/order_lifecycle_repo.py`.
+   - Built pure-Python `core/execution_coordinator.py` (`ExecutionCoordinator`) and wired it into `brokers/ctrader_adapter.py` (`on_execution_event` on `_handle_execution_event` and `_handle_disconnect`) and `api/server.py` (restores persisted trackers on startup).
+2. **Phase 2 — Real Startup & Reconnect Reconciliation Gate:**
+   - Implemented `ExecutionCoordinator.reconcile_with_broker(...)` (fail-closed on unavailable broker, missing local orders, orphan broker positions, or volume mismatch; replays deals idempotently; unlocks `fsm.mark_reconciled()` only when clean; keeps risk-reducing actions available while halted).
+3. **Phase 3 — Executable & Verified Multi-Leg Compensation:**
+   - Replaced plan-only logging in `api/server.py` with `await coordinator.execute_multileg_compensation(...)` (idempotent guard, refuses blind close when any leg is `UNKNOWN`, cancels pending unfilled legs, executes opposite-side close with bounded retries, verifies broker exposure dropped, persists every action to `compensation_actions`, and fires critical alerts on failure).
+4. **Phase 4 — Unified Authoritative Risk Execution Service:**
+   - Created `core/risk_service.py` (`UnifiedRiskRequest`, `UnifiedRiskDecision`, `evaluate_unified_order_risk`) enforcing strict quote freshness (`MISSING_QUOTE`/`STALE_QUOTE`), strict multi-currency FX conversion (`MISSING_FX_CONVERSION`), conservative floor-based lot normalization (`MIN_VOLUME_EXCEEDS_RISK_BUDGET`), real spread/slippage/commission, and zero cap lifting.
+   - Removed all `max(0.25, acp_*.max_single_trade_risk_pct)` occurrences across `api/server.py` and `bot/handlers.py`, and replaced `enforce_quote_age=False` in Telegram manual proposal execution with live quote evaluation.
+5. **Phase 5 — Backtest Integrity, Cost Modeling & Block Bootstrap:**
+   - Upgraded `backtest/integrity_and_stress.py`: deal-ID deduplication, collision-free fallback grouping, explicit `swap` accumulation, instrument-specific `contract_size`, per-trade `cost_r` scaling (no double-charging at `1.0x`), explicit Balsara RoR assumptions, and reproducible `block_bootstrap_stats(method="moving_block_bootstrap", block_size=5, n_boot=2000, seed=42)`.
+6. **Phase 6 — Structural Holdout Isolation & Regenerated Evidence:**
+   - Created `backtest/research_protocol.py` (`CandidateSelectionEngine.select()` structurally cannot accept Holdout parameters; `run_locked_reporting_evaluation()` runs only after all decisions are finalized).
+   - Regenerated `docs/zyphron-3.0/research_results.json` (`sha256:44bc2ab62a217586`): **9/10 `REJECTED`, 1/10 `SHADOW` (`Z3-EXP-008`, `1H`)**.
 
-1. **Unwired Runtime Components & No-Op Feature Flags (HIGH)** — `OrderLifecycleTracker`, `plan_multileg_compensation`, `ChampionChallengerGate`, `experiment_repo`, and all three feature flags (`ENABLE_ORDER_LIFECYCLE_TRACKER`, `ENABLE_MODEL_GOVERNANCE_GATE`, `ENABLE_EXPERIMENT_REGISTRY`) had zero runtime callers in `api/`, `brokers/`, or `bot/`.
-   - **Fix:** Wired all three feature flags into `api/server.py` (`lifespan` state + auto-trade RPC submission loop + partial-failure `plan_multileg_compensation`) and exposed additive `zyphron3_governance` telemetry via `/api/v2/brain/status` (`api/routes_v2.py`).
-2. **`correlation_id` Not Persisted in SQLite (HIGH)** — `api/server.py` attached `correlation_id` to proposal dicts, but `trade_proposals` lacked the column and `storage/quant_repo.py` dropped it on insert.
-   - **Fix:** Added backward-compatible `ALTER TABLE trade_proposals ADD COLUMN correlation_id TEXT` in `storage/db.py` (`init_schema`) and persisted/bound `correlation_id` in `storage/quant_repo.py`.
-3. **Holdout 2025–2026 Leakage in Research Acceptance Script (HIGH)** — Original `scripts/run_zyphron3_research_cycles.py` lines 152 & 155 used `m_ho_15["profit_factor"]` and `m_ho_10["trade_groups"]` directly inside the `decision` rule.
-   - **Fix:** Eliminated all `m_ho_*` references from decision/selection logic (now strictly Train 2020–2023 + Validation 2024). **Invalidated** the untouched quarantined status of the 2025–2026 Holdout (`INVALIDATED_PRIOR_LEAKAGE_REPORTING_ONLY`).
-4. **Silent Risk Bypass in Telegram Manual Execution When Equity <= 0 (HIGH)** — `bot/handlers.py` fell back to `eff_lot = min_lot` whenever `get_equity()` returned `0.0`.
-   - **Fix:** Changed to strict fail-closed rejection (`EQUITY_UNAVAILABLE`) before running `AdaptiveCapital` and `RiskEngine`.
-5. **`OrderLifecycleTracker` Overfill & Out-of-Order ACK Bugs (MEDIUM-HIGH)** — Overfill (`0.05` on requested `0.03`) silently transitioned to `FILLED`, and late out-of-order `ACCEPTED` after `PARTIALLY_FILLED`/`FILLED` raised `RuntimeError`.
-   - **Fix:** Overfill (`filled_volume > requested_volume + 1e-8`) now escalates to `RECONCILING` with `OVERFILL_DETECTED:<deal_id>` (including from `FILLED`), and stale out-of-order `ACCEPTED` ACKs are safely ignored.
-
-- **Verified Safe:** `RiskEngine` rejected `NaN`, `Inf`, `-100.0`, `0.0` equity and `NaN` entry price with zero false approvals.
-- **Final Independent Verdict:** **APPROVED FOR EXTENDED SHADOW** (`DEMO` forward fill validation remains `BLOCKED` until market reopens; `LIVE` strictly NOT authorized).
+- **Final Verdict:** **`APPROVED FOR EXTENDED SHADOW`** (`DEMO` fill validation `BLOCKED` until market reopens; `LIVE` strictly disabled).

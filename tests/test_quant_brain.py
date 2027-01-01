@@ -169,7 +169,8 @@ def test_learning_status_market_status_and_phase_c_proposals(tmp_path: Path, mon
             return [SimpleNamespace(broker_position_id=77, client_order_id="c1", symbol="XAUUSD", direction=1, volume_cents=100, entry_price=2650.0, stop_loss=2651.0, take_profit=2670.0)]
 
         def get_equity(self) -> float:
-            return 100.0
+            # $2,500 equity keeps 0.01 lot XAUUSD with $10 SL at 0.40% risk (inside unified risk cap).
+            return 2500.0
 
         def submit_two_leg_entry(self, *args: Any) -> list[str]:
             submitted.append(args)

@@ -844,6 +844,25 @@ export function HubScreen({
               </div>
             );
           })()}
+          {brainInsights?.zyphron3_governance && (() => {
+            const z3 = brainInsights.zyphron3_governance;
+            return (
+              <div style={{ paddingTop: 8, marginTop: 8, borderTop: "1px solid var(--border)", display: "flex", flexWrap: "wrap", gap: 6, alignItems: "center" }}>
+                <span className="pill pill-bull ltr-val" style={{ fontSize: 10 }}>
+                  Zyphron 3.0
+                </span>
+                <span className={`pill ltr-val ${z3.order_lifecycle_tracker_enabled ? "pill-bull" : ""}`} style={{ fontSize: 10 }}>
+                  Order FSM: {z3.order_lifecycle_tracker_enabled ? `ON (${z3.tracked_orders_count})` : "OFF"}
+                </span>
+                <span className={`pill ltr-val ${z3.model_governance_gate_enabled ? "pill-bull" : ""}`} style={{ fontSize: 10 }}>
+                  Model Gate: {z3.model_governance_gate_enabled ? "ON" : "OFF"}
+                </span>
+                <span className={`pill ltr-val ${z3.experiment_registry_enabled ? "pill-bull" : ""}`} style={{ fontSize: 10 }}>
+                  Exp Registry: {z3.experiment_registry_enabled ? "ON" : "OFF"}
+                </span>
+              </div>
+            );
+          })()}
         </div>
       )}
 

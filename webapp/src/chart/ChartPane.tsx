@@ -449,8 +449,8 @@ export function ChartPane({
       } else if (!didInitialFitRef.current) {
         const elW = containerRef.current?.clientWidth ?? 640;
         const targetSpan = elW >= 768 ? 165 : 115;
-        if (bars.length > targetSpan) {
-          chart.timeScale().setVisibleLogicalRange({ from: bars.length - targetSpan, to: bars.length + 14 });
+        if (cleanBars.length > targetSpan) {
+          chart.timeScale().setVisibleLogicalRange({ from: cleanBars.length - targetSpan, to: cleanBars.length + 14 });
         } else {
           chart.timeScale().fitContent();
         }

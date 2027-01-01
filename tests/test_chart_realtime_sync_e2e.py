@@ -143,3 +143,24 @@ def test_p01_coordinator_quarantine_blocks_new_entry_even_if_fsm_enabled(tmp_pat
         )
         assert resp.status_code == 503
         assert "QUARANTINED_EXPOSURE" in resp.text
+
+
+def test_market_status_detects_new_year_holiday_and_stale_ticks():
+    from api.server import _compute_market_status
+
+    # 2027-01-01 00:34 UTC (2026-12-31 19:34 EST) -> New Year Holiday closed
+    ny_eve = datetime(2027, 1, 1, 0, 34, tzinfo=timezone.utc)
+    st_ny = _compute_market_status(ny_eve, last_tick_ts_ms=int((ny_eve.timestamp() - 16000) * 1000))
+    assert st_ny["is_open"] is False
+    assert st_ny["status"] == "HOLIDAY_CLOSED"
+
+    # Regular weekday with stale ticks (> 5m) -> NO_LIVE_TICKS
+    tue = datetime(2027, 1, 5, 14, 0, tzinfo=timezone.utc)
+    st_stale = _compute_market_status(tue, last_tick_ts_ms=int((tue.timestamp() - 600) * 1000))
+    assert st_stale["is_open"] is False
+    assert st_stale["status"] == "NO_LIVE_TICKS"
+
+    # Live tick override still marks OPEN even on stale schedule boundary
+    st_live = _compute_market_status(ny_eve, last_tick_ts_ms=int((ny_eve.timestamp() - 5) * 1000))
+    assert st_live["is_open"] is True
+    assert st_live["status"] == "OPEN"

@@ -213,16 +213,22 @@ def _compute_ledger_stats(
 
 
 def _compute_market_status(now_utc: datetime, last_tick_ts_ms: int | None = None) -> dict[str, Any]:
-    """Check if Forex/XAUUSD market is open (live tick override + NY 17:00-18:00 rollover + Fri 17:00-Sun 18:00 NY)."""
+    """Check if Forex/XAUUSD market is open (live tick override + holidays + NY rollover + weekend)."""
     if last_tick_ts_ms and (now_utc.timestamp() * 1000.0 - float(last_tick_ts_ms)) <= 120_000.0:
         return {"is_open": True, "status": "OPEN", "label": "Market Open"}
     ny = now_utc.astimezone(ZoneInfo("America/New_York"))
     wd = ny.weekday()  # Mon=0 .. Sun=6
     hr = ny.hour
+    if (ny.month == 12 and ny.day == 25) or (ny.month == 12 and ny.day == 24 and hr >= 13):
+        return {"is_open": False, "status": "HOLIDAY_CLOSED", "label": "Market Closed (Holiday)"}
+    if (ny.month == 1 and ny.day == 1 and hr < 18) or (ny.month == 12 and ny.day == 31 and hr >= 15):
+        return {"is_open": False, "status": "HOLIDAY_CLOSED", "label": "Market Closed (New Year Holiday)"}
     if (wd == 4 and hr >= 17) or wd == 5 or (wd == 6 and hr < 18):
         return {"is_open": False, "status": "WEEKEND_CLOSED", "label": "Market Closed (Weekend)"}
     if hr == 17:
         return {"is_open": False, "status": "ROLLOVER", "label": "Daily Rollover (17:00–18:00 NY)"}
+    if last_tick_ts_ms is not None and last_tick_ts_ms > 0 and (now_utc.timestamp() * 1000.0 - float(last_tick_ts_ms)) > 300_000.0:
+        return {"is_open": False, "status": "NO_LIVE_TICKS", "label": "Market Closed / No Live Ticks"}
     return {"is_open": True, "status": "OPEN", "label": "Market Open"}
 
 

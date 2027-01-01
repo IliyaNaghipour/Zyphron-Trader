@@ -1587,6 +1587,13 @@ export const apiClient = {
           d1_warm: boolean;
         };
       } | null;
+      zyphron3_governance?: {
+        order_lifecycle_tracker_enabled: boolean;
+        tracked_orders_count: number;
+        model_governance_gate_enabled: boolean;
+        experiment_registry_enabled: boolean;
+        recent_experiments_count: number;
+      } | null;
     }>("/api/v2/brain/insights"),
   resetRewardEngine: () =>
     apiFetch<{ ok: boolean; reward_engine?: Record<string, unknown> }>("/api/v2/brain/reward/reset", {

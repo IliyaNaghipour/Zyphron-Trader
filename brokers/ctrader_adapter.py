@@ -185,6 +185,8 @@ class CTraderAdapter(BrokerAdapter):
         on_deal_closed: Optional[Callable[[dict[str, Any]], Any]] = None,
         on_positions_changed: Optional[Callable[[], Any]] = None,
         on_order_error: Optional[Callable[[str, str], Any]] = None,
+        on_execution_event: Optional[Callable[[Any], Any]] = None,
+        reconcile_hook: Optional[Callable[[list[dict[str, Any]], list[BrokerPosition], list[Any]], Any]] = None,
         client_factory: Optional[Callable[..., Any]] = None,
         reactor_ref: Any = None,
         connection_id: Optional[str] = None,
@@ -209,6 +211,8 @@ class CTraderAdapter(BrokerAdapter):
         self.on_deal_closed = on_deal_closed
         self.on_positions_changed = on_positions_changed
         self.on_order_error = on_order_error
+        self.on_execution_event = on_execution_event
+        self.reconcile_hook = reconcile_hook
         self._client_factory = client_factory
         self._reactor_override = reactor_ref
 
@@ -465,6 +469,16 @@ class CTraderAdapter(BrokerAdapter):
             if not fut.done():
                 fut.set_exception(ConnectionError(f"Disconnected: {reason}"))
         self._order_waiters.clear()
+        if self.on_execution_event is not None:
+            with contextlib.suppress(Exception):
+                from core.execution_fsm import BrokerExecutionEvent, BrokerExecutionEventType
+                self.on_execution_event(
+                    BrokerExecutionEvent(
+                        event_type=BrokerExecutionEventType.DISCONNECTED,
+                        reason=str(reason or "DISCONNECTED"),
+                        broker_ts_ms=int(time.time() * 1000),
+                    )
+                )
         if self.notifier is not None:
             await self.notifier.notify_health(f"cTrader disconnected: {reason}")
 
@@ -887,6 +901,25 @@ class CTraderAdapter(BrokerAdapter):
                     lt_req.period = TRENDBAR_PERIOD_M15
                     await self._rpc(lt_req)
                     self._subscribed_trendbar_ids.add(sid)
+
+        if self.reconcile_hook is not None:
+            rep = self.reconcile_hook(
+                list(self._pending_broker_orders.values()),
+                list(self._open_positions.values()),
+                [],
+            )
+            if rep is not None and not getattr(rep, "ok", True):
+                self.reconciled = False
+                self.fsm.halt_trading()
+                logger.warning(
+                    "cTrader handshake blocked by ExecutionCoordinator reconciliation: %s",
+                    getattr(rep, "status", "DISCREPANCY"),
+                )
+                if self.notifier is not None:
+                    await self.notifier.notify_health(
+                        f"⚠️ cTrader reconciliation held entries ({getattr(rep, 'status', 'DISCREPANCY')})"
+                    )
+                return
 
         self.reconciled = True
         self.fsm.mark_reconciled()
@@ -1363,6 +1396,48 @@ class CTraderAdapter(BrokerAdapter):
                     "description": err_code or f"EXEC_TYPE_{exec_type}",
                     "position_id": pid_val,
                 })
+
+        if self.on_execution_event is not None:
+            with contextlib.suppress(Exception):
+                from core.execution_fsm import BrokerExecutionEvent, BrokerExecutionEventType
+                ev_type_norm: BrokerExecutionEventType | None = None
+                if exec_type in (7, 8) or err_code:
+                    ev_type_norm = BrokerExecutionEventType.REJECTED
+                elif exec_type == 2:
+                    ev_type_norm = BrokerExecutionEventType.ACCEPTED
+                elif exec_type == 4:
+                    ev_type_norm = BrokerExecutionEventType.EXPIRED
+                elif exec_type in (5, 6):
+                    ev_type_norm = BrokerExecutionEventType.CANCELLED
+                elif deal is not None and int(getattr(deal, "dealId", 0)) > 0:
+                    d_vol_chk = float(getattr(deal, "filledVolume", 0) or getattr(deal, "volume", 0) or 0)
+                    req_vol_chk = float(getattr(pending, "volume_cents", 0) or 0) if pending is not None else d_vol_chk
+                    ev_type_norm = (
+                        BrokerExecutionEventType.PARTIAL_FILL
+                        if (req_vol_chk > 0 and d_vol_chk < req_vol_chk)
+                        else BrokerExecutionEventType.FULL_FILL
+                    )
+                if ev_type_norm is not None:
+                    md_ev = int(getattr(deal, "moneyDigits", self.money_digits) or self.money_digits) if deal is not None else self.money_digits
+                    close_det_ev = getattr(deal, "closePositionDetail", None) if deal is not None else None
+                    self.on_execution_event(
+                        BrokerExecutionEvent(
+                            event_type=ev_type_norm,
+                            client_order_id=cid,
+                            broker_order_id=str(getattr(order, "orderId", "") or "") or None if order is not None else None,
+                            deal_id=str(getattr(deal, "dealId", "") or "") or None if deal is not None else None,
+                            position_group_id=str(group_id or ""),
+                            symbol=(pending.symbol if pending is not None else ""),
+                            side=(pending.direction if pending is not None else 0),
+                            requested_volume=float(pending.volume_cents) if pending is not None else 0.0,
+                            executed_volume=float(getattr(deal, "filledVolume", 0) or getattr(deal, "volume", 0) or 0) if deal is not None else 0.0,
+                            fill_price=float(getattr(deal, "executionPrice", 0.0) or 0.0) if deal is not None else 0.0,
+                            commission=scale_money(int(getattr(deal, "commission", 0) or 0), md_ev) if deal is not None else 0.0,
+                            swap=scale_money(int(getattr(close_det_ev, "swap", 0) or 0), md_ev) if close_det_ev is not None else 0.0,
+                            broker_ts_ms=int(getattr(deal, "executionTimestamp", 0) or time.time() * 1000) if deal is not None else int(time.time() * 1000),
+                            reason=err_code or f"EXEC_TYPE_{exec_type}",
+                        )
+                    )
 
         if self.on_positions_changed is not None:
             with contextlib.suppress(Exception):

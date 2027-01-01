@@ -183,6 +183,7 @@ def test_gold_anti_chasing_blocks_tops_and_emits_tp3() -> None:
 
 def test_single_lot_auto_trade_targets_tp3_on_5m_xauusd(tmp_path: Path, monkeypatch) -> None:
     monkeypatch.delenv("PYTEST_CURRENT_TEST", raising=False)
+    monkeypatch.setattr("api.server.check_rollover_blackout", lambda _dt: SimpleNamespace(allowed=True, reason="OK"))
     cfg = Settings(
         _env_file=None,
         PIP_ENV="DEMO",

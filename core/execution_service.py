@@ -130,3 +130,12 @@ def check_proposal_price_drift(
         return (False, round(drift_r, 3), f"PRICE_DRIFT_TOO_HIGH:{drift_r:.2f}R")
 
     return (True, round(drift_r, 3), "OK")
+
+
+def make_correlation_id(symbol: str, timeframe: str, bar_ts_ms: int, strategy_id: str = "PIP_UNIFIED") -> str:
+    """Create a deterministic, traceable UTC correlation ID linking signal -> order -> deal -> analytics."""
+    sym_u = (symbol or "XAUUSD").strip().upper()
+    tf_c = (timeframe or "15m").strip()
+    st_c = (strategy_id or "GEN").strip().upper().replace("PIP_", "")
+    ts_s = int(bar_ts_ms // 1000) if int(bar_ts_ms) > 10_000_000_000 else int(bar_ts_ms)
+    return f"CID-{st_c}-{sym_u}-{tf_c}-{ts_s}"

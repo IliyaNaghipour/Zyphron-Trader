@@ -51,8 +51,19 @@ from brokers.session_manager import UserSessionManager
 from config.settings import Settings
 from core.adaptive_capital import compute_adaptive_capital_profile
 from core.drawing_alert_engine import DrawingAlertEngine, DrawingAlertSpec
-from core.execution_fsm import ExecutionFSM, make_client_order_id
-from core.execution_service import resolve_exit_reference_price
+from core.execution_coordinator import ExecutionCoordinator
+from core.execution_fsm import (
+    BrokerExecutionEvent,
+    BrokerExecutionEventType,
+    ExecutionFSM,
+    OrderLifecycleState,
+    OrderLifecycleTracker,
+    make_client_order_id,
+    plan_multileg_compensation,
+)
+from core.execution_service import make_correlation_id, resolve_exit_reference_price
+from core.model_governance import ChampionChallengerGate
+from storage import order_lifecycle_repo
 from core.house_money import HouseMoneyManager
 from core.indicators import tv_atr
 from core.microstructure import (
@@ -338,6 +349,12 @@ def create_app(
         ctrl_dict.setdefault("scalp_trade", bool(cfg.SCALP_TRADE_ENABLED))
         ctrl_dict.setdefault("subminute_trade", bool(getattr(cfg, "SUBMINUTE_TRADE_ENABLED", False)))
         app.state.control_state = ctrl_dict
+        app.state.order_trackers = {} if bool(getattr(cfg, "ENABLE_ORDER_LIFECYCLE_TRACKER", True)) else None
+        app.state.last_multileg_compensation = None
+        app.state.model_governance_gate = (
+            ChampionChallengerGate() if bool(getattr(cfg, "ENABLE_MODEL_GOVERNANCE_GATE", True)) else None
+        )
+        app.state.experiment_registry_enabled = bool(getattr(cfg, "ENABLE_EXPERIMENT_REGISTRY", True))
 
         house_money = HouseMoneyManager(
             base_lot=cfg.AUTO_TRADE_LOT_SIZE,
@@ -572,6 +589,16 @@ def create_app(
         bot: Bot | None = Bot(token=cfg.TELEGRAM_BOT_TOKEN) if cfg.TELEGRAM_BOT_TOKEN else None
         notifier = TelegramNotifier(bot=bot, admin_id=admin_id)
         fsm = ExecutionFSM()
+        coordinator: ExecutionCoordinator | None = None
+        if bool(getattr(cfg, "ENABLE_ORDER_LIFECYCLE_TRACKER", True)):
+            coordinator = ExecutionCoordinator(fsm=fsm, db=app.state.db, repo=order_lifecycle_repo)
+            restored_n = coordinator.restore_from_storage()
+            if restored_n > 0:
+                logger.info("ExecutionCoordinator restored %d persisted order lifecycle trackers", restored_n)
+            app.state.order_trackers = coordinator.trackers
+        else:
+            app.state.order_trackers = None
+        app.state.execution_coordinator = coordinator
         app.state.bot = bot
         app.state.notifier = notifier
         app.state.fsm = fsm
@@ -1463,8 +1490,10 @@ def create_app(
                     app.state.last_auto_trade_skip_reason = f"META_VETO_BLOCKED:{mv_p:.2f}"
                     logger.info("PIP_UNIFIED [%s %s] META_VETO_BLOCKED(p=%.3f)", sym_u, tf_key, mv_p)
                     return
+            corr_id = make_correlation_id(ev.symbol, ev.timeframe, int(bar_ts_ms or now_s * 1000), ev.strategy_id)
             rec = {
                 "proposal_id": prop_id,
+                "correlation_id": corr_id,
                 "symbol": ev.symbol,
                 "timeframe": ev.timeframe,
                 "strategy_id": ev.strategy_id,
@@ -1634,7 +1663,7 @@ def create_app(
                         is_open_swing=False,
                     )
                     rk_u = RiskEngine(
-                        max_auto_risk_pct=max(0.25, acp_u.max_single_trade_risk_pct),
+                        max_auto_risk_pct=acp_u.max_single_trade_risk_pct,
                         max_cost_r=eff_max_cost_r_u,
                         max_quote_age_sec=10.0,
                     ).evaluate(
@@ -1741,6 +1770,8 @@ def create_app(
                         t_skip = "NO_BROKER_ADAPTER"
                     elif not cur_fsm.trading_enabled:
                         t_skip = "NOT_RECONCILED"
+                    elif is_legacy and coordinator is not None and not coordinator.can_submit_new_entry()[0]:
+                        t_skip = coordinator.can_submit_new_entry()[1]
                     elif cur_pb.locked:
                         t_skip = f"PROP_GUARD_LOCKED:{cur_pb.lock_reason or ''}"
                     elif loss_streak_blocked:
@@ -1805,14 +1836,68 @@ def create_app(
                                         legs.append(("S1", vol_c, tp_single, "SINGLE"))
                                 else:
                                     legs = [("S1", vol_c, tp_single, "SINGLE")]
+                                leg_trackers: list[OrderLifecycleTracker] = []
                                 for leg_suffix, leg_vol, leg_tp, leg_tag in legs:
                                     cid = make_client_order_id(gid, leg_suffix)
+                                    tracker: OrderLifecycleTracker | None = None
+                                    if coordinator is not None:
+                                        tracker = coordinator.register_order(
+                                            client_order_id=cid,
+                                            correlation_id=corr_id,
+                                            requested_volume=float(leg_vol),
+                                            position_group_id=gid,
+                                            symbol=sym_u,
+                                            side=ev.direction,
+                                        )
+                                        coordinator.handle_event(
+                                            BrokerExecutionEvent(
+                                                event_type=BrokerExecutionEventType.SUBMITTED,
+                                                client_order_id=cid,
+                                                position_group_id=gid,
+                                                correlation_id=corr_id,
+                                                symbol=sym_u,
+                                                side=ev.direction,
+                                                requested_volume=float(leg_vol),
+                                                reason="rpc_submit",
+                                            )
+                                        )
+                                        leg_trackers.append(tracker)
                                     rpc_res = await cur_adapter.submit_market_order_rpc(
                                         OrderRequest(cid, gid, "PIP_UNIFIED", sym_u, ev.direction, leg_vol, ev.sl_price, leg_tp, leg_tag)
                                     )
                                     if not rpc_res.get("ok"):
-                                        rpc_failed = f"{rpc_res.get('error_code', 'ERR')}: {rpc_res.get('description', 'Rejected')}"
+                                        err_code = str(rpc_res.get("error_code", "ERR"))
+                                        if coordinator is not None:
+                                            ev_fail = (
+                                                BrokerExecutionEventType.TIMEOUT
+                                                if "TIMEOUT" in err_code.upper()
+                                                else BrokerExecutionEventType.REJECTED
+                                            )
+                                            coordinator.handle_event(
+                                                BrokerExecutionEvent(
+                                                    event_type=ev_fail,
+                                                    client_order_id=cid,
+                                                    position_group_id=gid,
+                                                    correlation_id=corr_id,
+                                                    symbol=sym_u,
+                                                    side=ev.direction,
+                                                    reason=f"RPC_{ev_fail.value}:{err_code}",
+                                                )
+                                            )
+                                        rpc_failed = f"{err_code}: {rpc_res.get('description', 'Rejected')}"
                                         break
+                                    if coordinator is not None:
+                                        coordinator.handle_event(
+                                            BrokerExecutionEvent(
+                                                event_type=BrokerExecutionEventType.ACCEPTED,
+                                                client_order_id=cid,
+                                                position_group_id=gid,
+                                                correlation_id=corr_id,
+                                                symbol=sym_u,
+                                                side=ev.direction,
+                                                reason="rpc_ok",
+                                            )
+                                        )
                                     cids.append(cid)
                                     leg_vols[cid] = leg_vol
                             else:
@@ -1823,6 +1908,18 @@ def create_app(
                                     leg_vols[ck] = max(1, vol_c // max(1, len(cids)))
 
                             if rpc_failed is not None:
+                                if cids and coordinator is not None:
+                                    comp_res = await coordinator.execute_multileg_compensation(
+                                        gid,
+                                        cur_adapter,
+                                        alert_cb=(notifier.notify_health if notifier is not None else None),
+                                    )
+                                    app.state.last_multileg_compensation = comp_res
+                                    logger.error("MULTI-LEG PARTIAL FAILURE [%s]: %s", gid, comp_res)
+                                elif cids and leg_trackers:
+                                    comp = plan_multileg_compensation(gid, leg_trackers)
+                                    app.state.last_multileg_compensation = comp
+                                    logger.error("MULTI-LEG PARTIAL FAILURE [%s]: %s", gid, comp)
                                 if is_legacy:
                                     app.state.last_auto_trade_skip_reason = f"BROKER_REJECTED:{rpc_failed}"
                                     quant_repo.update_proposal_status(app.state.db, prop_id, "FAILED")
@@ -2129,7 +2226,7 @@ def create_app(
                     est_risk_usd = sl_d * (lot_cfg * mult_usd)
                     actual_risk_pct_sc = ((est_risk_usd / cur_eq) * 100.0) if cur_eq > 0 else 0.5
                     rk_sc = RiskEngine(
-                        max_auto_risk_pct=max(0.25, acp_sc.max_single_trade_risk_pct),
+                        max_auto_risk_pct=acp_sc.max_single_trade_risk_pct,
                         max_cost_r=eff_max_cost_r_sc,
                         max_quote_age_sec=10.0,
                     ).evaluate(
@@ -2207,6 +2304,8 @@ def create_app(
                         t_skip = "NO_BROKER_ADAPTER"
                     elif not cur_fsm.trading_enabled:
                         t_skip = "NOT_RECONCILED"
+                    elif is_legacy and coordinator is not None and not coordinator.can_submit_new_entry()[0]:
+                        t_skip = coordinator.can_submit_new_entry()[1]
                     elif cur_pb.locked:
                         t_skip = f"PROP_GUARD_LOCKED:{cur_pb.lock_reason or ''}"
                     elif loss_streak_sc_blocked:
@@ -2620,6 +2719,16 @@ def create_app(
                 on_deal_closed=_on_deal_closed,
                 on_positions_changed=lambda: _spawn_bg(_broadcast_positions()),
                 on_order_error=lambda code, desc: _spawn_bg(ws_hub.broadcast_order_error(code, desc)),
+                on_execution_event=(coordinator.handle_event if coordinator is not None else None),
+                reconcile_hook=(
+                    (lambda ords, pos, deals: coordinator.reconcile_with_broker(
+                        broker_open_orders=ords,
+                        broker_open_positions=pos,
+                        broker_deals=deals,
+                    ))
+                    if coordinator is not None
+                    else None
+                ),
             )
             saved_custom_syms = repo.get_state(app.state.db, "custom_watchlist_symbols", [])
             if isinstance(saved_custom_syms, list):

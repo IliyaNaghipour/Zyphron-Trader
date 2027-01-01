@@ -125,6 +125,8 @@ def test_e2e_server_unified_shadow_and_veto_without_breaking_guards(tmp_path: Pa
     import time
     from types import SimpleNamespace
     from fastapi.testclient import TestClient
+
+    monkeypatch.setattr("api.server.check_rollover_blackout", lambda _dt: SimpleNamespace(allowed=True, reason="OK"))
     from api.server import create_app
     from config.settings import Settings
     from core.models import Bar

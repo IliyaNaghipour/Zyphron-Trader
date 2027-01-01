@@ -849,9 +849,59 @@ def build_dispatcher(
         lot_size = spec.lot_size if spec else 10_000
         step_vol = spec.step_volume if spec else 100
         min_vol = spec.min_volume if spec else 100
-        vol_cents = max(min_vol, int(round(0.01 * lot_size / step_vol)) * step_vol)
-        gid = f"TG{int(time.time())}"
+        max_vol = getattr(spec, "max_volume", 10_000_000) if spec else 10_000_000
+        digits = int(getattr(spec, "digits", 2) or 2)
+        min_lot = max(0.001, round(min_vol / max(1, lot_size), 4))
+        prop_entry_px = float(prop["entry_price"])
+        sl_px = float(prop["sl_price"])
         tp_target = float(prop.get("tp3_price") or prop.get("tp2_price") or prop["tp1_price"])
+        eq_tg = float(u_ad.get_equity() or 0.0) if hasattr(u_ad, "get_equity") else 0.0
+        if eq_tg <= 0:
+            await cb.answer("Blocked (EQUITY_UNAVAILABLE): Cannot size risk without broker equity.", show_alert=True)
+            return
+        from core.execution_service import resolve_entry_reference_price
+        from core.risk_service import UnifiedRiskRequest, evaluate_unified_order_risk
+
+        live_quotes_tg = getattr(market_data, "live_quotes", None) if market_data is not None else None
+        q_tg = live_quotes_tg.get(sym) if isinstance(live_quotes_tg, dict) else None
+        bid_tg = float(q_tg[0]) if (q_tg is not None and len(q_tg) >= 2) else None
+        ask_tg = float(q_tg[1]) if (q_tg is not None and len(q_tg) >= 2) else None
+        q_ts_tg = float(q_tg[2]) if (q_tg is not None and len(q_tg) >= 3) else None
+        live_entry_tg = resolve_entry_reference_price(prop_dir, bid_tg, ask_tg, prop_entry_px) or prop_entry_px
+        acct_ccy_tg = str(getattr(u_ad, "account_currency", "USD") or "USD")
+        rk_dec = evaluate_unified_order_risk(
+            UnifiedRiskRequest(
+                symbol=sym,
+                direction=prop_dir,
+                entry_price=live_entry_tg,
+                proposal_entry_price=prop_entry_px,
+                sl_price=sl_px,
+                tp_price=tp_target,
+                equity=eq_tg,
+                account_currency=acct_ccy_tg,
+                bid=bid_tg,
+                ask=ask_tg,
+                quote_ts_ms=q_ts_tg,
+                enforce_quote_age=True,
+                max_quote_age_sec=10.0,
+                min_lot=min_lot,
+                lot_size_cents=lot_size,
+                min_volume_cents=min_vol,
+                max_volume_cents=max_vol,
+                step_volume_cents=step_vol,
+                digits=digits,
+                live_quotes=live_quotes_tg if isinstance(live_quotes_tg, dict) else None,
+            )
+        )
+        if not rk_dec.approved or rk_dec.norm_sl is None:
+            await cb.answer(f"Blocked ({rk_dec.reason}): Unified RiskService rejected order.", show_alert=True)
+            return
+        norm_sl = rk_dec.norm_sl
+        norm_tp = rk_dec.norm_tp
+        vol_cents = rk_dec.volume_cents
+        gid = f"TG{int(time.time())}"
+        prop["sl_price"] = norm_sl
+        tp_target = float(norm_tp or tp_target)
         if hasattr(u_ad, "submit_two_leg_entry_rpc"):
             rpc_res = await u_ad.submit_two_leg_entry_rpc(
                 gid, str(prop["strategy_id"]), sym, int(prop["direction"]),

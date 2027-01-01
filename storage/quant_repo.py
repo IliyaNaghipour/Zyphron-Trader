@@ -91,14 +91,15 @@ def insert_trade_proposal(db: Database, rec: dict[str, Any]) -> None:
         c.execute(
             """
             INSERT OR REPLACE INTO trade_proposals(
-                proposal_id, symbol, timeframe, strategy_id, direction,
+                proposal_id, correlation_id, symbol, timeframe, strategy_id, direction,
                 entry_price, sl_price, tp1_price, tp2_price, tp3_price, rr_ratio,
                 confidence, macro_bias, news_guard_ok, reasons_json,
                 status, created_at_utc, expires_at_utc
-            ) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
+            ) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
             """,
             (
                 str(rec["proposal_id"]),
+                str(rec["correlation_id"]) if rec.get("correlation_id") else None,
                 str(rec["symbol"]),
                 str(rec.get("timeframe", "15m")),
                 str(rec["strategy_id"]),

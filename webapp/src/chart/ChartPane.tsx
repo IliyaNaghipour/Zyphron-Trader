@@ -20,7 +20,7 @@ import { ZonePrimitive, type ZoneItem } from "./zonePrimitive";
 import { HeatmapPrimitive } from "./heatmapPrimitive";
 import { AutoStructurePrimitive, DEFAULT_AUTO_STRUCT_OPTIONS, type AutoStructureLayerOptions } from "./autoStructurePrimitive";
 import { toHeikinAshi, type OhlcBar } from "./heikinAshi";
-import { applyLiveTickToBar, mergeLiveBarUpdate, normalizeChartTf } from "./liveCandleSync";
+import { applyLiveTickToBar, mergeAndDedupeBars, mergeLiveBarUpdate, normalizeChartTf } from "./liveCandleSync";
 import { DrawingManager } from "./drawing/DrawingManager";
 import { PositionOverlay, type PositionSltpAmend } from "./PositionOverlay";
 import { PendingOrderPlanner } from "./PendingOrderPlanner";
@@ -387,19 +387,20 @@ export function ChartPane({
     const chart = chartRef.current;
     if (!series || !chart) return;
     if (bars.length > 0) {
+      const cleanBars = mergeAndDedupeBars([], bars);
       const curKey = `${symbol}:${timeframe}`;
       const sameSeries = loadedKeyRef.current === curKey;
       const prevLen = prevLenRef.current;
       const prevFirst = prevFirstTimeRef.current;
-      const prepended = sameSeries && prevFirst > 0 && bars[0].time < prevFirst && bars.length > prevLen;
-      const addedCount = prepended ? bars.length - prevLen : 0;
+      const prepended = sameSeries && prevFirst > 0 && cleanBars[0].time < prevFirst && cleanBars.length > prevLen;
+      const addedCount = prepended ? cleanBars.length - prevLen : 0;
       const savedRange = prepended ? chart.timeScale().getVisibleLogicalRange() : null;
 
       const prevLive = lastLiveBarRef.current;
       if (chartType === "line" || chartType === "area" || chartType === "baseline") {
-        series.setData(bars.map((b) => ({ time: b.time as Time, value: b.close })));
+        series.setData(cleanBars.map((b) => ({ time: b.time as Time, value: b.close })));
       } else if (chartType === "heikin_ashi") {
-        const ha = toHeikinAshi(bars);
+        const ha = toHeikinAshi(cleanBars);
         series.setData(ha);
         if (ha.length >= 2) {
           const prevHa = ha[ha.length - 2];
@@ -412,9 +413,9 @@ export function ChartPane({
           lastHaAnchorsRef.current = null;
         }
       } else {
-        series.setData(bars.map((b) => ({ ...b, time: b.time as Time })));
+        series.setData(cleanBars.map((b) => ({ ...b, time: b.time as Time })));
       }
-      const lastInBars = bars[bars.length - 1];
+      const lastInBars = cleanBars[cleanBars.length - 1];
       let effectiveLast = lastInBars;
       if (sameSeries && prevLive && prevLive.time >= lastInBars.time) {
         if (prevLive.time === lastInBars.time) {
@@ -456,10 +457,18 @@ export function ChartPane({
         didInitialFitRef.current = true;
       }
       loadedKeyRef.current = curKey;
-      prevLenRef.current = bars.length;
-      prevFirstTimeRef.current = bars[0].time;
+      prevLenRef.current = cleanBars.length;
+      prevFirstTimeRef.current = cleanBars[0].time;
       lastLiveBarRef.current = effectiveLast;
       setLiveHudBar(effectiveLast);
+    } else {
+      series.setData([]);
+      loadedKeyRef.current = `${symbol}:${timeframe}`;
+      prevLenRef.current = 0;
+      prevFirstTimeRef.current = 0;
+      lastLiveBarRef.current = null;
+      lastHaAnchorsRef.current = null;
+      setLiveHudBar(null);
     }
     drawingManager?.setContext(symbol, timeframe, bars);
   }, [bars, chartType, symbol, timeframe, drawingManager]);
@@ -526,7 +535,18 @@ export function ChartPane({
           try {
             if (chartType === "line" || chartType === "area" || chartType === "baseline") {
               series.update({ time: next.time as Time, value: next.close });
-            } else if (chartType !== "heikin_ashi") {
+            } else if (chartType === "heikin_ashi") {
+              const anc = lastHaAnchorsRef.current;
+              const haClose = (next.open + next.high + next.low + next.close) / 4;
+              const haOpen = anc ? (anc.prevHaOpen + anc.prevHaClose) / 2 : (next.open + next.close) / 2;
+              series.update({
+                time: next.time as Time,
+                open: haOpen,
+                high: Math.max(next.high, haOpen, haClose),
+                low: Math.min(next.low, haOpen, haClose),
+                close: haClose,
+              });
+            } else {
               series.update({ time: next.time as Time, open: next.open, high: next.high, low: next.low, close: next.close });
             }
           } catch {

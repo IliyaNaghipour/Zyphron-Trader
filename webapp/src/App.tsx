@@ -18,7 +18,7 @@ import { LiveWsClient } from "./api/wsClient";
 import { BiometricLockOverlay } from "./components/BiometricLockOverlay";
 import { SectionErrorBoundary } from "./components/SectionErrorBoundary";
 import type { EnabledIndicators } from "./chart/ChartPane";
-import { normalizeChartTf } from "./chart/liveCandleSync";
+import { mergeAndDedupeBars, normalizeChartTf, upsertClosedBar } from "./chart/liveCandleSync";
 import { type PositionSltpAmend } from "./chart/PositionOverlay";
 import { DrawingManager } from "./chart/drawing/DrawingManager";
 import type { DrawingObject } from "./chart/drawing/types";
@@ -419,6 +419,7 @@ export function App() {
     let ws: LiveWsClient | null = null;
     let statusTimer: number | null = null;
     let refreshTimer: number | null = null;
+    let barResyncTimer: number | null = null;
     let cancelled = false;
 
     const resyncCandles = () => {
@@ -430,14 +431,7 @@ export function App() {
         .then((res) => {
           if (cancelled || sym !== symbolRef.current || tf !== timeframeRef.current) return;
           if (res.bars.length > 0) {
-            setBars((prev) => {
-              const incomingLast = res.bars[res.bars.length - 1];
-              if (prev.length > 0 && prev[prev.length - 1].time > incomingLast.time) {
-                const keptNewer = prev.filter((b) => b.time > incomingLast.time);
-                return [...res.bars, ...keptNewer];
-              }
-              return res.bars;
-            });
+            setBars((prev) => mergeAndDedupeBars(prev, res.bars));
             setLastPrice(res.last_price ?? res.bars[res.bars.length - 1].close);
           }
           setIndicators(res.indicators ?? null);
@@ -616,18 +610,17 @@ export function App() {
             const sym = String(ev.symbol ?? "XAUUSD").toUpperCase();
             const tfStr = String(ev.tf ?? "15m");
             const isClosed = Boolean(ev.closed);
-            setLiveBar({ symbol: sym, tf: tfStr, closed: isClosed, bar: b });
-            if (sym === symbolRef.current.toUpperCase() && normalizeChartTf(tfStr) === normalizeChartTf(timeframeRef.current) && isClosed) {
-              setLastPrice(b.close);
-              setBars((prev) => {
-                if (prev.length === 0) return [b];
-                const last = prev[prev.length - 1];
-                if (b.time < last.time) return prev;
-                if (b.time === last.time) {
-                  return [...prev.slice(0, -1), b];
-                }
-                return [...prev, b];
-              });
+            if (sym === symbolRef.current.toUpperCase() && normalizeChartTf(tfStr) === normalizeChartTf(timeframeRef.current)) {
+              setLiveBar({ symbol: sym, tf: tfStr, closed: isClosed, bar: b });
+              if (isClosed) {
+                setLastPrice(b.close);
+                setBars((prev) => upsertClosedBar(prev, b));
+                if (barResyncTimer !== null) window.clearTimeout(barResyncTimer);
+                barResyncTimer = window.setTimeout(() => {
+                  barResyncTimer = null;
+                  resyncCandles();
+                }, 400);
+              }
             }
           }
         });
@@ -644,6 +637,7 @@ export function App() {
       document.removeEventListener("visibilitychange", onVisibility);
       if (statusTimer !== null) window.clearInterval(statusTimer);
       if (refreshTimer !== null) window.clearInterval(refreshTimer);
+      if (barResyncTimer !== null) window.clearTimeout(barResyncTimer);
       ws?.disconnect();
     };
   }, [authSessionKey, drawingManager, notify, refreshWatchlist]);
@@ -652,12 +646,13 @@ export function App() {
     if (authState !== "authenticated") return;
     let stale = false;
     setCandlesLoading(true);
+    setLiveBar(null);
     setBars([]);
     void apiClient
       .getCandles(timeframe, 600, symbol)
       .then((res) => {
         if (stale) return;
-        setBars(res.bars);
+        setBars((prev) => mergeAndDedupeBars(prev, res.bars));
         lastCandleSyncAtRef.current = Date.now();
         setIndicators(res.indicators ?? null);
         setRegime(res.regime);
@@ -799,14 +794,7 @@ export function App() {
       .then((res) => {
         if (stale || reqSym !== symbolRef.current || reqTf !== timeframeRef.current) return;
         if (res.bars.length > 0) {
-          setBars((prev) => {
-            const incomingLast = res.bars[res.bars.length - 1];
-            if (prev.length > 0 && prev[prev.length - 1].time > incomingLast.time) {
-              const keptNewer = prev.filter((b) => b.time > incomingLast.time);
-              return [...res.bars, ...keptNewer];
-            }
-            return res.bars;
-          });
+          setBars((prev) => mergeAndDedupeBars(prev, res.bars));
           setLastPrice(res.last_price ?? res.bars[res.bars.length - 1].close);
         }
         setIndicators(res.indicators ?? null);

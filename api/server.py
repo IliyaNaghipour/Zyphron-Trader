@@ -1770,6 +1770,8 @@ def create_app(
                         t_skip = "NO_BROKER_ADAPTER"
                     elif not cur_fsm.trading_enabled:
                         t_skip = "NOT_RECONCILED"
+                    elif is_legacy and coordinator is not None and not coordinator.can_submit_new_entry()[0]:
+                        t_skip = coordinator.can_submit_new_entry()[1]
                     elif cur_pb.locked:
                         t_skip = f"PROP_GUARD_LOCKED:{cur_pb.lock_reason or ''}"
                     elif loss_streak_blocked:
@@ -2302,6 +2304,8 @@ def create_app(
                         t_skip = "NO_BROKER_ADAPTER"
                     elif not cur_fsm.trading_enabled:
                         t_skip = "NOT_RECONCILED"
+                    elif is_legacy and coordinator is not None and not coordinator.can_submit_new_entry()[0]:
+                        t_skip = coordinator.can_submit_new_entry()[1]
                     elif cur_pb.locked:
                         t_skip = f"PROP_GUARD_LOCKED:{cur_pb.lock_reason or ''}"
                     elif loss_streak_sc_blocked:
@@ -2716,6 +2720,15 @@ def create_app(
                 on_positions_changed=lambda: _spawn_bg(_broadcast_positions()),
                 on_order_error=lambda code, desc: _spawn_bg(ws_hub.broadcast_order_error(code, desc)),
                 on_execution_event=(coordinator.handle_event if coordinator is not None else None),
+                reconcile_hook=(
+                    (lambda ords, pos, deals: coordinator.reconcile_with_broker(
+                        broker_open_orders=ords,
+                        broker_open_positions=pos,
+                        broker_deals=deals,
+                    ))
+                    if coordinator is not None
+                    else None
+                ),
             )
             saved_custom_syms = repo.get_state(app.state.db, "custom_watchlist_symbols", [])
             if isinstance(saved_custom_syms, list):

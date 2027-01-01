@@ -186,6 +186,7 @@ class CTraderAdapter(BrokerAdapter):
         on_positions_changed: Optional[Callable[[], Any]] = None,
         on_order_error: Optional[Callable[[str, str], Any]] = None,
         on_execution_event: Optional[Callable[[Any], Any]] = None,
+        reconcile_hook: Optional[Callable[[list[dict[str, Any]], list[BrokerPosition], list[Any]], Any]] = None,
         client_factory: Optional[Callable[..., Any]] = None,
         reactor_ref: Any = None,
         connection_id: Optional[str] = None,
@@ -211,6 +212,7 @@ class CTraderAdapter(BrokerAdapter):
         self.on_positions_changed = on_positions_changed
         self.on_order_error = on_order_error
         self.on_execution_event = on_execution_event
+        self.reconcile_hook = reconcile_hook
         self._client_factory = client_factory
         self._reactor_override = reactor_ref
 
@@ -899,6 +901,25 @@ class CTraderAdapter(BrokerAdapter):
                     lt_req.period = TRENDBAR_PERIOD_M15
                     await self._rpc(lt_req)
                     self._subscribed_trendbar_ids.add(sid)
+
+        if self.reconcile_hook is not None:
+            rep = self.reconcile_hook(
+                list(self._pending_broker_orders.values()),
+                list(self._open_positions.values()),
+                [],
+            )
+            if rep is not None and not getattr(rep, "ok", True):
+                self.reconciled = False
+                self.fsm.halt_trading()
+                logger.warning(
+                    "cTrader handshake blocked by ExecutionCoordinator reconciliation: %s",
+                    getattr(rep, "status", "DISCREPANCY"),
+                )
+                if self.notifier is not None:
+                    await self.notifier.notify_health(
+                        f"⚠️ cTrader reconciliation held entries ({getattr(rep, 'status', 'DISCREPANCY')})"
+                    )
+                return
 
         self.reconciled = True
         self.fsm.mark_reconciled()

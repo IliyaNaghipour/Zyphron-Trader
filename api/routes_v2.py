@@ -35,6 +35,7 @@ from core.risk_calculator import (
     validate_sl_tp,
 )
 from core.risk_engine import RiskEngine
+from core.risk_service import UnifiedRiskRequest, evaluate_unified_order_risk
 from core.sessions import classify as classify_session, weekend_guard_stage
 from fundamental.macro_scorer import evaluate_news_guard
 from fundamental.models import EconomicEvent
@@ -1325,28 +1326,49 @@ def create_v2_router(require_jwt: Callable[..., dict]) -> APIRouter:
         entry_px = float(ref_px) if (ref_px is not None and float(ref_px) > 0) else body.sl_price
         if not is_shadow and ref_px is not None and float(ref_px) > 0:
             q_live = mds.live_quotes.get(sym)
-            spread_v = max(0.0, float(q_live[1]) - float(q_live[0])) if (q_live and len(q_live) >= 2 and q_live[1] >= q_live[0]) else 0.0
+            bid_q = float(q_live[0]) if (q_live and len(q_live) >= 2) else None
+            ask_q = float(q_live[1]) if (q_live and len(q_live) >= 2) else None
+            spread_v = max(0.0, ask_q - bid_q) if (bid_q is not None and ask_q is not None and ask_q >= bid_q) else 0.0
             q_ts_ms = float(q_live[2]) if (q_live and len(q_live) >= 3) else None
             eq_chk = float(adapter.get_equity() or 0.0) if (adapter is not None and hasattr(adapter, "get_equity")) else 10_000.0
-            risk_chk = RiskEngine(
-                max_auto_risk_pct=float(getattr(cfg, "AUTO_TRADE_MAX_RISK_PCT", 0.5)),
-                micro_live_risk_pct=float(getattr(cfg, "MICRO_LIVE_RISK_PCT", 0.25)),
-            ).evaluate(
-                symbol=sym,
-                direction=direction,
-                entry_price=entry_px,
-                sl_price=body.sl_price,
-                equity=max(1.0, eq_chk),
-                requested_risk_pct=float(body.risk_pct),
-                spread_usd=spread_v,
-                quote_ts_ms=q_ts_ms,
-                now_sec=now_utc.timestamp(),
-                is_micro_live=(effective_env == "LIVE"),
-                enforce_quote_age=(q_ts_ms is not None and q_ts_ms > 0),
-                fx_quote_to_acct=compute_fx_quote_to_acct(sym, entry_px, live_quotes=mds.live_quotes),
+            meta_q = get_symbol_meta(sym)
+            spec_q = getattr(adapter, "symbol_specs", {}).get(sym)
+            lot_sz_q = spec_q.lot_size if spec_q else meta_q.lot_size_cents
+            step_q = spec_q.step_volume if spec_q else (1 if meta_q.is_crypto else 100)
+            min_q = spec_q.min_volume if spec_q else (100 if not sym.startswith("XAG") else 5000)
+            max_q = spec_q.max_volume if spec_q else 10_000_000
+            acct_ccy_q = str(getattr(adapter, "account_currency", "USD") or "USD")
+            rk_dec_q = evaluate_unified_order_risk(
+                UnifiedRiskRequest(
+                    symbol=sym,
+                    direction=direction,
+                    entry_price=entry_px,
+                    sl_price=body.sl_price,
+                    tp_price=body.tp2_price or body.tp1_price,
+                    equity=max(1.0, eq_chk),
+                    account_currency=acct_ccy_q,
+                    requested_risk_pct=float(body.risk_pct),
+                    max_risk_pct_override=float(
+                        getattr(cfg, "MICRO_LIVE_RISK_PCT", 0.25)
+                        if effective_env == "LIVE"
+                        else getattr(cfg, "AUTO_TRADE_MAX_RISK_PCT", 0.5)
+                    ),
+                    bid=bid_q,
+                    ask=ask_q,
+                    spread_usd=spread_v,
+                    quote_ts_ms=q_ts_ms,
+                    now_sec=now_utc.timestamp(),
+                    enforce_quote_age=(q_ts_ms is not None and q_ts_ms > 0),
+                    lot_size_cents=lot_sz_q,
+                    min_volume_cents=min_q,
+                    max_volume_cents=max_q,
+                    step_volume_cents=step_q,
+                    live_quotes=mds.live_quotes,
+                    is_micro_live=(effective_env == "LIVE"),
+                )
             )
-            if not risk_chk.approved:
-                raise HTTPException(status_code=400, detail=f"RISK_REJECTED: {risk_chk.reason}")
+            if not rk_dec_q.approved:
+                raise HTTPException(status_code=400, detail=f"RISK_REJECTED: {rk_dec_q.reason}")
         tp1 = body.tp1_price or (entry_px + abs(entry_px - body.sl_price) * 1.5 * direction)
         sig = Signal(
             strategy_id="MANUAL_ONECLICK",
@@ -1435,6 +1457,11 @@ def create_v2_router(require_jwt: Callable[..., dict]) -> APIRouter:
 
         if fsm is not None and not fsm.trading_enabled:
             raise HTTPException(status_code=503, detail="Trading disabled until Startup Reconciliation completes")
+        coord_q = getattr(request.app.state, "execution_coordinator", None)
+        if coord_q is not None and coord_q.fsm is fsm:
+            ok_ent_q, ent_reason_q = coord_q.can_submit_new_entry()
+            if not ok_ent_q:
+                raise HTTPException(status_code=503, detail=f"Trading disabled ({ent_reason_q})")
 
         meta = get_symbol_meta(sym)
         spec = getattr(adapter, "symbol_specs", {}).get(sym)
@@ -1460,8 +1487,8 @@ def create_v2_router(require_jwt: Callable[..., dict]) -> APIRouter:
                 max_volume=max_vol,
                 cents_per_unit=cents_per_unit,
             )
-        if vol_cents <= 0:
-            vol_cents = min_vol
+            if vol_cents < min_vol:
+                raise HTTPException(status_code=400, detail="RISK_REJECTED: MIN_VOLUME_EXCEEDS_RISK_BUDGET")
 
         group_id = f"MC{now_sec}"
         cids: list[str] = []
@@ -2369,12 +2396,18 @@ def create_v2_router(require_jwt: Callable[..., dict]) -> APIRouter:
             raise HTTPException(status_code=503, detail="Broker adapter not connected")
         if fsm is not None and not fsm.trading_enabled:
             raise HTTPException(status_code=503, detail="Trading disabled until Startup Reconciliation completes")
+        coord_pr = getattr(request.app.state, "execution_coordinator", None)
+        if coord_pr is not None and coord_pr.fsm is fsm:
+            ok_ent_pr, ent_reason_pr = coord_pr.can_submit_new_entry()
+            if not ok_ent_pr:
+                raise HTTPException(status_code=503, detail=f"Trading disabled ({ent_reason_pr})")
 
         mds = request.app.state.market_data
         prop_dir = int(prop["direction"])
         q_pr = mds.live_quotes.get(sym)
         bid_pr = float(q_pr[0]) if (q_pr is not None and len(q_pr) >= 2) else None
         ask_pr = float(q_pr[1]) if (q_pr is not None and len(q_pr) >= 2) else None
+        q_ts_pr = float(q_pr[2]) if (q_pr is not None and len(q_pr) >= 3) else None
         live_entry_pr = resolve_entry_reference_price(prop_dir, bid_pr, ask_pr, mds.last_price_for(sym))
         if live_entry_pr is not None and live_entry_pr > 0:
             drift_ok, _drift_r, drift_reason = check_proposal_price_drift(
@@ -2382,6 +2415,38 @@ def create_v2_router(require_jwt: Callable[..., dict]) -> APIRouter:
             )
             if not drift_ok:
                 raise HTTPException(status_code=409, detail=drift_reason)
+        eq_pr = float(adapter.get_equity() or 0.0) if hasattr(adapter, "get_equity") else 0.0
+        if eq_pr > 0:
+            meta_pr = get_symbol_meta(sym)
+            spec_pr = getattr(adapter, "symbol_specs", {}).get(sym)
+            lot_sz_pr = getattr(spec_pr, "lot_size", meta_pr.lot_size_cents) if spec_pr else meta_pr.lot_size_cents
+            step_pr = getattr(spec_pr, "step_volume", 1 if meta_pr.is_crypto else 100) if spec_pr else (1 if meta_pr.is_crypto else 100)
+            min_pr = getattr(spec_pr, "min_volume", 100) if spec_pr else 100
+            max_pr = getattr(spec_pr, "max_volume", 10_000_000) if spec_pr else 10_000_000
+            rk_pr = evaluate_unified_order_risk(
+                UnifiedRiskRequest(
+                    symbol=sym,
+                    direction=prop_dir,
+                    entry_price=float(live_entry_pr or prop["entry_price"]),
+                    proposal_entry_price=float(prop["entry_price"]),
+                    sl_price=float(prop["sl_price"]),
+                    tp_price=float(prop.get("tp3_price") or prop.get("tp2_price") or prop["tp1_price"]),
+                    equity=eq_pr,
+                    account_currency=str(getattr(adapter, "account_currency", "USD") or "USD"),
+                    bid=bid_pr,
+                    ask=ask_pr,
+                    quote_ts_ms=q_ts_pr,
+                    now_sec=now_utc.timestamp(),
+                    enforce_quote_age=(q_ts_pr is not None and q_ts_pr > 0),
+                    lot_size_cents=lot_sz_pr,
+                    min_volume_cents=min_pr,
+                    max_volume_cents=max_pr,
+                    step_volume_cents=step_pr,
+                    live_quotes=mds.live_quotes,
+                )
+            )
+            if not rk_pr.approved:
+                raise HTTPException(status_code=400, detail=f"RISK_REJECTED: {rk_pr.reason}")
 
         # Hard Anti-Hedge & Pyramiding check on proposal execution
         open_exp_pr: list[OpenExposure] = []

@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { alignBucketSec, applyLiveTickToBar, mergeLiveBarUpdate, normalizeChartTf } from "./liveCandleSync";
+import { alignBucketSec, applyLiveTickToBar, mergeAndDedupeBars, mergeLiveBarUpdate, normalizeChartTf, upsertClosedBar } from "./liveCandleSync";
 
 describe("liveCandleSync", () => {
   it("normalizes timeframes and aligns all 9 timeframes consistently", () => {
@@ -106,5 +106,40 @@ describe("liveCandleSync", () => {
     expect(seed30).toEqual({ time: b30, open: 3501.5, high: 3501.5, low: 3501.5, close: 3501.5 });
     // Standard TFs still require an existing bar anchor
     expect(applyLiveTickToBar(null, 3501.5, b30 + 7, "15m")).toBeNull();
+  });
+
+  it("merges and deduplicates bars canonically while preserving newer streaming bars", () => {
+    const t0 = Date.UTC(2026, 11, 30, 10, 0, 0) / 1000;
+    const existing = [
+      { time: t0 + 900, open: 2651, high: 2653, low: 2650, close: 2652 },
+      { time: t0 + 1800, open: 2652, high: 2655, low: 2652, close: 2654 }, // newer WS bar
+    ];
+    const incoming = [
+      { time: t0 + 900, open: 2651, high: 2652, low: 2650, close: 2651.5 },
+      { time: t0, open: 2650, high: 2651, low: 2649, close: 2651 },
+      { time: t0 + 900, open: 2651, high: 2652.5, low: 2650, close: 2652 }, // duplicate
+    ];
+    const merged = mergeAndDedupeBars(existing, incoming);
+    expect(merged.map((b) => b.time)).toEqual([t0, t0 + 900, t0 + 1800]);
+    expect(merged[1].close).toBe(2652);
+    expect(merged[2].close).toBe(2654);
+  });
+
+  it("upserts closed bars idempotently and rejects out-of-order older overwrites", () => {
+    const t0 = Date.UTC(2026, 11, 30, 10, 0, 0) / 1000;
+    const bars = [
+      { time: t0, open: 2650, high: 2651, low: 2649, close: 2650.5 },
+      { time: t0 + 900, open: 2650.5, high: 2652, low: 2650, close: 2651.5 },
+    ];
+    // Out-of-order older bar ignored
+    expect(upsertClosedBar(bars, { time: t0, open: 1, high: 1, low: 1, close: 1 })).toBe(bars);
+    // Same bucket replaced
+    const repl = upsertClosedBar(bars, { time: t0 + 900, open: 2650.5, high: 2653, low: 2650, close: 2652.5 });
+    expect(repl).toHaveLength(2);
+    expect(repl[1].close).toBe(2652.5);
+    // Newer bucket appended
+    const app = upsertClosedBar(repl, { time: t0 + 1800, open: 2652.5, high: 2654, low: 2652, close: 2653.5 });
+    expect(app).toHaveLength(3);
+    expect(app[2].time).toBe(t0 + 1800);
   });
 });

@@ -22,4 +22,11 @@
    - Created `backtest/research_protocol.py` (`CandidateSelectionEngine.select()` structurally cannot accept Holdout parameters; `run_locked_reporting_evaluation()` runs only after all decisions are finalized).
    - Regenerated `docs/zyphron-3.0/research_results.json` (`sha256:44bc2ab62a217586`): **9/10 `REJECTED`, 1/10 `SHADOW` (`Z3-EXP-008`, `1H`)**.
 
+## Final Mandate Remediation (P0-1, P0-2, P0-3)
+
+- **P0-1 — Operational Reconciliation Readiness Gate:** Added `reconcile_hook` to `CTraderAdapter.__init__` and invoked it in `_run_handshake()` before `self.reconciled = True; self.fsm.mark_reconciled()`. Wired `reconcile_hook` and `coordinator.can_submit_new_entry()` across `api/server.py` (unified & scalp gates) and `api/routes_v2.py` (`/orders/quick` & `/proposals/{id}/execute`).
+- **P0-2 — Chart Engine & Real-Time Data Synchronization:** Added `mergeAndDedupeBars` & `upsertClosedBar` to `webapp/src/chart/liveCandleSync.ts`; fixed `webapp/src/App.tsx` (clear `liveBar` on sym/tf switch, guard WS `bar` events strictly to active sym/tf, debounced `resyncCandles()` on bar close so indicators/zones/structure refresh live); fixed `webapp/src/chart/ChartPane.tsx` (empty `bars` cleanup, canonical dedup/sort before `series.setData`, `heikin_ashi` visibility-resume flush). Added Vitest and backend E2E tests (`test_chart_realtime_sync_e2e.py`).
+- **P0-3 — Centralized Risk Enforcement in `api/routes_v2.py`:** Routed `/orders/quick` and `/proposals/{id}/execute` through `evaluate_unified_order_risk(...)`, replacing ad-hoc `RiskEngine` calls and removing the fallback that forced `vol_cents = min_vol` when below minimum volume.
+
+- **Conditional Merge Gate Status:** **`MERGE HELD`** (`PR #1` NOT merged to `main` because live Demo fill validation requires open market ticks and `Z3-EXP-008` requires `n >= 100` forward Shadow trades).
 - **Final Verdict:** **`APPROVED FOR EXTENDED SHADOW`** (`DEMO` fill validation `BLOCKED` until market reopens; `LIVE` strictly disabled).

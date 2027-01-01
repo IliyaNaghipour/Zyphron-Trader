@@ -114,3 +114,34 @@ export function mergeLiveBarUpdate(
     close: prev.close,
   };
 }
+
+/**
+ * Canonically merge and deduplicate OHLC bars by UTC timestamp (ascending).
+ * Preserves strictly newer streaming bars already present when a slower REST response arrives.
+ */
+export function mergeAndDedupeBars(existing: OhlcBar[], incoming: OhlcBar[]): OhlcBar[] {
+  const byTime = new Map<number, OhlcBar>();
+  for (const b of incoming) {
+    if (!Number.isFinite(b.time) || !Number.isFinite(b.close)) continue;
+    byTime.set(b.time, b);
+  }
+  const incomingMax = incoming.length > 0 ? incoming[incoming.length - 1].time : -Infinity;
+  for (const b of existing) {
+    if (!Number.isFinite(b.time) || !Number.isFinite(b.close)) continue;
+    if (!byTime.has(b.time) && b.time > incomingMax) {
+      byTime.set(b.time, b);
+    }
+  }
+  return Array.from(byTime.values()).sort((a, b) => a.time - b.time);
+}
+
+/**
+ * Idempotently upsert a closed bar without allowing out-of-order older bars to overwrite newer history.
+ */
+export function upsertClosedBar(bars: OhlcBar[], bar: OhlcBar): OhlcBar[] {
+  if (bars.length === 0) return [bar];
+  const last = bars[bars.length - 1];
+  if (bar.time < last.time) return bars;
+  if (bar.time === last.time) return [...bars.slice(0, -1), bar];
+  return [...bars, bar];
+}

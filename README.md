@@ -1,23 +1,27 @@
 <div align="center">
 
-<img src="./docs/assets/zyphron-hero-banner.jpg" alt="Zyphron Trader 3.0 Hero Banner" width="100%" />
+<img src="./docs/assets/zyphron-hero-banner.jpg" alt="ZyphronTrade 3.5 Hero Banner" width="100%" />
 
-# ⚡ Zyphron Trader 3.0
+<p><img src="./webapp/public/icon.svg" alt="ZyphronTrade Logo" width="76" height="76" /></p>
 
-**Unified Autonomous Algorithmic Trading Platform, Quantitative Research Lab & Multi-Client Terminal**
+# ⚡ ZyphronTrade 3.5
 
-*Built on the pure-Python Single-Brain PIP Core 5.3 engine — engineered for execution integrity, fail-closed risk governance, and low-footprint Linux deployment (2 GB RAM VPS).*
+**Unified Autonomous 6-Module Algorithmic Trading Platform, Adaptive Capital Router & TradingView Obsidian Terminal**
+
+*Built on the pure-Python Single-Brain PIP Core 5.3 engine — engineered for zero-contradiction orchestration, fail-closed risk governance, and low-footprint Linux deployment (2 GB RAM VPS).*
 
 [![CI](https://github.com/IliyaNaghipour/Zyphron-Trader/actions/workflows/ci.yml/badge.svg)](https://github.com/IliyaNaghipour/Zyphron-Trader/actions/workflows/ci.yml)
 [![Python 3.12](https://img.shields.io/badge/Python-3.12-3776AB?logo=python&logoColor=white)](https://www.python.org/)
 [![FastAPI](https://img.shields.io/badge/Backend-FastAPI-009688?logo=fastapi&logoColor=white)](https://fastapi.tiangolo.com/)
 [![React 19](https://img.shields.io/badge/WebApp-React%2019%20%2B%20TypeScript-61DAFB?logo=react&logoColor=black)](https://react.dev/)
 [![Lightweight Charts](https://img.shields.io/badge/Charts-Lightweight%20Charts%20v5-131722?logo=tradingview&logoColor=white)](https://www.tradingview.com/lightweight-charts/)
-[![Android APK](https://img.shields.io/badge/Android-v3.0.0%20Signed-3DDC84?logo=android&logoColor=white)](https://github.com/IliyaNaghipour/Zyphron-Trader/actions/workflows/android-apk.yml)
+[![Android APK](https://img.shields.io/badge/Android-v2.3.0%20Signed-22C55E?logo=android&logoColor=white)](https://github.com/IliyaNaghipour/Zyphron-Trader/releases/latest)
+[![Tests](https://img.shields.io/badge/Tests-411%2B%20Pytest%20%7C%2042%20Vitest-22C55E)](#quantitative-research--revalidation)
+[![Protocol](https://img.shields.io/badge/Protocol-2027__FORWARD__SHADOW__ONLY-2962FF)](#quantitative-research--revalidation)
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](./LICENSE)
 [![Execution](https://img.shields.io/badge/Mode-DEMO--First%20%7C%20LIVE%20Gated-orange.svg)](#legal--financial-risk-disclaimer)
 
-[**Live Terminal**](https://zafroon.zyphron.ir) · [**Architecture**](#system-architecture) · [**Visual Showcase**](#system-visual-showcase) · [**Quant Revalidation**](#quantitative-research--revalidation) · [**Audit Docs**](./docs/zyphron-3.0/COMPLETE_TECHNICAL_AUDIT.md) · [**Security**](./SECURITY.md) · [**License & Copyright**](#copyright-trademark--license)
+[**Live Terminal**](https://zafroon.zyphron.ir) · [**Download APK (v2.3.0)**](https://github.com/IliyaNaghipour/Zyphron-Trader/releases/latest) · [**Architecture**](#system-architecture) · [**Visual Showcase**](#system-visual-showcase) · [**Quant Revalidation**](#quantitative-research--revalidation) · [**Audit Docs**](./docs/zyphron-3.0/COMPLETE_TECHNICAL_AUDIT.md) · [**Security**](./SECURITY.md)
 
 </div>
 
@@ -25,11 +29,13 @@
 
 ## Executive Overview
 
-**Zyphron Trader 3.0** unifies broker execution, institutional risk controls, real-time multi-timeframe charting, causal quantitative research, and multi-user client delivery into a single coherent platform — with **zero duplicate strategy, risk, execution, or database engines**.
+**ZyphronTrade 3.5** unifies broker execution, institutional risk controls, real-time multi-timeframe charting, causal quantitative research, and multi-user client delivery into a single zero-contradiction platform — with **zero duplicate strategy, risk, execution, or database engines**.
 
+- **6-Module Zero-Contradiction Orchestrator (`core/orchestrator.py`):** Coordinates `KillSwitch > SyncSupervisor > NewsMacroGuardian > CapitalRouter > DecisionArbiter > PredictiveMetaAnalyst > QuantMathEngine` over an immutable `MarketCycleSnapshot` with anti-hedge enforcement, dynamic heat cap (`<= 2.5%`), and HTF-over-LTF priority.
+- **Universal Capital Router v2 (`core/capital_router.py`):** Scales cleanly across **any equity (`$10–$100,000+`) × any leverage (`1:10–1:1000`)** using two-constraint sizing (Risk Cap **AND** Leverage/Margin Cap), **Stop-Out Shield** (`post_sl_margin_level >= stop_out_level + 50%`), dynamic concurrency, and cent/micro Gold CFD priority (`XAUUSDC`, `XAUUSDM`).
 - **Backend:** FastAPI + WebSocket Hub + `cTrader Open API` + single-writer `SQLite WAL` (`uv`, Python 3.12).
-- **WebApp:** React 19 + TypeScript + Vite + TradingView Lightweight Charts v5 (`10s` through `1M` timeframes, live holiday/rollover/stale-tick banners, drawing tools, heatmaps, Hub governance telemetry).
-- **Android App:** Native signed release (`ir.zyphron.trader`, `v3.0.0`, `versionCode 230`) with rotating OTP login, biometric lock, and OTA `InAppUpdater`.
+- **TradingView Obsidian WebApp:** React 19 + TypeScript + Vite + Lightweight Charts v5 featuring the new **ZyphronTrade** vector identity, frosted-glass bilingual RTL/LTR login terminal, live 6-module orchestrator grid, locked `2027_FORWARD_SHADOW_ONLY` card, and searchable **22-Venue Brokers & Exchanges Hub** (9 `DIRECT LIVE`, 13 `BRIDGE / API`).
+- **Android App (`v2.3.0` Signed):** Native release (`ir.zyphron.trader`) with the new adaptive candlestick launcher icon, TradingView Obsidian theme, squircle splash screen, updated glance widget, biometric lock, and OTA `InAppUpdater`.
 - **Telegram Control Plane:** `aiogram v3` bot with two-step confirmations for risk changes and `FLATTEN_ALL`, plus headless `mplfinance` (`Agg`) chart snapshots.
 
 ---
@@ -112,6 +118,9 @@ stateDiagram-v2
 
 | Subsystem | Authoritative Module(s) | Key Guarantees & Engineering Invariants |
 | --- | --- | --- |
+| **6-Module Orchestrator** | `core/orchestrator.py` | Strict authority hierarchy (`KillSwitch > SyncSupervisor > NewsMacroGuardian > CapitalRouter > DecisionArbiter > PredictiveMetaAnalyst > QuantMathEngine`) over immutable `MarketCycleSnapshot`; live status exposed at `/api/v2/brain/status` (`unified_orchestrator_6m`). |
+| **Universal Capital Router v2** | `core/capital_router.py`, `core/adaptive_capital.py` | Supports `$10–$100,000+` equity × `1:10–1:1000` leverage with two-constraint sizing (Risk Cap + Margin Cap), **Stop-Out Shield** (`post_sl_margin_level >= stop_out_level + 50%`), dynamic concurrency, and cent/micro Gold CFD (`XAUUSDC`/`XAUUSDM`) priority. |
+| **Universal 22-Venue Hub** | `webapp/src/screens/BrokersScreen.tsx` | Searchable, filterable directory covering 9 `DIRECT LIVE` presets (IC Markets, Pepperstone, FTMO, Funding Pips, FxPro, TopFX, Binance, Bybit, etc.) and 13 `BRIDGE / API` venues (OKX, KuCoin, Bitget, Gate.io, MEXC, BingX, Coinbase, Kraken, MT5, MT4, TradeLocker, Match-Trader, Interactive Brokers). |
 | **Single-Brain Purity** | `core/`, `fundamental/` | Zero imports from `ctrader_open_api`, `fastapi`, `aiogram`, `pandas`, or `TA-Lib`. Enforced automatically on every GitHub Actions CI run. TradingView-exact math (`tv_tr`, `tv_rma`, `tv_ema`, `tv_pivothigh`, `tv_pivotlow`) evaluated on closed bars only. |
 | **Point-in-Time Macro** | `fundamental/` | Strict anti-lookahead guard (`available_at_utc <= current_event_utc`) across all economic releases and macro proxies; missing data is marked unavailable rather than fabricated. |
 | **Execution Coordinator** | `core/execution_coordinator.py`, `core/execution_fsm.py`, `storage/order_lifecycle_repo.py` | Normalized `BrokerExecutionEvent` contract, idempotent `deal_id` deduplication, weighted average fill price, commission/swap accumulation, overfill escalation (`-> RECONCILING`), out-of-order `SENT`/`ACCEPTED` safety, and full crash/restart reconstruction from SQLite (`011_order_lifecycle.sql`). |
@@ -144,6 +153,22 @@ All backtests enforce **chronological separation**, **deal-ID trade grouping**, 
 
 **Key honest finding:** Even rejected `15m` baseline `Z3-EXP-001` jumped from `TV PF = 0.79` (`2020–2024`) to `BB-PF = 2.11` (`2025–2026`), demonstrating that the `2025–2026` uplift is dominated by a Gold macro trend regime tailwind rather than proven all-regime edge. Forward protocol `2027_FORWARD_SHADOW_ONLY` requires `n >= 100` closed trade groups per timeframe before promoting any candidate.
 
+### Zyphron 3.5 — 1,230-Evaluation Unified Tournament & Cross-Asset Validation
+
+Evaluated **82 structured candidates × 5 Purged Walk-Forward folds × 3 cost stress levels = 1,230 causal evaluations** via pickle-free `backtest/feature_store.py` and `backtest/unified_tournament.py` (strictly future-bar fills `bars[i+1..i+4]`, scale-invariant breakeven buffer `max(sd * 0.02, cost * 1.15)`).
+
+| Engine / Symbol | Config | Fold% | Train+Val (`2020–2024`) | `2025–26` Reporting-Only | Verdict |
+| --- | --- | ---: | --- | --- | --- |
+| **`PIP_UNIFIED` `15m` (XAUUSD)** | `T35-010` (`TP2`) | **100%** | `n=113`, `PF=1.81`, `DD=5.3%` | `BB-PF=1.86` `[1.138, 2.810]` | **CHAMPION (`SHADOW`)** |
+| **`PIP_UNIFIED` `15m` (XAUUSD)** | `T35-011` (`SPLIT_TP2_TP3`) | **100%** | `n=112`, `PF=1.82`, `DD=5.7%` | `BB-PF=2.04` `[1.219, 3.344]` | **RUNNER-UP (`SHADOW`)** |
+| **`PIP_UNIFIED` `1H` (XAUUSD)** | `T35-047` (`TP3`, no `TRENDING`) | **100%** | `n=41`, `PF=2.09`, `DD=3.2%` | `BB-PF=2.37` `[0.662, 6.717]` | **CHAMPION (`SHADOW`)** |
+| `PIP_UNIFIED` `30m` / `RANGE_SWEEP` / `S2` / `S4` | Various (causal fill) | 20–60% | `PF 0.64–1.14` | `PF 0.57–1.28` | **REJECTED (Disabled)** |
+| `PAXGUSDT` Spot (`0.12%` fee, zero retuning) | `T35-010/011/047` | — | `PF 0.38–0.43` | `PF 0.29–0.47` | Use Cent CFD (`XAUUSDC`) |
+| `EURUSD` (`1.0 pip`, zero retuning) | `T35-047` (`1H`) | — | `PF=1.16` | `1x=1.42 / 1.5x=1.37 / 2x=1.31` | Positive across splits |
+| `GBPUSD` (`1.3 pip`, zero retuning) | `T35-010/011/047` | — | `PF 0.72–0.80` | `PF 0.55–0.62` | Needs FX-specific tuning |
+
+Full evidence: [UNIFIED_TOURNAMENT_REPORT.md](./docs/zyphron-3.0/UNIFIED_TOURNAMENT_REPORT.md) · [MULTISYMBOL_TOURNAMENT_REPORT.md](./docs/zyphron-3.0/MULTISYMBOL_TOURNAMENT_REPORT.md) · [`config/shadow_2027_protocol.json`](./config/shadow_2027_protocol.json) (`params_sha256: 4a873b26749c...1c1f`).
+
 ---
 
 <details>
@@ -153,20 +178,20 @@ All backtests enforce **chronological separation**, **deal-ID trade grouping**, 
 .
 ├── api/                 # FastAPI server, REST v2 routes, WebSocket hub, MarketDataService, TMA/OTP auth
 ├── android-app/         # Native Android wrapper (Kotlin, Gradle 8.11, signed OTA InAppUpdater)
-├── backtest/            # Cost stress suite, moving-block bootstrap, research protocol, 11-tier scalability
+├── backtest/            # Cost stress suite, moving-block bootstrap, feature store & unified tournament
 ├── bot/                 # aiogram v3 Telegram control bot, 2-step confirms, mplfinance (Agg) snapshots
 ├── brokers/             # cTrader Open API, Binance Paper, Crypto adapters & session manager
-├── config/              # Pydantic settings, strategy YAML & calibrated policy artifacts
-├── core/                # Pure-Python Single Brain (zero broker/web/pandas/TA-Lib imports)
+├── config/              # Pydantic settings, strategy YAML & frozen shadow_2027_protocol.json
+├── core/                # Pure-Python Single Brain (orchestrator, capital_router, risk_service)
 ├── docs/
 │   ├── assets/          # Hero banner, real mplfinance snapshot & quant revalidation dashboard
-│   └── zyphron-3.0/     # 21 institutional audit, risk, execution & research reports + JSON evidence
+│   └── zyphron-3.0/     # Institutional audits, 1,230-eval tournament & multi-symbol reports + JSON evidence
 ├── fundamental/         # Point-in-time economic calendar & macro scoring
 ├── predictive_engine/   # Shadow/diagnostic predictive heatmap & inference integration
-├── scripts/             # Server deployment, policy seeding & isolated research cycle runner
+├── scripts/             # Server deploy, 10x full-core verifier, shadow monitor & tournament runners
 ├── storage/             # Single-writer SQLite WAL DB, migrations (002–011) & repositories
-├── tests/               # 400+ automated unit, integration, reconciliation, risk, chart & E2E tests
-└── webapp/              # React 19 + TypeScript + Vite + Lightweight Charts v5 terminal
+├── tests/               # 411+ pytest + 42 vitest automated unit, integration, risk & E2E tests
+└── webapp/              # React 19 + TypeScript + Vite + TradingView Obsidian terminal (22-venue hub)
 ```
 
 </details>
@@ -195,6 +220,7 @@ cp .env.demo.example .env
 <details>
 <summary><b>Complete Documentation Index (docs/zyphron-3.0/)</b> (click to expand)</summary>
 
+- [Unified Tournament (1,230 Evals)](./docs/zyphron-3.0/UNIFIED_TOURNAMENT_REPORT.md) · [Multi-Symbol Validation](./docs/zyphron-3.0/MULTISYMBOL_TOURNAMENT_REPORT.md) · [Shadow 2027 Protocol](./config/shadow_2027_protocol.json)
 - [System Architecture](./docs/zyphron-3.0/SYSTEM_ARCHITECTURE.md) · [Dependency Map](./docs/zyphron-3.0/SYSTEM_DEPENDENCY_MAP.md) · [Integration Contracts](./docs/zyphron-3.0/INTEGRATION_CONTRACTS.md)
 - [Complete Technical Audit](./docs/zyphron-3.0/COMPLETE_TECHNICAL_AUDIT.md) · [Execution & Broker Audit](./docs/zyphron-3.0/EXECUTION_AND_BROKER_AUDIT.md) · [Financial Risk Audit](./docs/zyphron-3.0/FINANCIAL_RISK_AUDIT.md)
 - [Performance Comparison](./docs/zyphron-3.0/PERFORMANCE_COMPARISON.md) · [Backtest Validation](./docs/zyphron-3.0/BACKTEST_VALIDATION.md) · [Experiment Registry](./docs/zyphron-3.0/EXPERIMENT_REGISTRY.md)
@@ -222,7 +248,7 @@ cp .env.demo.example .env
 
 - **Copyright:** `Copyright © 2026 Iliya Naghipour. All Rights Reserved.`
 - **Source Code License:** Licensed under the **[MIT License](./LICENSE)**.
-- **Trademarks & Branding:** **Zyphron Trader™**, **Zyphron Trader 3.0™**, **PIP Core 5.3™**, the hero artwork, and project branding remain the exclusive trademarks of **Iliya Naghipour** — see the full **[NOTICE](./NOTICE)** file for trademark boundaries and third-party open-source acknowledgments.
+- **Trademarks & Branding:** **ZyphronTrade™**, **Zyphron Trader™**, **PIP Core 5.3™**, the logo/hero artwork, and project branding remain the exclusive trademarks of **Iliya Naghipour** — see the full **[NOTICE](./NOTICE)** file for trademark boundaries and third-party open-source acknowledgments.
 - **Security Reporting:** Please follow **[SECURITY.md](./SECURITY.md)** to report vulnerabilities privately.
 
 ---

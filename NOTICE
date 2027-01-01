@@ -1,0 +1,32 @@
+Zyphron Trader 3.0 (PIP Core 5.3 Engine)
+Copyright (c) 2026 Iliya Naghipour. All Rights Reserved.
+
+Licensed under the MIT License (see the LICENSE file in the repository root).
+
+TRADEMARK & BRANDING NOTICE
+---------------------------
+"Zyphron Trader", "Zyphron Trader 3.0", "PIP Core 5.3", and associated logos,
+visual themes, hero artwork, and documentation branding are trademarks of
+Iliya Naghipour. The MIT License grants rights to the source code only and
+does not grant permission to use these trademarks or branding in a way that
+implies endorsement or official affiliation without prior written permission.
+
+THIRD-PARTY SOFTWARE ACKNOWLEDGMENTS
+------------------------------------
+This project incorporates and interfaces with open-source libraries under
+their respective licenses, including:
+- FastAPI & Pydantic (MIT)
+- React 19 & Vite (MIT)
+- TradingView Lightweight Charts (Apache-2.0)
+- aiogram (MIT)
+- cTrader Open API protobuf definitions (Spotware Systems Ltd.)
+- mplfinance & matplotlib (BSD / PSF-compatible)
+- uv & pytest (MIT / Apache-2.0)
+
+FINANCIAL RISK & NO-WARRANTY NOTICE
+-----------------------------------
+This software is provided strictly for software engineering, quantitative
+research, and educational purposes. It does not constitute financial or
+investment advice, makes no guarantee of profitability, and disables live
+real-money execution by default. See README.md for the full Legal &
+Financial Risk Disclaimer.

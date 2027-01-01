@@ -21,7 +21,7 @@ import jwt
 from aiogram import Bot, Dispatcher
 from aiogram.types import Update
 from fastapi import Depends, FastAPI, Header, HTTPException, Query, Request, WebSocket, WebSocketDisconnect
-from fastapi.responses import HTMLResponse
+from fastapi.responses import HTMLResponse, JSONResponse
 from pydantic import BaseModel
 
 from api.auth_tma import (
@@ -32,6 +32,11 @@ from api.auth_tma import (
     verify_oauth_state_jwt,
     verify_session_jwt,
     verify_telegram_init_data,
+)
+from api.license_authority import (
+    create_license_router,
+    run_license_heartbeat_loop,
+    verify_client_license_online,
 )
 from api.market_data import MarketDataService, normalize_tf
 from api.news_scheduler import NewsMacroScheduler
@@ -52,6 +57,7 @@ from config.settings import Settings
 from core.adaptive_capital import compute_adaptive_capital_profile
 from core.drawing_alert_engine import DrawingAlertEngine, DrawingAlertSpec
 from core.execution_coordinator import ExecutionCoordinator
+from core.license_guard import GENESIS_PUBLIC_KEY_B64, derive_public_key_b64
 from core.execution_fsm import (
     BrokerExecutionEvent,
     BrokerExecutionEventType,
@@ -307,6 +313,25 @@ def create_app(
             cfg.validate_production_secrets()
         app.state.ready = False
         app.state.settings = cfg
+        app.state.license_authorized = True
+        app.state.license_error = None
+        app.state.license_role = cfg.LICENSE_AUTHORITY_MODE
+        app.state.genesis_public_key_b64 = GENESIS_PUBLIC_KEY_B64
+        license_hb_task: asyncio.Task[None] | None = None
+        if cfg.LICENSE_AUTHORITY_MODE == "AUTHORITY":
+            priv_b64 = (cfg.ZYPHRON_GENESIS_PRIVATE_KEY_B64 or "").strip()
+            if priv_b64 and derive_public_key_b64(priv_b64) != GENESIS_PUBLIC_KEY_B64:
+                raise RuntimeError("ZYPHRON_GENESIS_PRIVATE_KEY_B64 does not match GENESIS_PUBLIC_KEY_B64")
+        elif cfg.LICENSE_ENFORCE and not is_pytest and cfg.PIP_ENV != "BACKTEST":
+            lic_ok, lic_reason, _ = await verify_client_license_online(
+                license_key=cfg.ZYPHRON_LICENSE_KEY,
+                authority_url=cfg.LICENSE_AUTHORITY_URL,
+                app_domain=cfg.APP_DOMAIN,
+                pip_env=cfg.PIP_ENV,
+                public_key_b64=GENESIS_PUBLIC_KEY_B64,
+            )
+            if not lic_ok:
+                raise RuntimeError(f"ZYPHRON_LICENSE_DENIED: {lic_reason}")
         app.state.admin_id = admin_id
         app.state.jwt_secret = jwt_secret
         app.state.oauth_state_secret = oauth_state_secret
@@ -3089,9 +3114,15 @@ def create_app(
                 await asyncio.sleep(15)
 
         wd_task = asyncio.create_task(_watchdog())
+        if cfg.LICENSE_AUTHORITY_MODE != "AUTHORITY" and cfg.LICENSE_ENFORCE and not is_pytest and cfg.PIP_ENV != "BACKTEST":
+            license_hb_task = asyncio.create_task(run_license_heartbeat_loop(app))
         try:
             yield
         finally:
+            if license_hb_task is not None:
+                license_hb_task.cancel()
+                with contextlib.suppress(asyncio.CancelledError):
+                    await license_hb_task
             wd_task.cancel()
             with contextlib.suppress(asyncio.CancelledError):
                 await wd_task
@@ -3110,6 +3141,20 @@ def create_app(
             app.state.db.close()
 
     app = FastAPI(title="PIP Core 5.3", version="5.3.0", lifespan=lifespan)
+
+    @app.middleware("http")
+    async def _genesis_license_middleware(request: Request, call_next: Any) -> Any:
+        if request.url.path in ("/health", "/api/health"):
+            return await call_next(request)
+        if not getattr(request.app.state, "license_authorized", True):
+            return JSONResponse(
+                status_code=403,
+                content={
+                    "detail": "ZYPHRON_LICENSE_LOCKED",
+                    "reason": getattr(request.app.state, "license_error", "REVOKED"),
+                },
+            )
+        return await call_next(request)
 
     def _require_jwt(authorization: str | None = Header(default=None)) -> dict:
         if not authorization or not authorization.startswith("Bearer "):
@@ -3860,6 +3905,7 @@ p{{color:#8a94a6;font-size:13px;line-height:1.5;margin:0 0 18px}}
     app.include_router(create_v2_router(_require_jwt))
     app.include_router(create_predictive_router(_require_jwt))
     app.include_router(create_brokers_router(_require_jwt))
+    app.include_router(create_license_router(_require_jwt))
 
     return app
 

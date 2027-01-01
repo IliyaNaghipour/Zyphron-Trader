@@ -155,6 +155,7 @@ def test_scalp_endpoint_house_money_api_and_e2e_execution(tmp_path: Path, monkey
     cfg = Settings(
         _env_file=None,
         PIP_ENV="DEMO",
+        LICENSE_ENFORCE=False,
         DB_PATH=str(tmp_path / "demo_scalp.db"),
         TELEGRAM_ADMIN_ID="805602761",
         TELEGRAM_BOT_TOKEN="",

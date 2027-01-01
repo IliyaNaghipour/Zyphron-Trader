@@ -187,6 +187,7 @@ def test_single_lot_auto_trade_targets_tp3_on_5m_xauusd(tmp_path: Path, monkeypa
     cfg = Settings(
         _env_file=None,
         PIP_ENV="DEMO",
+        LICENSE_ENFORCE=False,
         DB_PATH=str(tmp_path / "demo_tp3.db"),
         TELEGRAM_ADMIN_ID="805602761",
         TELEGRAM_BOT_TOKEN="",

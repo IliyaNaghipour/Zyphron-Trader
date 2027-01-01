@@ -100,6 +100,7 @@ def _make_base_app(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, name: str) -
     cfg = Settings(
         _env_file=None,
         PIP_ENV="DEMO",
+        LICENSE_ENFORCE=False,
         DB_PATH=str(tmp_path / f"demo_{name}.db"),
         TELEGRAM_ADMIN_ID="805602761",
         TELEGRAM_BOT_TOKEN="",

@@ -106,6 +106,13 @@ class Settings(BaseSettings):
     PREDICTIVE_MODEL_DIR: str = "storage/models"
     PREDICTIVE_SHADOW_LOG: bool = True
 
+    LICENSE_ENFORCE: bool = True
+    LICENSE_AUTHORITY_MODE: Literal["CLIENT", "AUTHORITY"] = "CLIENT"
+    LICENSE_AUTHORITY_URL: str = "https://zafroon.zyphron.ir/api/v2/license/verify"
+    ZYPHRON_LICENSE_KEY: str = ""
+    ZYPHRON_GENESIS_PRIVATE_KEY_B64: str = ""
+    LICENSE_HEARTBEAT_INTERVAL_SEC: int = 900
+
     @field_validator(
         "HARD_MAX_DAILY_LOSS_PCT",
         "HARD_MAX_DRAWDOWN_PCT",

@@ -58,6 +58,7 @@ def test_auto_trade_end_to_end_live_vs_shadow_and_disabled(tmp_path: Path, monke
     monkeypatch.setattr("api.server.check_rollover_blackout", lambda _dt: SimpleNamespace(allowed=True, reason="OK"))
     cfg = Settings(
         PIP_ENV="DEMO",
+        LICENSE_ENFORCE=False,
         DB_PATH=str(tmp_path / "demo_auto.db"),
         TELEGRAM_ADMIN_ID="805602761",
         TELEGRAM_BOT_TOKEN="",
@@ -319,6 +320,7 @@ def test_auto_trade_default_on_rpc_and_hedging_group_count(tmp_path: Path, monke
     monkeypatch.setattr("api.server.check_rollover_blackout", lambda _dt: SimpleNamespace(allowed=True, reason="OK"))
     cfg = Settings(
         PIP_ENV="DEMO",
+        LICENSE_ENFORCE=False,
         DB_PATH=str(tmp_path / "demo_rpc.db"),
         TELEGRAM_ADMIN_ID="805602761",
         TELEGRAM_BOT_TOKEN="",
@@ -516,6 +518,7 @@ def test_usdjpy_macro_bias_inverted_and_execute_empty_body_and_snapshot(tmp_path
     monkeypatch.setattr("api.routes_v2.check_rollover_blackout", lambda _dt: SimpleNamespace(allowed=True, reason="OK"))
     cfg = Settings(
         PIP_ENV="LIVE",
+        LICENSE_ENFORCE=False,
         DB_PATH=str(tmp_path / "live_audit.db"),
         TELEGRAM_ADMIN_ID="805602761",
         TELEGRAM_BOT_TOKEN="",

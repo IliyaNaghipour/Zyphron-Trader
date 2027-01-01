@@ -18,7 +18,9 @@
 [![Android APK](https://img.shields.io/badge/Android-v2.3.0%20Signed-22C55E?logo=android&logoColor=white)](https://github.com/IliyaNaghipour/Zyphron-Trader/releases/latest)
 [![Tests](https://img.shields.io/badge/Tests-411%2B%20Pytest%20%7C%2042%20Vitest-22C55E)](#quantitative-research--revalidation)
 [![Protocol](https://img.shields.io/badge/Protocol-2027__FORWARD__SHADOW__ONLY-2962FF)](#quantitative-research--revalidation)
-[![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](./LICENSE)
+[![Genesis Gate](https://img.shields.io/badge/Runtime-Genesis%20Authority%20Required-F23645)](#genesis-control-plane--anti-ai-policy)
+[![License: Proprietary](https://img.shields.io/badge/License-Proprietary%20%7C%20All%20Rights%20Reserved-red.svg)](./LICENSE)
+[![No AI Training](https://img.shields.io/badge/AI%20%2F%20LLM-Training%20%26%20Scraping%20Prohibited-111827.svg)](./AI_POLICY.md)
 [![Execution](https://img.shields.io/badge/Mode-DEMO--First%20%7C%20LIVE%20Gated-orange.svg)](#legal--financial-risk-disclaimer)
 
 [**Live Terminal**](https://zafroon.zyphron.ir) · [**Download APK (v2.3.0)**](https://github.com/IliyaNaghipour/Zyphron-Trader/releases/latest) · [**Architecture**](#system-architecture) · [**Visual Showcase**](#system-visual-showcase) · [**Quant Revalidation**](#quantitative-research--revalidation) · [**Audit Docs**](./docs/zyphron-3.0/COMPLETE_TECHNICAL_AUDIT.md) · [**Security**](./SECURITY.md)
@@ -244,15 +246,28 @@ cp .env.demo.example .env
 
 ---
 
+## Genesis Control Plane & Anti-AI Policy
+
+> [!IMPORTANT]
+> **Proprietary Source-Available Software — Unauthorized Execution & AI Training Prohibited.**
+> Running **ZyphronTrade** on any external server or workstation requires an explicit, unrevoked **Ed25519-signed license token (`ZYP1...`)** issued by the central **Genesis License Authority** (`https://zafroon.zyphron.ir`).
+
+- **Central Authority Model:** The operator server runs in `LICENSE_AUTHORITY_MODE=AUTHORITY` holding the private Ed25519 signing key (never committed to git). All other deployments run as `CLIENT` nodes containing only the embedded public key (`core/license_guard.py`).
+- **Fail-Closed Gate & Live Monitoring:** External nodes refuse to boot without a valid Genesis-approved license (`ZYPHRON_LICENSE_DENIED`), report periodic heartbeats (`hostname`, `app_domain`, `client_ip`, `pip_env`, `last_seen_utc`), enforce `allowed_hosts` / `max_nodes`, and halt immediately if revoked remotely (`ZYPHRON_LICENSE_LOCKED`).
+- **AI / LLM & TDM Reservation:** Automated scraping, model training, fine-tuning, RAG ingestion, and derivative redistribution are strictly prohibited. See [`AI_POLICY.md`](./AI_POLICY.md) and [`webapp/public/robots.txt`](./webapp/public/robots.txt).
+
+---
+
 ## Copyright, Trademark & License
 
-- **Copyright:** `Copyright © 2026 Iliya Naghipour. All Rights Reserved.`
-- **Source Code License:** Licensed under the **[MIT License](./LICENSE)**.
-- **Trademarks & Branding:** **ZyphronTrade™**, **Zyphron Trader™**, **PIP Core 5.3™**, the logo/hero artwork, and project branding remain the exclusive trademarks of **Iliya Naghipour** — see the full **[NOTICE](./NOTICE)** file for trademark boundaries and third-party open-source acknowledgments.
+- **Copyright:** `Copyright © 2026–2027 Iliya Naghipour. All Rights Reserved.`
+- **License:** Governed by the **[ZyphronTrade Proprietary Source-Available License](./LICENSE)** (NOT MIT / open source).
+- **AI Policy:** See **[AI_POLICY.md](./AI_POLICY.md)** for explicit AI/LLM opt-out and TDM reservation terms.
+- **Trademarks & Branding:** **ZyphronTrade™**, **Zyphron Trader™**, **PIP Core 5.3™**, the logo/hero artwork, and project branding remain the exclusive trademarks of **Iliya Naghipour** — see **[NOTICE](./NOTICE)**.
 - **Security Reporting:** Please follow **[SECURITY.md](./SECURITY.md)** to report vulnerabilities privately.
 
 ---
 
 <div align="center">
-  <sub>© 2026 <a href="https://github.com/IliyaNaghipour">Iliya Naghipour</a> · <b>Zyphron Trader™</b> · Licensed under <a href="./LICENSE">MIT</a> · See <a href="./NOTICE">NOTICE</a></sub>
+  <sub>© 2026–2027 <a href="https://github.com/IliyaNaghipour">Iliya Naghipour</a> · <b>ZyphronTrade™</b> · Proprietary (<a href="./LICENSE">LICENSE</a>) · <a href="./AI_POLICY.md">AI_POLICY</a> · <a href="./NOTICE">NOTICE</a></sub>
 </div>

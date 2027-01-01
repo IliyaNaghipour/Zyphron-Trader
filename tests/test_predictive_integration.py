@@ -136,6 +136,7 @@ def test_e2e_server_unified_shadow_and_veto_without_breaking_guards(tmp_path: Pa
     cfg = Settings(
         _env_file=None,
         PIP_ENV="DEMO",
+        LICENSE_ENFORCE=False,
         DB_PATH=str(tmp_path / "demo_e2e_pred.db"),
         TELEGRAM_ADMIN_ID="805602761",
         TELEGRAM_BOT_TOKEN="",

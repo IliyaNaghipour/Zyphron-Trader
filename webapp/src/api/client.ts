@@ -502,6 +502,9 @@ export interface MarketGuardrailsResponse {
   session: string;
   is_killzone: boolean;
   market_open: boolean;
+  market_status?: string;
+  market_label?: string;
+  last_tick_ts_ms?: number | null;
   rollover_blocked: boolean;
   weekend_stage: number;
   news_blocked: boolean;

@@ -195,8 +195,14 @@ export function ChartScreen({
   const [confirmClearOnChart, setConfirmClearOnChart] = useState(false);
   const [guardrails, setGuardrails] = useState<MarketGuardrailsResponse | null>(null);
   const [textModal, setTextModal] = useState<{ title: string; value: string; editId?: string } | null>(null);
+  const [nowMs, setNowMs] = useState<number>(() => Date.now());
   const pendingTextCbRef = useRef<((val: string | null) => void) | null>(null);
   const [, setTick] = useState(0);
+
+  useEffect(() => {
+    const id = window.setInterval(() => setNowMs(Date.now()), 10_000);
+    return () => window.clearInterval(id);
+  }, []);
 
   useEffect(() => drawingManager.subscribe(() => setTick((n) => n + 1)), [drawingManager]);
 
@@ -352,7 +358,29 @@ export function ChartScreen({
   const wlItem = safeWatchlist.flatMap((g) => (Array.isArray(g?.items) ? g.items : [])).find((it) => it.symbol === symbol);
   const activeBid = liveTick && liveTick.symbol === symbol ? liveTick.bid : wlItem?.bid ?? null;
   const activeAsk = liveTick && liveTick.symbol === symbol ? liveTick.ask : wlItem?.ask ?? null;
-  const marketClosed = guardrails ? !guardrails.market_open : marketStatus ? !marketStatus.is_open : false;
+  const hasFreshLiveTick = Boolean(
+    liveTick &&
+      liveTick.symbol.toUpperCase() === symbol.toUpperCase() &&
+      liveTick.tsMs > 0 &&
+      nowMs - liveTick.tsMs <= 120_000,
+  );
+  const marketClosed =
+    guardrails?.is_crypto || hasFreshLiveTick
+      ? false
+      : (guardrails ? !guardrails.market_open : false) || (marketStatus ? !marketStatus.is_open : false);
+  const closedStatusCode = (!guardrails?.market_open && guardrails?.market_status) || marketStatus?.status || "CLOSED";
+  const closedLabelRaw = (!guardrails?.market_open && guardrails?.market_label) || marketStatus?.label || "";
+  const closedShortLabel = (() => {
+    const isFa = lang === "fa";
+    if (closedStatusCode === "HOLIDAY_CLOSED") {
+      if (closedLabelRaw.toLowerCase().includes("new year")) return isFa ? "تعطیلات سال نو" : "New Year Holiday";
+      return isFa ? "تعطیلات بازار" : "Market Holiday";
+    }
+    if (closedStatusCode === "WEEKEND_CLOSED") return isFa ? "تعطیل آخر هفته" : "Weekend Closed";
+    if (closedStatusCode === "ROLLOVER") return isFa ? "رول‌اور روزانه" : "Daily Rollover";
+    if (closedStatusCode === "NO_LIVE_TICKS") return isFa ? "بدون تیک زنده" : "No Live Ticks";
+    return t(lang, "chart_closed");
+  })();
   const effectiveNewsBlocked = guardrails?.news_blocked ?? macroInfo?.news_blocked ?? false;
   const effectiveMinsTier1 = guardrails?.mins_to_tier1 ?? macroInfo?.mins_to_tier1 ?? null;
   const multiChartActive = safeLayout.mode !== "single";
@@ -443,17 +471,23 @@ export function ChartScreen({
               {formatPrice(symbol, lastPrice)}
             </span>
             <span
-              title={wsConnected ? "WebSocket Live" : "WebSocket Reconnecting"}
+              title={
+                marketClosed
+                  ? closedShortLabel
+                  : wsConnected
+                    ? "WebSocket Live"
+                    : "WebSocket Reconnecting"
+              }
               style={{
                 width: 6,
                 height: 6,
                 borderRadius: "50%",
-                background: wsConnected ? "var(--bull)" : "var(--warn)",
+                background: marketClosed ? "var(--bear)" : wsConnected ? "var(--bull)" : "var(--warn)",
                 flexShrink: 0,
               }}
             />
             {marketClosed ? (
-              <span className="pill pill-bear" style={{ fontSize: 9.5, padding: "1px 5px" }}>{t(lang, "chart_closed")}</span>
+              <span className="pill pill-bear" style={{ fontSize: 9.5, padding: "1px 5px" }}>{closedShortLabel}</span>
             ) : guardrails?.rollover_blocked ? (
               <span className="pill pill-bear" style={{ fontSize: 9.5, padding: "1px 5px" }}>{t(lang, "chart_rollover")}</span>
             ) : effectiveNewsBlocked ? (
@@ -480,6 +514,40 @@ export function ChartScreen({
             </button>
           </div>
         </div>
+
+        {marketClosed && (
+          <div
+            role="status"
+            aria-live="polite"
+            style={{
+              display: "flex",
+              alignItems: "center",
+              justifyContent: "space-between",
+              gap: 8,
+              padding: "4px 10px",
+              fontSize: 11,
+              background: "rgba(242, 54, 69, 0.14)",
+              borderTop: "1px solid rgba(242, 54, 69, 0.35)",
+              color: "#fecaca",
+              flexWrap: "wrap",
+            }}
+          >
+            <span style={{ fontWeight: 700, display: "inline-flex", alignItems: "center", gap: 6 }}>
+              <span style={{ width: 6, height: 6, borderRadius: "50%", background: "var(--bear)", flexShrink: 0 }} />
+              {lang === "fa"
+                ? `چارت بسته است — ${closedShortLabel}`
+                : `Chart Closed — ${closedShortLabel}`}
+            </span>
+            <span className="ltr-val" style={{ fontSize: 10.5, color: "#fca5a5" }}>
+              {lastPrice > 0
+                ? `${lang === "fa" ? "آخرین قیمت" : "Last"}: ${formatPrice(symbol, lastPrice)} · `
+                : ""}
+              {lang === "fa"
+                ? "به‌محض بازگشایی بازار به‌صورت خودکار آپدیت می‌شود"
+                : "Auto-resumes when live ticks arrive"}
+            </span>
+          </div>
+        )}
 
         {layersOpen && (
           <div className="chart-layers-drawer" role="toolbar" aria-label={lang === "fa" ? "لایه‌های چارت" : "Chart Layers"}>

@@ -1196,15 +1196,18 @@ def create_v2_router(require_jwt: Callable[..., dict]) -> APIRouter:
         ask = float(q[1]) if q else None
         spread = round(max(0.0, ask - bid), 6) if (bid is not None and ask is not None) else None
 
+        q_ts_ms_g = int(q[2]) if (q and len(q) >= 3 and q[2]) else None
         if is_crypto:
             market_open = True
-        elif q and q[2] and (now_utc.timestamp() * 1000.0 - float(q[2])) <= 120_000.0:
-            market_open = True
+            mkt_status_code = "OPEN"
+            mkt_status_label = "Market Open (24/7)"
         else:
-            ny = now_utc.astimezone(ZoneInfo("America/New_York"))
-            wd, hr = ny.weekday(), ny.hour
-            is_wknd_closed = (wd == 4 and hr >= 17) or wd == 5 or (wd == 6 and hr < 18)
-            market_open = (not rollover_blocked) and (not is_wknd_closed) and (weekend_stage == 0)
+            from api.server import _compute_market_status
+
+            mkt_st_g = _compute_market_status(now_utc, last_tick_ts_ms=q_ts_ms_g)
+            market_open = bool(mkt_st_g["is_open"]) and (not rollover_blocked) and (weekend_stage == 0)
+            mkt_status_code = str(mkt_st_g["status"]) if not mkt_st_g["is_open"] else ("ROLLOVER" if rollover_blocked else ("WEEKEND_CLOSED" if weekend_stage > 0 else "OPEN"))
+            mkt_status_label = str(mkt_st_g["label"])
 
         spread_ok = True
         spread_reason: str | None = None
@@ -1240,6 +1243,9 @@ def create_v2_router(require_jwt: Callable[..., dict]) -> APIRouter:
             "session": s_info.name,
             "is_killzone": is_killzone,
             "market_open": market_open,
+            "market_status": mkt_status_code,
+            "market_label": mkt_status_label,
+            "last_tick_ts_ms": q_ts_ms_g,
             "rollover_blocked": rollover_blocked,
             "weekend_stage": weekend_stage,
             "news_blocked": bool(ng.entry_blocked),

@@ -82,7 +82,7 @@ def _scalp_feat_1m(**overrides) -> QuantFeatureBar:
 def test_settings_auto_trade_timeframes_include_1m_and_safe_defaults() -> None:
     cfg = Settings(_env_file=None)
     assert "15m" in cfg.AUTO_TRADE_TIMEFRAMES
-    assert "30m" in cfg.AUTO_TRADE_TIMEFRAMES
+    assert "30m" not in cfg.AUTO_TRADE_TIMEFRAMES  # Removed after Zyphron 3.5 tournament (TV PF=0.98)
     assert "1H" in cfg.AUTO_TRADE_TIMEFRAMES
     assert "1m" not in cfg.AUTO_TRADE_TIMEFRAMES
     assert cfg.AUTO_TRADE_ENABLED is False

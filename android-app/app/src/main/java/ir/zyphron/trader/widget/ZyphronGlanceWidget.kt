@@ -50,12 +50,12 @@ class ZyphronGlanceWidget : GlanceAppWidget() {
 
 @Composable
 private fun WidgetContent(snap: WidgetSnapshotEntity) {
-    val bg = Color(0xFF0F131B)
-    val text1 = Color(0xFFF0F4F8)
-    val text2 = Color(0xFFA0ABBE)
-    val bull = Color(0xFF10B981)
-    val bear = Color(0xFFF43F5E)
-    val accent = Color(0xFF3B82F6)
+    val bg = Color(0xFF131722)
+    val text1 = Color(0xFFF1F5F9)
+    val text2 = Color(0xFF94A3B8)
+    val bull = Color(0xFF22C55E)
+    val bear = Color(0xFFF23645)
+    val accent = Color(0xFF2962FF)
     val warn = Color(0xFFF59E0B)
 
     val priceText = snap.bid?.let { String.format(Locale.US, "%.2f", it) } ?: "—"

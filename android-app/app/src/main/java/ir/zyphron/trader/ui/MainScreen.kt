@@ -19,7 +19,9 @@ import android.webkit.WebResourceResponse
 import android.webkit.WebSettings
 import android.webkit.WebView
 import android.webkit.WebViewClient
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -54,15 +56,21 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalLayoutDirection
+import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.text.SpanStyle
+import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
 import ir.zyphron.trader.BuildConfig
+import ir.zyphron.trader.R
 import ir.zyphron.trader.core.updater.InAppUpdater
 import ir.zyphron.trader.core.updater.UpdateState
 import ir.zyphron.trader.ui.bridge.ZyphronWebBridge
@@ -140,7 +148,7 @@ fun MainScreen(
                             ViewGroup.LayoutParams.MATCH_PARENT,
                             ViewGroup.LayoutParams.MATCH_PARENT,
                         )
-                        setBackgroundColor(android.graphics.Color.parseColor("#070A0F"))
+                        setBackgroundColor(android.graphics.Color.parseColor("#0B0E14"))
                         isFocusable = true
                         isFocusableInTouchMode = true
                         overScrollMode = View.OVER_SCROLL_NEVER
@@ -288,21 +296,46 @@ fun MainScreen(
                     contentAlignment = Alignment.Center,
                 ) {
                     Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                        Box(
+                            modifier = Modifier
+                                .size(72.dp)
+                                .clip(RoundedCornerShape(18.dp))
+                                .background(Color(0xFF131923))
+                                .border(1.dp, Color(0xFF2A2E39), RoundedCornerShape(18.dp)),
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            Image(
+                                painter = painterResource(R.drawable.ic_launcher_foreground),
+                                contentDescription = "ZyphronTrade",
+                                modifier = Modifier.size(64.dp),
+                            )
+                        }
+                        Spacer(modifier = Modifier.height(14.dp))
                         Text(
-                            text = "Zyphron Trader",
-                            color = ZyText1,
+                            text = buildAnnotatedString {
+                                withStyle(SpanStyle(color = ZyText1)) { append("Zyphron") }
+                                withStyle(SpanStyle(color = ZyBull)) { append("Trade") }
+                            },
                             fontSize = 24.sp,
                             fontWeight = FontWeight.Bold,
                         )
-                        Spacer(modifier = Modifier.height(6.dp))
+                        Spacer(modifier = Modifier.height(2.dp))
+                        Text(
+                            text = "TRADING BOT",
+                            color = ZyText2,
+                            fontSize = 10.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            letterSpacing = 2.sp,
+                        )
+                        Spacer(modifier = Modifier.height(8.dp))
                         Text(
                             text = "v${BuildConfig.VERSION_NAME} · اتصال امن به سرور",
                             color = ZyText2,
                             fontSize = 13.sp,
                         )
-                        Spacer(modifier = Modifier.height(22.dp))
+                        Spacer(modifier = Modifier.height(20.dp))
                         CircularProgressIndicator(
-                            color = ZyAccent,
+                            color = ZyBull,
                             strokeWidth = 3.dp,
                             modifier = Modifier.size(34.dp),
                         )
@@ -402,7 +435,7 @@ private fun UpdateOverlay(
                 when (state) {
                     is UpdateState.Available -> {
                         Text(
-                            text = "نسخه جدید Zyphron Trader آماده است (v${state.info.versionName})",
+                            text = "نسخه جدید ZyphronTrade آماده است (v${state.info.versionName})",
                             color = ZyText1,
                             fontSize = 14.sp,
                             fontWeight = FontWeight.Bold,

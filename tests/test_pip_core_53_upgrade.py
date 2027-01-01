@@ -951,12 +951,14 @@ def test_v51_full_system_e2e_sync_policy_status_and_chart_overlays(tmp_path) -> 
     with TestClient(app) as client:
         pol = repo.get_state(app.state.db, "iterative_training_report_2020", None)
         assert isinstance(pol, dict)
-        assert pol.get("schema_version") == "pip_core_53_v5_1"
+        assert pol.get("schema_version") == "zyphron_3_5_shadow_2027"
+        assert pol.get("protocol_tag") == "2027_FORWARD_SHADOW_ONLY"
         tfs = pol["timeframes"]
-        assert set(pol["live_graduated_tfs"]) == {"5m", "15m", "30m", "1H", "4H"}
-        assert tfs["4H"]["best_policy"]["enable_v5_entry_engine"] is True
-        for v4_tf in ("5m", "15m", "30m", "1H"):
-            assert tfs[v4_tf]["best_policy"]["enable_v5_entry_engine"] is False
+        assert pol["live_graduated_tfs"] == []
+        assert set(tfs.keys()) == {"15m", "1H"}
+        assert tfs["15m"]["champion_id"] == "T35-011"
+        assert tfs["1H"]["champion_id"] == "T35-047"
+        assert tfs["1H"]["best_policy"]["blocked_regimes"] == ["TRENDING"]
 
         app.state.market_data.load_bars_batch("XAUUSD", "15m", bars_15m)
 

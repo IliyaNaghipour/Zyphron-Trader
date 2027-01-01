@@ -3,14 +3,14 @@
   <head>
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
-    <meta name="theme-color" content="#070a0f" />
-    <title>عدم اتصال به سرور — Zyphron Trader</title>
+    <meta name="theme-color" content="#0b0e14" />
+    <title>عدم اتصال به سرور — ZyphronTrade</title>
     <style>
       body {
         margin: 0;
         min-height: 100dvh;
-        background: #070a0f;
-        color: #f0f4f8;
+        background: #0b0e14;
+        color: #f1f5f9;
         font-family: system-ui, -apple-system, Tahoma, sans-serif;
         display: flex;
         align-items: center;
@@ -21,14 +21,26 @@
       .card {
         width: 100%;
         max-width: 340px;
-        background: #0f131b;
-        border: 1px solid #262e3d;
+        background: #131722;
+        border: 1px solid #2a2e39;
         border-radius: 16px;
         padding: 24px;
       }
-      .icon { font-size: 32px; margin-bottom: 10px; }
-      h1 { margin: 0 0 8px; font-size: 17px; }
-      p { margin: 0 0 18px; color: #a0abbe; font-size: 13px; line-height: 1.6; }
+      .logo {
+        width: 60px;
+        height: 60px;
+        margin: 0 auto 14px;
+        display: block;
+      }
+      .wordmark {
+        font-size: 19px;
+        font-weight: 800;
+        margin-bottom: 10px;
+        direction: ltr;
+      }
+      .wordmark span { color: #22c55e; }
+      h1 { margin: 0 0 8px; font-size: 16px; }
+      p { margin: 0 0 18px; color: #94a3b8; font-size: 13px; line-height: 1.6; }
       .btn {
         display: inline-block;
         width: 100%;
@@ -46,7 +58,18 @@
   </head>
   <body>
     <div class="card">
-      <div class="icon">📡</div>
+      <svg class="logo" xmlns="http://www.w3.org/2000/svg" viewBox="0 0 128 128" fill="none" role="img" aria-label="ZyphronTrade">
+        <rect x="4" y="4" width="120" height="120" rx="28" fill="#131923" stroke="#2a2e39" stroke-width="3" />
+        <line x1="34" y1="64" x2="34" y2="105" stroke="#f23645" stroke-width="4" stroke-linecap="round" />
+        <rect x="25.5" y="72" width="17" height="23" rx="4.5" fill="#f23645" />
+        <line x1="64" y1="53" x2="64" y2="92" stroke="#10b981" stroke-width="4" stroke-linecap="round" />
+        <rect x="55.5" y="61" width="17" height="23" rx="4.5" fill="#10b981" />
+        <line x1="94" y1="40" x2="94" y2="79" stroke="#22c55e" stroke-width="4" stroke-linecap="round" />
+        <rect x="85.5" y="48" width="17" height="22" rx="4.5" fill="#22c55e" />
+        <path d="M24 58 L54 43 L68 50 L100 25" stroke="#f8fafc" stroke-width="6" stroke-linecap="round" stroke-linejoin="round" />
+        <path d="M84 24 L102 23.5 L99.5 41.5" stroke="#f8fafc" stroke-width="6" stroke-linecap="round" stroke-linejoin="round" />
+      </svg>
+      <div class="wordmark">Zyphron<span>Trade</span></div>
       <h1>اتصال به سرور برقرار نشد</h1>
       <p>دسترسی به <strong>zafroon.zyphron.ir</strong> موقتاً قطع است. اینترنت خود را بررسی کنید و دوباره تلاش نمایید.</p>
       <button type="button" class="btn" onclick="window.location.href='https://zafroon.zyphron.ir'">تلاش مجدد</button>

@@ -338,7 +338,7 @@ export function App() {
 
   const handleUnlockBiometric = useCallback(async () => {
     const ok = await verifyBiometric(
-      lang === "fa" ? "باز کردن Zyphron Trader" : "Unlock Zyphron Trader",
+      lang === "fa" ? "باز کردن ZyphronTrade" : "Unlock ZyphronTrade",
       lang === "fa" ? "هویت خود را تایید کنید" : "Confirm your identity",
     );
     if (ok) {
@@ -862,10 +862,15 @@ export function App() {
     });
   }, []);
 
+  useEffect(() => {
+    document.documentElement.lang = lang;
+    document.documentElement.dir = lang === "en" ? "ltr" : "rtl";
+  }, [lang]);
+
   if (authState === "loading") {
     return (
-      <div className="app-shell" dir={lang === "fa" ? "rtl" : "ltr"} style={{ alignItems: "center", justifyContent: "center", color: "var(--text-2)", gap: 10 }}>
-        <span>{lang === "fa" ? "در حال اتصال به Zyphron Trader…" : "Connecting to Zyphron Trader…"}</span>
+      <div className="app-shell login-hero-bg" dir={lang === "fa" ? "rtl" : "ltr"} style={{ alignItems: "center", justifyContent: "center", color: "var(--text-2)", gap: 10 }}>
+        <span>{lang === "fa" ? "در حال اتصال به ZyphronTrade…" : "Connecting to ZyphronTrade…"}</span>
       </div>
     );
   }

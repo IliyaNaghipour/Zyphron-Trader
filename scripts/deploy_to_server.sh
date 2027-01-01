@@ -34,10 +34,12 @@ PY
 uv sync
 
 # Fast low-RAM smoke verification on 2 GB VPS (full 302-test suite runs locally before upload)
-uv run pytest -q tests/test_pip_core_53_upgrade.py tests/test_structure_analyzer.py tests/test_safe_defaults.py tests/test_secret_failfast.py tests/test_daily_profit_target.py
+uv run pytest -q tests/test_pip_core_53_upgrade.py tests/test_structure_analyzer.py tests/test_safe_defaults.py tests/test_secret_failfast.py tests/test_daily_profit_target.py tests/test_unified_orchestrator.py tests/test_shadow_2027_protocol.py
 
-# Seed calibrated V5.1 policy (fallback to V4) + MetaVeto weights into active SQLite DB
-if [ -f config/calibrated_v5_1_policy.json ]; then
+# Seed tamper-verified 2027_FORWARD_SHADOW_ONLY protocol into active SQLite DB (fallback to V5.1/V4)
+if [ -f config/shadow_2027_protocol.json ]; then
+  uv run python scripts/shadow_2027_monitor.py --db /root/pip-core-53/data/demo_ledger.db --seed --check
+elif [ -f config/calibrated_v5_1_policy.json ]; then
   uv run python -m scripts.seed_v4_policy --policy config/calibrated_v5_1_policy.json
 else
   uv run python -m scripts.seed_v4_policy --policy config/calibrated_v4_policy.json

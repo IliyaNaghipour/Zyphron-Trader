@@ -1336,7 +1336,7 @@ def create_v2_router(require_jwt: Callable[..., dict]) -> APIRouter:
             ask_q = float(q_live[1]) if (q_live and len(q_live) >= 2) else None
             spread_v = max(0.0, ask_q - bid_q) if (bid_q is not None and ask_q is not None and ask_q >= bid_q) else 0.0
             q_ts_ms = float(q_live[2]) if (q_live and len(q_live) >= 3) else None
-            eq_chk = float(adapter.get_equity() or 0.0) if (adapter is not None and hasattr(adapter, "get_equity")) else 10_000.0
+            eq_chk = float(adapter.get_equity() or 0.0) if (adapter is not None and hasattr(adapter, "get_equity")) else 0.0
             meta_q = get_symbol_meta(sym)
             spec_q = getattr(adapter, "symbol_specs", {}).get(sym)
             lot_sz_q = spec_q.lot_size if spec_q else meta_q.lot_size_cents
@@ -1344,6 +1344,8 @@ def create_v2_router(require_jwt: Callable[..., dict]) -> APIRouter:
             min_q = spec_q.min_volume if spec_q else (100 if not sym.startswith("XAG") else 5000)
             max_q = spec_q.max_volume if spec_q else 10_000_000
             acct_ccy_q = str(getattr(adapter, "account_currency", "USD") or "USD")
+            lev_q = getattr(adapter, "leverage", None)
+            fm_q = getattr(adapter, "free_margin", None)
             rk_dec_q = evaluate_unified_order_risk(
                 UnifiedRiskRequest(
                     symbol=sym,
@@ -1351,7 +1353,7 @@ def create_v2_router(require_jwt: Callable[..., dict]) -> APIRouter:
                     entry_price=entry_px,
                     sl_price=body.sl_price,
                     tp_price=body.tp2_price or body.tp1_price,
-                    equity=max(1.0, eq_chk),
+                    equity=eq_chk,
                     account_currency=acct_ccy_q,
                     requested_risk_pct=float(body.risk_pct),
                     max_risk_pct_override=float(
@@ -1371,6 +1373,8 @@ def create_v2_router(require_jwt: Callable[..., dict]) -> APIRouter:
                     step_volume_cents=step_q,
                     live_quotes=mds.live_quotes,
                     is_micro_live=(effective_env == "LIVE"),
+                    leverage=float(lev_q) if lev_q else None,
+                    free_margin=float(fm_q) if fm_q else None,
                 )
             )
             if not rk_dec_q.approved:
@@ -2449,6 +2453,8 @@ def create_v2_router(require_jwt: Callable[..., dict]) -> APIRouter:
                     max_volume_cents=max_pr,
                     step_volume_cents=step_pr,
                     live_quotes=mds.live_quotes,
+                    leverage=float(getattr(adapter, "leverage", 0) or 0) or None,
+                    free_margin=float(getattr(adapter, "free_margin", 0) or 0) or None,
                 )
             )
             if not rk_pr.approved:
@@ -2910,6 +2916,7 @@ def create_v2_router(require_jwt: Callable[..., dict]) -> APIRouter:
             "experiment_registry_enabled": exp_enabled,
             "recent_experiments_count": recent_exp_count,
         }
+        orch = getattr(request.app.state, "unified_orchestrator", None)
         return {
             "mistake_memory": mistakes,
             "reward_engine": rw_d.status_dict() if rw_d is not None and hasattr(rw_d, "status_dict") else None,
@@ -2918,6 +2925,7 @@ def create_v2_router(require_jwt: Callable[..., dict]) -> APIRouter:
             "bull_bear_index": bull_bear,
             "training_report_2020": train_rep if isinstance(train_rep, dict) else None,
             "zyphron3_governance": zyphron3_gov,
+            "unified_orchestrator_6m": orch.get_sync_status() if orch is not None and hasattr(orch, "get_sync_status") else None,
         }
 
     @router.get("/brain/status")

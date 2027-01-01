@@ -1,10 +1,10 @@
 {
   "appId": "ir.zyphron.trader",
-  "appName": "Zyphron Trader",
+  "appName": "ZyphronTrade",
   "webDir": "www",
   "android": {
     "allowMixedContent": false,
-    "backgroundColor": "#070a0f",
+    "backgroundColor": "#0b0e14",
     "captureInput": true,
     "appendUserAgent": "ZyphronTraderAndroid"
   },

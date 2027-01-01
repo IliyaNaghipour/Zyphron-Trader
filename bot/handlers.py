@@ -891,6 +891,8 @@ def build_dispatcher(
                 step_volume_cents=step_vol,
                 digits=digits,
                 live_quotes=live_quotes_tg if isinstance(live_quotes_tg, dict) else None,
+                leverage=float(getattr(u_ad, "leverage", 0) or 0) or None,
+                free_margin=float(getattr(u_ad, "free_margin", 0) or 0) or None,
             )
         )
         if not rk_dec.approved or rk_dec.norm_sl is None:

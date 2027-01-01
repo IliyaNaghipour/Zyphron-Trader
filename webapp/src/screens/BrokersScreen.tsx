@@ -10,6 +10,44 @@ import { CopyIcon, LinkIcon, TrashIcon } from "../components/Icons";
 import { t, type AppLanguage } from "../i18n";
 
 type BrokerTab = "CTRADER" | "BINANCE" | "BYBIT";
+type DirCategory = "ALL" | "FOREX_GOLD" | "CRYPTO" | "PROP";
+
+interface DirectoryVenue {
+  id: string;
+  name: string;
+  category: Exclude<DirCategory, "ALL">;
+  status: "DIRECT_LIVE" | "BRIDGE_API";
+  nativeTab?: BrokerTab;
+  defaultLabel?: string;
+  defaultEnv?: "DEMO" | "LIVE";
+  noteFa: string;
+  noteEn: string;
+}
+
+const UNIVERSAL_VENUES: DirectoryVenue[] = [
+  { id: "icmarkets", name: "IC Markets", category: "FOREX_GOLD", status: "DIRECT_LIVE", nativeTab: "CTRADER", defaultLabel: "IC Markets (cTrader)", noteFa: "اسپرد خام طلا · لوریج تا 1:500", noteEn: "Raw Gold spread · Up to 1:500" },
+  { id: "pepperstone", name: "Pepperstone", category: "FOREX_GOLD", status: "DIRECT_LIVE", nativeTab: "CTRADER", defaultLabel: "Pepperstone (cTrader)", noteFa: "اجرای سریع cTrader · FX و طلا", noteEn: "Fast cTrader · FX & Gold" },
+  { id: "ftmo", name: "FTMO", category: "PROP", status: "DIRECT_LIVE", nativeTab: "CTRADER", defaultLabel: "FTMO Challenge (cTrader)", defaultEnv: "DEMO", noteFa: "پراپ فرم · پشتیبانی مستقیم cTrader", noteEn: "Prop Firm · Native cTrader" },
+  { id: "fundingpips", name: "Funding Pips", category: "PROP", status: "DIRECT_LIVE", nativeTab: "CTRADER", defaultLabel: "Funding Pips (cTrader)", defaultEnv: "DEMO", noteFa: "پراپ فرم · کنترل ریسک روزانه", noteEn: "Prop Firm · Daily risk guard" },
+  { id: "fxpro", name: "FxPro", category: "FOREX_GOLD", status: "DIRECT_LIVE", nativeTab: "CTRADER", defaultLabel: "FxPro (cTrader)", noteFa: "بروکر بین‌المللی · FX و فلزات", noteEn: "Global broker · FX & Metals" },
+  { id: "topfx", name: "TopFX", category: "FOREX_GOLD", status: "DIRECT_LIVE", nativeTab: "CTRADER", defaultLabel: "TopFX (cTrader)", noteFa: "نقدینگی خام · لوریج منعطف", noteEn: "Raw liquidity · Flexible lev" },
+  { id: "ctrader_custom", name: "Custom cTrader", category: "FOREX_GOLD", status: "DIRECT_LIVE", nativeTab: "CTRADER", defaultLabel: "My cTrader Account", noteFa: "هر بروکر دارای cTrader Open API", noteEn: "Any cTrader Open API broker" },
+  { id: "binance", name: "Binance", category: "CRYPTO", status: "DIRECT_LIVE", nativeTab: "BINANCE", noteFa: "اتصال مستقیم Spot / Futures", noteEn: "Direct Spot / Futures API" },
+  { id: "bybit", name: "Bybit", category: "CRYPTO", status: "DIRECT_LIVE", nativeTab: "BYBIT", noteFa: "اتصال مستقیم Unified / Testnet", noteEn: "Direct Unified / Testnet API" },
+  { id: "okx", name: "OKX", category: "CRYPTO", status: "BRIDGE_API", noteFa: "کریپتو · آداپتور API آماده توسعه", noteEn: "Crypto · API adapter bridge" },
+  { id: "kucoin", name: "KuCoin", category: "CRYPTO", status: "BRIDGE_API", noteFa: "کریپتو · اتصال از طریق API Bridge", noteEn: "Crypto · Connect via bridge" },
+  { id: "bitget", name: "Bitget", category: "CRYPTO", status: "BRIDGE_API", noteFa: "کریپتو و فیوچرز · Bridge", noteEn: "Crypto Futures · Bridge" },
+  { id: "gateio", name: "Gate.io", category: "CRYPTO", status: "BRIDGE_API", noteFa: "اسپات و پرپ · Bridge", noteEn: "Spot & Perps · Bridge" },
+  { id: "mexc", name: "MEXC", category: "CRYPTO", status: "BRIDGE_API", noteFa: "کارمزد پایین · Bridge", noteEn: "Low-fee perps · Bridge" },
+  { id: "bingx", name: "BingX", category: "CRYPTO", status: "BRIDGE_API", noteFa: "کریپتو و طلا · Bridge", noteEn: "Crypto & Gold · Bridge" },
+  { id: "coinbase", name: "Coinbase", category: "CRYPTO", status: "BRIDGE_API", noteFa: "اسپات سازمانی · Bridge", noteEn: "Institutional spot · Bridge" },
+  { id: "kraken", name: "Kraken", category: "CRYPTO", status: "BRIDGE_API", noteFa: "اسپات و فیوچرز · Bridge", noteEn: "Spot & Futures · Bridge" },
+  { id: "mt5", name: "MetaTrader 5", category: "FOREX_GOLD", status: "BRIDGE_API", noteFa: "مناسب حساب Cent (XAUUSDc)", noteEn: "Best for Cent (XAUUSDc)" },
+  { id: "mt4", name: "MetaTrader 4", category: "FOREX_GOLD", status: "BRIDGE_API", noteFa: "مناسب حساب Cent و Micro", noteEn: "Cent & Micro Gold accounts" },
+  { id: "tradelocker", name: "TradeLocker", category: "PROP", status: "BRIDGE_API", noteFa: "پراپ‌های مدرن · Webhook Bridge", noteEn: "Modern prop · Webhook bridge" },
+  { id: "matchtrader", name: "Match-Trader", category: "PROP", status: "BRIDGE_API", noteFa: "پراپ فرم · REST Bridge", noteEn: "Prop Firm · REST Bridge" },
+  { id: "ibkr", name: "Interactive Brokers", category: "FOREX_GOLD", status: "BRIDGE_API", noteFa: "حساب‌های بزرگ ($10k+) · TWS", noteEn: "Institutional ($10k+) · TWS" },
+];
 
 export function BrokersScreen({
   lang = "fa",
@@ -32,6 +70,11 @@ export function BrokersScreen({
   const [error, setError] = useState<string | null>(null);
 
   const [addTab, setAddTab] = useState<BrokerTab>("CTRADER");
+  const [dirCat, setDirCat] = useState<DirCategory>("ALL");
+  const [dirSearch, setDirSearch] = useState<string>("");
+  const [selectedVenueId, setSelectedVenueId] = useState<string>("icmarkets");
+  const [bridgeNotice, setBridgeNotice] = useState<string | null>(null);
+  const connectCardRef = useRef<HTMLDivElement | null>(null);
 
   // cTrader form state
   const [ctLabel, setCtLabel] = useState("My cTrader Account");
@@ -364,7 +407,7 @@ export function BrokersScreen({
   const activeConn = connections.find((c) => c.id === activeId || c.is_active) ?? null;
 
   return (
-    <div className="screen-scroll">
+    <div className="screen-scroll zt-fade-in">
       <div className="screen-header">
         <span className="screen-title">{t(lang, "brk_title")}</span>
         <button type="button" className="btn" style={{ padding: "4px 8px", fontSize: 11 }} onClick={() => void loadBrokers()}>
@@ -680,8 +723,113 @@ export function BrokersScreen({
         </div>
       )}
 
+      {/* Universal Global Broker & Exchange Directory */}
+      <div className="card" style={{ marginBottom: 12 }}>
+        <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: 8, marginBottom: 8, flexWrap: "wrap" }}>
+          <span className="section-label" style={{ marginBottom: 0 }}>
+            {lang === "fa" ? "🌐 دایرکتوری جهانی بروکرها و صرافی‌ها" : "🌐 Global Brokers & Exchanges Hub"}
+          </span>
+          <span className="pill pill-bull ltr-val" style={{ fontSize: 10 }}>
+            {UNIVERSAL_VENUES.filter((v) => v.status === "DIRECT_LIVE").length} LIVE · {UNIVERSAL_VENUES.length} TOTAL
+          </span>
+        </div>
+
+        <input
+          type="search"
+          className="zt-search-input"
+          value={dirSearch}
+          onChange={(e) => setDirSearch(e.target.value)}
+          placeholder={lang === "fa" ? "جستجوی بروکر یا صرافی (مثلاً FTMO, Binance, IC Markets, MT5)..." : "Search broker or exchange (e.g. FTMO, Binance, MT5)..."}
+          style={{ marginBottom: 8 }}
+        />
+
+        <div style={{ display: "flex", gap: 6, flexWrap: "wrap" }}>
+          {([
+            ["ALL", lang === "fa" ? "همه" : "All"],
+            ["FOREX_GOLD", lang === "fa" ? "فارکس و طلا" : "FX & Gold"],
+            ["CRYPTO", lang === "fa" ? "کریپتو" : "Crypto"],
+            ["PROP", lang === "fa" ? "پراپ فرم" : "Prop Firms"],
+          ] as [DirCategory, string][]).map(([id, lbl]) => (
+            <button
+              key={id}
+              type="button"
+              className={`pill ${dirCat === id ? "pill-accent" : ""}`}
+              style={{ cursor: "pointer", padding: "5px 10px", fontSize: 11 }}
+              onClick={() => setDirCat(id)}
+            >
+              {lbl}
+            </button>
+          ))}
+        </div>
+
+        <div className="zt-broker-grid">
+          {UNIVERSAL_VENUES.filter((v) => {
+            if (dirCat !== "ALL" && v.category !== dirCat) return false;
+            const q = dirSearch.trim().toLowerCase();
+            if (!q) return true;
+            return v.name.toLowerCase().includes(q) || v.noteEn.toLowerCase().includes(q) || v.noteFa.toLowerCase().includes(q);
+          }).map((v) => {
+            const isDirect = v.status === "DIRECT_LIVE";
+            const isSel = selectedVenueId === v.id;
+            return (
+              <button
+                key={v.id}
+                type="button"
+                className={`zt-broker-card ${isDirect ? "direct" : ""} ${isSel ? "selected" : ""}`}
+                onClick={() => {
+                  setSelectedVenueId(v.id);
+                  if (isDirect && v.nativeTab) {
+                    setBridgeNotice(null);
+                    setAddTab(v.nativeTab);
+                    if (v.nativeTab === "CTRADER" && v.defaultLabel) setCtLabel(v.defaultLabel);
+                    if (v.nativeTab === "CTRADER" && v.defaultEnv) setCtEnv(v.defaultEnv);
+                    connectCardRef.current?.scrollIntoView({ behavior: "smooth", block: "nearest" });
+                  } else {
+                    setBridgeNotice(
+                      lang === "fa"
+                        ? `${v.name}: آداپتور مستقیم این پلتفرم در حالت BRIDGE / API است و برای جلوگیری از خطا، دکمه اتصال جعلی ندارد. هم‌اکنون می‌توانید از اتصال مستقیم cTrader (شامل IC Markets، Pepperstone، FTMO، Funding Pips) یا Binance/Bybit استفاده کنید. برای حساب‌های $10–$299 روی طلا، حساب Cent (XAUUSDc) بهترین گزینه است.`
+                        : `${v.name}: Native adapter is BRIDGE / API (no fake connect flow). Use live native cTrader (IC Markets, Pepperstone, FTMO, Funding Pips) or Binance/Bybit right now. For $10–$299 Gold accounts, Cent CFD (XAUUSDc) is recommended.`,
+                    );
+                  }
+                }}
+              >
+                <div style={{ width: "100%", display: "flex", justifyContent: "space-between", alignItems: "center", gap: 4 }}>
+                  <strong style={{ fontSize: 12, color: "var(--text-1)" }}>{v.name}</strong>
+                  <span
+                    className={`pill ltr-val ${isDirect ? "pill-bull" : ""}`}
+                    style={{ fontSize: 8.5, padding: "1px 5px" }}
+                  >
+                    {isDirect ? "LIVE" : "BRIDGE"}
+                  </span>
+                </div>
+                <span style={{ fontSize: 10, color: "var(--text-3)", lineHeight: 1.35 }}>
+                  {lang === "fa" ? v.noteFa : v.noteEn}
+                </span>
+              </button>
+            );
+          })}
+        </div>
+
+        {bridgeNotice && (
+          <div
+            style={{
+              marginTop: 10,
+              padding: "9px 11px",
+              borderRadius: 10,
+              background: "var(--accent-bg)",
+              border: "1px solid rgba(41, 98, 255, 0.35)",
+              fontSize: 11.5,
+              color: "var(--text-1)",
+              lineHeight: 1.55,
+            }}
+          >
+            {bridgeNotice}
+          </div>
+        )}
+      </div>
+
       {/* Connect New Broker Card */}
-      <div className="card">
+      <div className="card" ref={connectCardRef}>
         <div className="section-label">{t(lang, "brk_new_title")}</div>
 
         {/* Broker Selector Tabs */}

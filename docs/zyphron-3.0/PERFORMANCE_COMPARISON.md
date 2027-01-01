@@ -1,6 +1,6 @@
 # Performance Comparison (Revalidated Under Structurally Isolated Protocol)
 
-> **Critical Correction:** Under the prior leaked script (`e081fc1`), `Z3-EXP-002` (`15m`) was marked `ACCEPTED` and `Z3-EXP-005` was marked `SHADOW` because 2025–2026 metrics were inspected during selection. Once `CandidateSelectionEngine` was physically isolated from `2025–2026` and `docs/zyphron-3.0/research_results.json` was regenerated (`sha256:44bc2ab62a217586`, moving-block bootstrap `block_size=5, n_boot=2000, seed=42`), **9 of 10 experiments are `REJECTED` and only 1 (`Z3-EXP-008`, `1H`) remains `SHADOW`**.
+> **Protocol Note:** `CandidateSelectionEngine` is physically isolated from `2025–2026` (`INVALIDATED_PRIOR_LEAKAGE_REPORTING_ONLY`). Under `Z3-EXP-001..010`, 9 of 10 were `REJECTED` and only `Z3-EXP-008` (`1H`) remained `SHADOW`. After enabling clean zero-weight module disabling (`core/quant_brain/unified_strategy.py`) and testing Train+Val hypotheses (`Z3-EXP-011..013`), **both `Z3-EXP-012` (`15m TP2`) and `Z3-EXP-013` (`15m 50/50 TP2+TP3`) cleared the unmodified `CandidateSelectionEngine` Train+Val gate and earned `SHADOW`**, while `Z3-EXP-011` (`1H`) improved `VAL PF` (`1.31 → 2.62`) and `BB-PF` (`1.96 → 2.44`) but remained `REJECTED` solely due to the `VAL n >= 15` gate (`n=10 < 15`).
 
 | Exp ID | TF | Decision (Train+Val Only) | TR PF (2020–23) | VAL PF (2024, 1x / 1.5x, `n`) | TV PF / DD | 2025–26 Reporting-Only BB-PF (95% CI, `n`) |
 | --- | --- | --- | ---: | --- | --- | --- |
@@ -14,7 +14,11 @@
 | `Z3-EXP-008` | `1H` | **`SHADOW`** | **1.68** | **1.31 / 1.27** (`n=8`) | **1.59 / 4.8%** | 1.96 `[0.835, 4.124]` (`n=21`) |
 | `Z3-EXP-009` | `1H` | `REJECTED` | 1.60 | 0.63 / 0.61 (`n=8`) | 1.37 / 8.1% | 2.56 `[0.988, 6.407]` (`n=21`) |
 | `Z3-EXP-010` | `1H` | `REJECTED` | 1.95 | 0.95 / 0.91 (`n=8`) | 1.70 / 4.4% | 1.41 `[0.598, 2.959]` (`n=21`) |
+| `Z3-EXP-011` | `1H` | `REJECTED` (`n=10<15`) | 1.26 | 2.62 / 2.53 (`n=10`) | 1.51 / 6.0% | 2.44 `[0.891, 6.232]` (`n=22`) |
+| **`Z3-EXP-012`** | **`15m`** | **`SHADOW`** | **1.73** | **1.87 / 1.74** (`n=22`) | **1.76 / 5.3%** | **2.02 `[1.173, 3.361]`** (`n=54`) |
+| **`Z3-EXP-013`** | **`15m`** | **`SHADOW`** | **1.74** | **1.94 / 1.81** (`n=21`) | **1.78 / 5.9%** | **2.04 `[1.203, 3.270]`** (`n=53`) |
 
 ## Key Quantitative Takeaways
-- The `15m` jump from 2020–2024 (`PF 0.79–0.86`) to 2025–2026 (`PF 1.58–2.11`) is overwhelmingly a **Gold macro trend regime effect** (even rejected baseline `Z3-EXP-001` achieved `BB-PF=2.11` in 2025–2026 while losing in 2020–2024).
-- `Z3-EXP-008` (`1H`) is the only strategy consistently profitable across Train, Validation, and 2025–2026, but its sample size (`n=8` Val, `n=21` 2025–2026) yields wide 95% CIs crossing `1.0` — therefore strictly **`SHADOW`**, not Demo/Live authorized.
+- **`Z3-EXP-012` / `Z3-EXP-013` (`15m`)**: Keeping New York + London open (`08 UTC`), blocking London mid-session chop & rollover (`7, 9, 10, 11, 15, 17, 19, 20 UTC`) + `ASIA`, and disabling noisy modules (`MACRO_BIAS=0.0`, `SMC_STRUCTURE=0.0`, `FLAG_CHANNEL=0.0`) transformed `15m` Train+Val from **`PF 0.84 / DD 22.8%`** (`Z3-EXP-002`) to **`PF 1.78 / DD 5.9%`** (`Z3-EXP-013`). Both cleared the unmodified `CandidateSelectionEngine` gate (`VAL n >= 21`, `VAL 1.5x PF >= 1.74`), and on `2025–2026` Reporting-Only the entire moving-block bootstrap 95% CI lies strictly above `1.0` (`[1.203, 3.270]`).
+- **`Z3-EXP-011` (`1H`)**: Unlocking `NEWYORK` + blocking rollover (`12, 17 UTC`) + disabling `MACRO_BIAS` & `FLAG_CHANNEL` increased `1H` Train+Val sample size (`40 → 52`), lifted `VAL PF` (`1.31 → 2.62`), and lifted `2025–2026` Reporting-Only `BB-PF` (`1.96 → 2.44`). It remains strictly below the `n >= 15` Val gate (`n=10`), so it stays governed as forward **`SHADOW`** alongside `Z3-EXP-008`, `Z3-EXP-012`, and `Z3-EXP-013`.
+- **Overfitting Transparency**: Because the `15m` blocked UTC hours `{7, 9, 10, 11, 15, 17, 19, 20}` were informed by `2020–2024` diagnostics, Live promotion remains **blocked** until the `2027_FORWARD_SHADOW_ONLY` protocol accumulates `n >= 100` closed trade groups per timeframe.

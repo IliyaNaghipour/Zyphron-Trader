@@ -74,7 +74,7 @@ class Settings(BaseSettings):
     AUTO_TRADE_LOT_SIZE: float = 0.01
     AUTO_TRADE_MAX_POSITIONS: int = 3
     AUTO_TRADE_SYMBOLS: tuple[str, ...] = ("XAUUSD",)
-    AUTO_TRADE_TIMEFRAMES: tuple[str, ...] = ("15m", "30m", "1H")
+    AUTO_TRADE_TIMEFRAMES: tuple[str, ...] = ("15m", "1H")
     UNIFIED_MIN_CONFIRMATIONS: int = 3
 
     SCALP_TRADE_ENABLED: bool = False

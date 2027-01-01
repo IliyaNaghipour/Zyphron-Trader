@@ -32,6 +32,8 @@ class AdaptiveCapitalProfile:
     allowed: bool
     max_cost_r: float = 0.14
     reject_reason: str | None = None
+    recommended_alternatives: tuple[str, ...] = ()
+    execution_mode: str = "MARKET"
 
     def to_dict(self) -> dict[str, Any]:
         return asdict(self)
@@ -125,6 +127,14 @@ def compute_adaptive_capital_profile(
             if allowed
             else f"MICRO_SL_EXCEEDS_CAPITAL_CAP:${est_risk_usd:.2f}>${max_risk_usd:.2f}"
         )
+        alts: tuple[str, ...] = ()
+        exec_mode = "MARKET"
+        if not allowed and meta.symbol.startswith(("XAU", "GOLD")):
+            from core.capital_router import route_capital_for_trade
+
+            rd = route_capital_for_trade(equity_usd=eq, symbol=meta.symbol, sl_dist=dist, base_risk_pct=base_risk_pct)
+            alts = rd.alternatives
+            exec_mode = rd.execution_mode
         return AdaptiveCapitalProfile(
             tier="MICRO",
             equity_usd=round(eq, 2),
@@ -143,6 +153,8 @@ def compute_adaptive_capital_profile(
             allowed=allowed,
             max_cost_r=0.18,
             reject_reason=reject_reason,
+            recommended_alternatives=alts,
+            execution_mode=exec_mode,
         )
 
     # ── Tier 2: SMALL ($300 - $999.99) ────────────────────────────────────────

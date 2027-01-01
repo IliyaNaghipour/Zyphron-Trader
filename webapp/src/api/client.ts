@@ -1597,6 +1597,15 @@ export const apiClient = {
         experiment_registry_enabled: boolean;
         recent_experiments_count: number;
       } | null;
+      unified_orchestrator_6m?: {
+        enabled: boolean;
+        cycles_run: number;
+        last_cycle_id: string | null;
+        last_cycle_ts_ms: number;
+        quarantined_strategies: string[];
+        modules: Record<string, string>;
+        updated_utc: number;
+      } | null;
     }>("/api/v2/brain/insights"),
   resetRewardEngine: () =>
     apiFetch<{ ok: boolean; reward_engine?: Record<string, unknown> }>("/api/v2/brain/reward/reset", {

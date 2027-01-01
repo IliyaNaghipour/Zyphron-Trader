@@ -159,12 +159,12 @@ export function StrategiesScreen({
   const scalpOn = Boolean(unified?.scalp_trade);
 
   return (
-    <div className="screen-scroll">
+    <div className="screen-scroll zt-fade-in">
       <div className="screen-header">
         <div>
           <div className="screen-title">{isFa ? "اتوترید و مغز کوانت" : "Auto-Trade & Quant Brain"}</div>
           <div style={{ fontSize: 11, color: "var(--text-3)" }}>
-            {envName} · {brokerConnected ? (isFa ? "بروکر متصل" : "Broker Online") : (isFa ? "آفلاین" : "Offline")}
+            ZyphronTrade 3.5 · {envName} · {brokerConnected ? (isFa ? "بروکر متصل" : "Broker Online") : (isFa ? "آفلاین" : "Offline")}
             {equity !== null ? ` · Eq $${equity.toFixed(2)}` : balance !== null ? ` · Bal $${balance.toFixed(2)}` : ""}
           </div>
         </div>

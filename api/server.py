@@ -74,6 +74,7 @@ from core.microstructure import (
     check_weekend_guard,
 )
 from core.models import Signal
+from core.orchestrator import UnifiedOrchestrator
 from core.portfolio_risk import (
     OpenExposure,
     PortfolioRiskManager,
@@ -112,7 +113,7 @@ from storage.db import Database
 from storage.drawings_repo import DrawingsRepository
 
 logger = logging.getLogger(__name__)
-DEFAULT_LIVE_ELIGIBLE_TFS: frozenset[str] = frozenset({"1H", "30m", "15m"})
+DEFAULT_LIVE_ELIGIBLE_TFS: frozenset[str] = frozenset({"1H", "15m"})
 PERMANENT_SHADOW_TFS: frozenset[str] = frozenset({"1D", "1W", "1M"})
 ENABLE_RANGE_SWEEP_LIVE: bool = False
 
@@ -315,20 +316,41 @@ def create_app(
         app.state.db.init_schema()
         if admin_id > 0:
             brokers_repo.upsert_user(app.state.db, admin_id, role="admin", is_approved=True)
-        # Auto-seed calibrated V5.1 policy (fallback to V4) & MetaVeto weights on fresh DBs
+        # Auto-seed tamper-verified 2027_FORWARD_SHADOW_ONLY protocol first, else fallback to V5.1 / V4
         if repo.get_state(app.state.db, "iterative_training_report_2020", None) is None:
             from pathlib import Path as _Path
 
-            v51_pol_path = _Path("config/calibrated_v5_1_policy.json")
-            pol_path = v51_pol_path if v51_pol_path.exists() else _Path("config/calibrated_v4_policy.json")
-            if pol_path.exists():
+            seeded_2027 = False
+            s27_path = _Path("config/shadow_2027_protocol.json")
+            if s27_path.exists():
                 try:
-                    pol_payload = json.loads(pol_path.read_text(encoding="utf-8"))
-                    if isinstance(pol_payload, dict) and isinstance(pol_payload.get("timeframes"), dict):
+                    from scripts.shadow_2027_monitor import (
+                        build_policy_payload_from_protocol,
+                        load_and_verify_protocol,
+                    )
+
+                    s27_proto, s27_ok, s27_err = load_and_verify_protocol(s27_path)
+                    if s27_ok:
+                        pol_payload = build_policy_payload_from_protocol(s27_proto)
                         repo.set_state(app.state.db, "iterative_training_report_2020", pol_payload)
-                        logger.info("Auto-seeded calibrated policies from %s", pol_path)
+                        logger.info("Auto-seeded tamper-verified 2027_FORWARD_SHADOW_ONLY protocol from %s", s27_path)
+                        seeded_2027 = True
+                    else:
+                        logger.warning("Skipped shadow_2027_protocol.json (%s); falling back to V5.1/V4", s27_err)
                 except Exception as exc:
-                    logger.exception("Failed to auto-seed calibrated policies from %s: %s", pol_path, exc)
+                    logger.exception("Failed to auto-seed %s: %s", s27_path, exc)
+
+            if not seeded_2027:
+                v51_pol_path = _Path("config/calibrated_v5_1_policy.json")
+                pol_path = v51_pol_path if v51_pol_path.exists() else _Path("config/calibrated_v4_policy.json")
+                if pol_path.exists():
+                    try:
+                        pol_payload = json.loads(pol_path.read_text(encoding="utf-8"))
+                        if isinstance(pol_payload, dict) and isinstance(pol_payload.get("timeframes"), dict):
+                            repo.set_state(app.state.db, "iterative_training_report_2020", pol_payload)
+                            logger.info("Auto-seeded calibrated policies from %s", pol_path)
+                    except Exception as exc:
+                        logger.exception("Failed to auto-seed calibrated policies from %s: %s", pol_path, exc)
 
         saved_ctrl = repo.get_state(
             app.state.db,
@@ -361,6 +383,7 @@ def create_app(
             ChampionChallengerGate() if bool(getattr(cfg, "ENABLE_MODEL_GOVERNANCE_GATE", True)) else None
         )
         app.state.experiment_registry_enabled = bool(getattr(cfg, "ENABLE_EXPERIMENT_REGISTRY", True))
+        app.state.unified_orchestrator = UnifiedOrchestrator()
 
         house_money = HouseMoneyManager(
             base_lot=cfg.AUTO_TRADE_LOT_SIZE,
@@ -1064,17 +1087,60 @@ def create_app(
             cal = repo.get_state(app.state.db, "unified_calibrated_params", None)
             pol = _load_calibrated_policy(tf_norm, "PIP_UNIFIED")
             base_w = dict(UnifiedConfluenceStrategy.DEFAULT_WEIGHTS)
-            thresh = 70.0
+            # Validated Zyphron 3.0 Train+Val fallback profiles (overridden whenever DB policy specifies values)
+            if tf_norm == "1H":
+                base_w["MACRO_BIAS"] = 0.0
+                base_w["FLAG_CHANNEL"] = 0.0
+                tf_defaults: dict[str, Any] = {
+                    "min_confluence": 70.0,
+                    "sl_atr_mult": 1.25,
+                    "max_sl_atr_cap": 1.40,
+                    "tp1_r": 1.7,
+                    "tp2_r": 2.6,
+                    "tp3_r": 3.6,
+                    "min_be_r": 1.45,
+                    "blocked_hours": (12, 17),
+                    "blocked_sessions": (),
+                    "blocked_regimes": ("TRENDING",),
+                }
+            elif tf_norm == "15m":
+                base_w["MACRO_BIAS"] = 0.0
+                base_w["SMC_STRUCTURE"] = 0.0
+                base_w["FLAG_CHANNEL"] = 0.0
+                tf_defaults = {
+                    "min_confluence": 72.0,
+                    "sl_atr_mult": 1.80,
+                    "max_sl_atr_cap": 2.80,
+                    "tp1_r": 1.5,
+                    "tp2_r": 2.4,
+                    "tp3_r": 3.2,
+                    "min_be_r": 1.10,
+                    "blocked_hours": (7, 9, 10, 11, 15, 17, 19, 20),
+                    "blocked_sessions": ("ASIA",),
+                }
+            else:
+                tf_defaults = {
+                    "min_confluence": 70.0,
+                    "sl_atr_mult": 1.35,
+                    "max_sl_atr_cap": 1.40,
+                    "tp1_r": 1.5,
+                    "tp2_r": 2.2,
+                    "tp3_r": 3.0,
+                    "min_be_r": 1.15,
+                    "blocked_hours": (),
+                    "blocked_sessions": (),
+                }
+            thresh = float(tf_defaults["min_confluence"])
             if isinstance(cal, dict):
                 if isinstance(cal.get("module_weights"), dict):
                     for k, v in cal["module_weights"].items():
-                        if k in base_w and float(v) > 0:
+                        if k in base_w and float(v) >= 0.0:
                             base_w[k] = float(v)
                 if cal.get("min_confluence_score"):
                     thresh = float(cal["min_confluence_score"])
             if isinstance(pol.get("module_weights"), dict):
                 for k, v in pol["module_weights"].items():
-                    if k in base_w and float(v) > 0:
+                    if k in base_w and float(v) >= 0.0:
                         base_w[k] = float(v)
             if pol.get("min_confluence"):
                 thresh = float(pol["min_confluence"])
@@ -1083,17 +1149,17 @@ def create_app(
             return UnifiedConfluenceStrategy(
                 module_weights=eff_w,
                 min_confluence_score=thresh,
-                sl_atr_mult=float(pol.get("sl_atr_mult", 1.35)),
-                tp1_r=float(pol.get("tp1_r", 1.5)),
-                tp2_r=float(pol.get("tp2_r", 2.2)),
-                tp3_r=float(pol.get("tp3_r", 3.0)),
-                blocked_hours=pol.get("blocked_hours") or (),
-                blocked_sessions=tuple(pol.get("blocked_sessions") or ()),
+                sl_atr_mult=float(pol.get("sl_atr_mult", tf_defaults["sl_atr_mult"])),
+                tp1_r=float(pol.get("tp1_r", tf_defaults["tp1_r"])),
+                tp2_r=float(pol.get("tp2_r", tf_defaults["tp2_r"])),
+                tp3_r=float(pol.get("tp3_r", tf_defaults["tp3_r"])),
+                blocked_hours=pol.get("blocked_hours") if "blocked_hours" in pol else tf_defaults["blocked_hours"],
+                blocked_sessions=tuple(pol.get("blocked_sessions")) if "blocked_sessions" in pol else tf_defaults["blocked_sessions"],
                 allowed_regimes=pol.get("allowed_regimes") or (),
-                blocked_regimes=tuple(pol.get("blocked_regimes") or ()),
-                max_sl_atr_cap=float(pol.get("max_sl_atr_cap", 1.40)),
+                blocked_regimes=tuple(pol.get("blocked_regimes")) if "blocked_regimes" in pol else tf_defaults.get("blocked_regimes", ()),
+                max_sl_atr_cap=float(pol.get("max_sl_atr_cap", tf_defaults["max_sl_atr_cap"])),
                 partial_tp1_pct=float(pol.get("partial_tp1_pct", 0.25)),
-                min_be_r=float(pol.get("min_be_r", 1.15)),
+                min_be_r=float(pol.get("min_be_r", tf_defaults["min_be_r"])),
                 min_confirmations=_get_unified_min_confirmations(),
             )
 

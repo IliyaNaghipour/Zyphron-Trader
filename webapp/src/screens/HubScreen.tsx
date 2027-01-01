@@ -1,5 +1,6 @@
 import { useEffect, useState } from "react";
 import { apiClient, type DeepHealthResponse, type MacroSnapshotResponse, type ReadinessResponse, type StatusResponse } from "../api/client";
+import { BrandLogo } from "../components/BrandLogo";
 import { BullBearGauge } from "../components/BullBearGauge";
 import { ConfirmDialog } from "../components/ConfirmDialog";
 import { ShieldAlertIcon } from "../components/Icons";
@@ -242,13 +243,13 @@ export function HubScreen({
   };
 
   return (
-    <div className="screen-scroll">
+    <div className="screen-scroll zt-fade-in">
       {/* Header */}
       <div className="screen-header">
         <div>
-          <div className="screen-title">{t(lang, "hub_title")}</div>
-          <div style={{ fontSize: 11, color: "var(--text-3)" }}>
-            Zyphron Trader · {envLabel} {status.reconciled ? "· Reconciled" : ""}
+          <BrandLogo variant="compact" size={28} />
+          <div style={{ fontSize: 11, color: "var(--text-3)", marginTop: 2 }}>
+            {t(lang, "hub_title")} · {envLabel} {status.reconciled ? "· Reconciled" : ""}
           </div>
         </div>
         <div style={{ display: "flex", alignItems: "center", gap: 6 }}>
@@ -846,20 +847,56 @@ export function HubScreen({
           })()}
           {brainInsights?.zyphron3_governance && (() => {
             const z3 = brainInsights.zyphron3_governance;
+            const orch = brainInsights.unified_orchestrator_6m;
+            const modLabels: Record<string, string> = {
+              quant_math: isFa ? "تکنیکال و ریاضی" : "QuantMath",
+              news_macro: isFa ? "نگهبان اخبار" : "NewsMacro",
+              predictive_meta: isFa ? "پیش‌بینی متا" : "PredictiveMeta",
+              decision_arbiter: isFa ? "تصمیم‌گیرنده" : "Arbiter",
+              execution: isFa ? "اجرای سفارش" : "Execution",
+              sync_supervisor: isFa ? "ناظر همگام‌سازی" : "Sync",
+            };
             return (
-              <div style={{ paddingTop: 8, marginTop: 8, borderTop: "1px solid var(--border)", display: "flex", flexWrap: "wrap", gap: 6, alignItems: "center" }}>
-                <span className="pill pill-bull ltr-val" style={{ fontSize: 10 }}>
-                  Zyphron 3.0
-                </span>
-                <span className={`pill ltr-val ${z3.order_lifecycle_tracker_enabled ? "pill-bull" : ""}`} style={{ fontSize: 10 }}>
-                  Order FSM: {z3.order_lifecycle_tracker_enabled ? `ON (${z3.tracked_orders_count})` : "OFF"}
-                </span>
-                <span className={`pill ltr-val ${z3.model_governance_gate_enabled ? "pill-bull" : ""}`} style={{ fontSize: 10 }}>
-                  Model Gate: {z3.model_governance_gate_enabled ? "ON" : "OFF"}
-                </span>
-                <span className={`pill ltr-val ${z3.experiment_registry_enabled ? "pill-bull" : ""}`} style={{ fontSize: 10 }}>
-                  Exp Registry: {z3.experiment_registry_enabled ? "ON" : "OFF"}
-                </span>
+              <div style={{ paddingTop: 8, marginTop: 8, borderTop: "1px solid var(--border)" }}>
+                <div style={{ display: "flex", flexWrap: "wrap", gap: 6, alignItems: "center" }}>
+                  <span className="pill pill-bull ltr-val" style={{ fontSize: 10, display: "inline-flex", alignItems: "center", gap: 5 }}>
+                    <span className="zt-live-dot" />
+                    ZyphronTrade 3.5
+                  </span>
+                  <span className={`pill ltr-val ${z3.order_lifecycle_tracker_enabled ? "pill-bull" : ""}`} style={{ fontSize: 10 }}>
+                    Order FSM: {z3.order_lifecycle_tracker_enabled ? `ON (${z3.tracked_orders_count})` : "OFF"}
+                  </span>
+                  <span className={`pill ltr-val ${z3.model_governance_gate_enabled ? "pill-bull" : ""}`} style={{ fontSize: 10 }}>
+                    Model Gate: {z3.model_governance_gate_enabled ? "ON" : "OFF"}
+                  </span>
+                  <span className={`pill ltr-val ${z3.experiment_registry_enabled ? "pill-bull" : ""}`} style={{ fontSize: 10 }}>
+                    Exp Registry: {z3.experiment_registry_enabled ? "ON" : "OFF"}
+                  </span>
+                </div>
+                {orch?.modules && (
+                  <div className="zt-orch-grid">
+                    {Object.entries(orch.modules).map(([k, st]) => (
+                      <div key={k} className="zt-orch-tile" data-state={st}>
+                        <span style={{ color: "var(--text-2)", overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>
+                          {modLabels[k] || k}
+                        </span>
+                        <strong
+                          className="ltr-val"
+                          style={{
+                            fontSize: 9.5,
+                            color: st === "VETO" || st === "HALTED" || st === "BLOCKED"
+                              ? "var(--bear)"
+                              : st === "OK" || st === "ACTIVE"
+                                ? "var(--bull)"
+                                : "var(--text-3)",
+                          }}
+                        >
+                          {st}
+                        </strong>
+                      </div>
+                    ))}
+                  </div>
+                )}
               </div>
             );
           })()}
@@ -914,59 +951,64 @@ export function HubScreen({
           </div>
           {(() => {
             const rep = brainInsights.training_report_2020 as {
+              schema_version?: string;
+              protocol_tag?: string;
+              params_sha256?: string;
               timeframes?: Record<string, {
                 strategy_id?: string;
+                champion_id?: string;
                 graduation_passed?: boolean;
-                meta_veto?: { enabled?: boolean; threshold?: number | null };
-                locked_holdout?: { profit_factor?: number; win_rate_pct?: number; net_r?: number };
-                monte_carlo_1000?: { by_account_tier?: Record<string, { mc95_dd_pct?: number }> };
+                best_policy?: {
+                  tp_mode?: string;
+                  blocked_regimes?: string[];
+                };
               }>;
             } | null;
             const tfEntries = rep?.timeframes ? Object.entries(rep.timeframes) : [];
             if (tfEntries.length === 0) return null;
-            const ordered = ["15m", "30m", "1H", "4H", "5m", "1m", "1D", "1W"];
+            const ordered = ["15m", "1H"];
             const sorted = ordered
               .filter((k) => rep?.timeframes && k in rep.timeframes)
               .map((k) => [k, rep!.timeframes![k]] as const);
+            if (sorted.length === 0) return null;
             return (
               <div style={{ marginTop: 10, paddingTop: 8, borderTop: "1px solid var(--border)" }}>
-                <div style={{ fontSize: 11, fontWeight: 600, marginBottom: 6, color: "var(--text-1)" }}>
-                  {isFa ? "🛡️ وضعیت فارغ‌التحصیلی V4 و گیت MetaVeto" : "🛡️ V4 Graduation Gates & MetaVeto"}
+                <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: 8, marginBottom: 6 }}>
+                  <div style={{ fontSize: 11, fontWeight: 700, color: "var(--text-1)" }}>
+                    {isFa ? "🛡️ پروتکل قفل‌شده‌ی 2027_FORWARD_SHADOW_ONLY" : "🛡️ Locked 2027_FORWARD_SHADOW_ONLY Protocol"}
+                  </div>
+                  {rep?.params_sha256 && (
+                    <span className="pill ltr-val" style={{ fontSize: 9.5, padding: "1px 6px" }}>
+                      SHA {rep.params_sha256.slice(0, 8)}
+                    </span>
+                  )}
                 </div>
-                <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fill, minmax(145px, 1fr))", gap: 6 }}>
+                <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fill, minmax(150px, 1fr))", gap: 6 }}>
                   {sorted.map(([tfKey, info]) => {
                     const isLive = info.graduation_passed === true;
-                    const mvOn = Boolean(info.meta_veto?.enabled);
-                    const hoPf = info.locked_holdout?.profit_factor ?? 0;
-                    const dd1k = info.monte_carlo_1000?.by_account_tier?.["$1000"]?.mc95_dd_pct;
+                    const champ = info.champion_id || (tfKey === "15m" ? "T35-011" : "T35-047");
+                    const tpMode = info.best_policy?.tp_mode || (tfKey === "15m" ? "SPLIT_TP2_TP3" : "TP3");
+                    const blkReg = info.best_policy?.blocked_regimes || [];
                     return (
                       <div
                         key={tfKey}
                         style={{
-                          padding: "6px 8px",
-                          borderRadius: 8,
+                          padding: "8px 10px",
+                          borderRadius: 10,
                           background: "var(--bg-2)",
-                          border: `1px solid ${isLive ? "rgba(16,185,129,0.45)" : "var(--border)"}`,
-                          fontSize: 10.5,
+                          border: `1px solid ${isLive ? "rgba(34,197,94,0.45)" : "rgba(41,98,255,0.28)"}`,
+                          fontSize: 11,
                         }}
                       >
-                        <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginBottom: 2 }}>
-                          <strong className="ltr-val">{tfKey}</strong>
-                          <span
-                            className={`pill ${isLive ? "pill-bull" : ""}`}
-                            style={{ fontSize: 9.5, padding: "1px 6px" }}
-                          >
+                        <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginBottom: 3 }}>
+                          <strong className="ltr-val">{tfKey} · {champ}</strong>
+                          <span className={`pill ${isLive ? "pill-bull" : "pill-warn"}`} style={{ fontSize: 9.5, padding: "1px 6px" }}>
                             {isLive ? "LIVE" : "SHADOW"}
                           </span>
                         </div>
-                        <div className="ltr-val" style={{ color: "var(--text-2)" }}>
-                          PF {hoPf.toFixed(2)}{typeof dd1k === "number" ? ` · DD ${dd1k.toFixed(1)}%` : ""}
+                        <div className="ltr-val" style={{ color: "var(--text-2)", fontSize: 10 }}>
+                          {tpMode}{blkReg.length > 0 ? ` · No ${blkReg.join("/")}` : ""}
                         </div>
-                        {mvOn && (
-                          <div className="ltr-val" style={{ color: "#38bdf8", fontSize: 9.5 }}>
-                            MetaVeto ACTIVE ({info.meta_veto?.threshold ?? ""})
-                          </div>
-                        )}
                       </div>
                     );
                   })}

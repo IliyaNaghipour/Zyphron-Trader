@@ -114,7 +114,7 @@ class UnifiedConfluenceStrategy:
         self.module_weights = dict(self.DEFAULT_WEIGHTS)
         if module_weights:
             for k, v in module_weights.items():
-                if k in self.module_weights and float(v) > 0:
+                if k in self.module_weights and float(v) >= 0.0:
                     self.module_weights[k] = float(v)
         self.min_confluence_score = float(min_confluence_score)
         m_u = (mtf_mode or "STRICT").upper()
@@ -325,10 +325,11 @@ class UnifiedConfluenceStrategy:
         w_v5_st = self._w("V5_AUTO_STRUCTURE")
         modules.append(UnifiedModuleVote("V5_AUTO_STRUCTURE", v5_st_dir, w_v5_st, w_v5_st if v5_st_dir != 0 else 0.0, v5_st_detail))
 
-        # Score technical votes
+        # Score technical votes (zero-weight modules are cleanly disabled)
         tech_modules = modules[:9]
-        bull_score = sum(m.weight for m in tech_modules if m.direction == 1)
-        bear_score = sum(m.weight for m in tech_modules if m.direction == -1)
+        active_tech = [m for m in tech_modules if m.weight > 0.0]
+        bull_score = sum(m.weight for m in active_tech if m.direction == 1)
+        bear_score = sum(m.weight for m in active_tech if m.direction == -1)
 
         if bull_score > bear_score and bull_score > 0:
             cand_dir = 1
@@ -340,7 +341,7 @@ class UnifiedConfluenceStrategy:
             cand_dir = 0
             raw_tech = 0.0
 
-        agreeing_tech = sum(1 for m in tech_modules if m.direction == cand_dir and cand_dir != 0)
+        agreeing_tech = sum(1 for m in active_tech if m.direction == cand_dir and cand_dir != 0)
         _group_map = {
             "LIQUIDITY_SWEEP": "STRUCTURE_SWEEP",
             "SMC_STRUCTURE": "STRUCTURE_SWEEP",
@@ -353,24 +354,27 @@ class UnifiedConfluenceStrategy:
             "MEAN_REVERSION": "LOCATION_SR_MR",
         }
         distinct_groups = len(
-            {_group_map[m.module] for m in tech_modules if m.direction == cand_dir and cand_dir != 0 and m.module in _group_map}
+            {_group_map[m.module] for m in active_tech if m.direction == cand_dir and cand_dir != 0 and m.module in _group_map}
         )
 
         # 9. MACRO_BIAS (includes Oil/Gold correlation when real oil feed available)
         macro_dir = 0
         macro_score_contrib = 0.0
-        macro_detail = f"Bias={feat.macro_bias:+.1f} Oil={feat.oil_macro_bias:+.1f}"
         w_macro = self._w("MACRO_BIAS")
-        if cand_dir != 0:
-            aligned_val = feat.macro_bias * cand_dir
-            if aligned_val >= 10.0:
-                macro_dir = cand_dir
-                macro_score_contrib = w_macro
-                macro_detail = f"Macro+Oil Aligned ({feat.macro_bias:+.1f})"
-            elif aligned_val <= -35.0:
-                macro_dir = -cand_dir
-                macro_score_contrib = -round(w_macro * 1.2, 1)
-                macro_detail = f"Macro+Oil Opposing ({feat.macro_bias:+.1f})"
+        if w_macro <= 0.0:
+            macro_detail = "Disabled"
+        else:
+            macro_detail = f"Bias={feat.macro_bias:+.1f} Oil={feat.oil_macro_bias:+.1f}"
+            if cand_dir != 0:
+                aligned_val = feat.macro_bias * cand_dir
+                if aligned_val >= 10.0:
+                    macro_dir = cand_dir
+                    macro_score_contrib = w_macro
+                    macro_detail = f"Macro+Oil Aligned ({feat.macro_bias:+.1f})"
+                elif aligned_val <= -35.0:
+                    macro_dir = -cand_dir
+                    macro_score_contrib = -round(w_macro * 1.2, 1)
+                    macro_detail = f"Macro+Oil Opposing ({feat.macro_bias:+.1f})"
         modules.append(UnifiedModuleVote("MACRO_BIAS", macro_dir, w_macro, max(0.0, macro_score_contrib), macro_detail))
 
         htf_bonus = 0.0
@@ -396,9 +400,9 @@ class UnifiedConfluenceStrategy:
             eff_min_score = min(eff_min_score, 25.0)
         elif min_modules == 2:
             eff_min_score = min(eff_min_score, 48.0)
-        has_mr = any(m.module == "MEAN_REVERSION" and m.direction == cand_dir for m in tech_modules)
-        has_sweep = any(m.module == "LIQUIDITY_SWEEP" and m.direction == cand_dir for m in tech_modules)
-        has_flag = (feat.flag_dir == cand_dir and cand_dir != 0)
+        has_mr = any(m.module == "MEAN_REVERSION" and m.direction == cand_dir for m in active_tech)
+        has_sweep = any(m.module == "LIQUIDITY_SWEEP" and m.direction == cand_dir for m in active_tech)
+        has_flag = self._w("FLAG_CHANNEL") > 0.0 and feat.flag_dir == cand_dir and cand_dir != 0
         opposing_magnet = (
             (cand_dir == 1 and feat.struct_bias == -1 and feat.magnetic_target_kind == "LOWER_1_POOL" and feat.room_to_target_atr < 2.0 and not has_sweep)
             or (cand_dir == -1 and feat.struct_bias == 1 and feat.magnetic_target_kind == "UPPER_3_POOL" and feat.room_to_target_atr < 2.0 and not has_sweep)

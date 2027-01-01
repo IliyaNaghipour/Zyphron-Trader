@@ -54,34 +54,81 @@ def _sim(bars: list[Bar], feats: list[QuantFeatureBar], strat: UnifiedConfluence
         cost = estimate_trade_cost_pts(0.35, session=fc.session, atr14=fc.atr14)
         cost_r = cost / sd
         be_buf = max(0.25, cost * 1.15)
-        tgt = ev.tp2_price if tp_mode == "TP2" else ev.tp3_price
         cur_sl = ev.sl_price
         be_done = False
-        exit_px = bars[min(len(bars) - 1, fc.idx + max_hold)].close
         exit_j = min(len(bars) - 1, fc.idx + max_hold)
-        for j in range(fc.idx + 1, min(len(bars), fc.idx + 1 + max_hold)):
-            b = bars[j]
-            if ev.direction == 1:
-                if b.low <= cur_sl:
-                    exit_px, exit_j = cur_sl, j
-                    break
-                if b.high >= tgt:
-                    exit_px, exit_j = tgt, j
-                    break
-                if not be_done and (((b.close - ev.entry_price) / sd) >= strat.min_be_r or b.high >= ev.tp1_price):
-                    cur_sl = max(cur_sl, ev.entry_price + be_buf)
-                    be_done = True
-            else:
-                if b.high >= cur_sl:
-                    exit_px, exit_j = cur_sl, j
-                    break
-                if b.low <= tgt:
-                    exit_px, exit_j = tgt, j
-                    break
-                if not be_done and (((ev.entry_price - b.close) / sd) >= strat.min_be_r or b.low <= ev.tp1_price):
-                    cur_sl = min(cur_sl, ev.entry_price - be_buf)
-                    be_done = True
-        r_net = (((exit_px - ev.entry_price) * ev.direction) / sd) - cost_r
+        if tp_mode == "SPLIT_TP2_TP3":
+            leg1_done = False
+            leg1_r = 0.0
+            leg2_px = bars[exit_j].close
+            for j in range(fc.idx + 1, min(len(bars), fc.idx + 1 + max_hold)):
+                b = bars[j]
+                if ev.direction == 1:
+                    if b.low <= cur_sl:
+                        leg2_px, exit_j = cur_sl, j
+                        if not leg1_done:
+                            leg1_r = ((cur_sl - ev.entry_price) * ev.direction) / sd
+                            leg1_done = True
+                        break
+                    if not leg1_done and b.high >= ev.tp2_price:
+                        leg1_r = ((ev.tp2_price - ev.entry_price) * ev.direction) / sd
+                        leg1_done = True
+                        cur_sl = max(cur_sl, ev.tp1_price)
+                        be_done = True
+                    if leg1_done and b.high >= ev.tp3_price:
+                        leg2_px, exit_j = ev.tp3_price, j
+                        break
+                    if not be_done and (((b.close - ev.entry_price) / sd) >= strat.min_be_r or b.high >= ev.tp1_price):
+                        cur_sl = max(cur_sl, ev.entry_price + be_buf)
+                        be_done = True
+                else:
+                    if b.high >= cur_sl:
+                        leg2_px, exit_j = cur_sl, j
+                        if not leg1_done:
+                            leg1_r = ((cur_sl - ev.entry_price) * ev.direction) / sd
+                            leg1_done = True
+                        break
+                    if not leg1_done and b.low <= ev.tp2_price:
+                        leg1_r = ((ev.tp2_price - ev.entry_price) * ev.direction) / sd
+                        leg1_done = True
+                        cur_sl = min(cur_sl, ev.tp1_price)
+                        be_done = True
+                    if leg1_done and b.low <= ev.tp3_price:
+                        leg2_px, exit_j = ev.tp3_price, j
+                        break
+                    if not be_done and (((ev.entry_price - b.close) / sd) >= strat.min_be_r or b.low <= ev.tp1_price):
+                        cur_sl = min(cur_sl, ev.entry_price - be_buf)
+                        be_done = True
+            leg2_r = ((leg2_px - ev.entry_price) * ev.direction) / sd
+            if not leg1_done:
+                leg1_r = leg2_r
+            r_net = (0.5 * leg1_r + 0.5 * leg2_r) - cost_r
+        else:
+            tgt = ev.tp2_price if tp_mode == "TP2" else ev.tp3_price
+            exit_px = bars[exit_j].close
+            for j in range(fc.idx + 1, min(len(bars), fc.idx + 1 + max_hold)):
+                b = bars[j]
+                if ev.direction == 1:
+                    if b.low <= cur_sl:
+                        exit_px, exit_j = cur_sl, j
+                        break
+                    if b.high >= tgt:
+                        exit_px, exit_j = tgt, j
+                        break
+                    if not be_done and (((b.close - ev.entry_price) / sd) >= strat.min_be_r or b.high >= ev.tp1_price):
+                        cur_sl = max(cur_sl, ev.entry_price + be_buf)
+                        be_done = True
+                else:
+                    if b.high >= cur_sl:
+                        exit_px, exit_j = cur_sl, j
+                        break
+                    if b.low <= tgt:
+                        exit_px, exit_j = tgt, j
+                        break
+                    if not be_done and (((ev.entry_price - b.close) / sd) >= strat.min_be_r or b.low <= ev.tp1_price):
+                        cur_sl = min(cur_sl, ev.entry_price - be_buf)
+                        be_done = True
+            r_net = (((exit_px - ev.entry_price) * ev.direction) / sd) - cost_r
         busy = exit_j + cooldown
         trades.append({
             "ts_ms": fc.ts_ms,
@@ -127,6 +174,9 @@ def main() -> None:
         {"id": "Z3-EXP-008", "tf": "1H", "tp_mode": "TP3", "hyp": "1H Champion baseline (LONDON/blocked NY, SL 1.25x ATR)", "kw": dict(min_confluence_score=70.0, min_confirmations=3, sl_atr_mult=1.25, max_sl_atr_cap=1.4, tp1_r=1.7, tp2_r=2.6, tp3_r=3.6, min_be_r=1.45, blocked_hours={12}, blocked_sessions={"NEWYORK"})},
         {"id": "Z3-EXP-009", "tf": "1H", "tp_mode": "TP3", "hyp": "1H challenger: widen SL to 1.6x ATR and cap 2.4x", "kw": dict(min_confluence_score=70.0, min_confirmations=3, sl_atr_mult=1.6, max_sl_atr_cap=2.4, tp1_r=1.6, tp2_r=2.5, tp3_r=3.4, min_be_r=1.20, blocked_hours={12}, blocked_sessions={"NEWYORK"})},
         {"id": "Z3-EXP-010", "tf": "1H", "tp_mode": "TP2", "hyp": "1H challenger: exit conservatively at TP2 instead of TP3", "kw": dict(min_confluence_score=70.0, min_confirmations=3, sl_atr_mult=1.25, max_sl_atr_cap=1.4, tp1_r=1.7, tp2_r=2.6, tp3_r=3.6, min_be_r=1.45, blocked_hours={12}, blocked_sessions={"NEWYORK"})},
+        {"id": "Z3-EXP-011", "tf": "1H", "tp_mode": "TP3", "hyp": "1H upgraded: unlock NY + block rollover 12/17 UTC + disable MACRO_BIAS & FLAG_CHANNEL", "kw": dict(min_confluence_score=70.0, min_confirmations=3, sl_atr_mult=1.25, max_sl_atr_cap=1.4, tp1_r=1.7, tp2_r=2.6, tp3_r=3.6, min_be_r=1.45, blocked_hours={12, 17}, blocked_sessions=(), module_weights={"MACRO_BIAS": 0.0, "FLAG_CHANNEL": 0.0})},
+        {"id": "Z3-EXP-012", "tf": "15m", "tp_mode": "TP2", "hyp": "15m upgraded: NY + London open (08 UTC), disable noisy MACRO_BIAS/SMC/FLAG", "kw": dict(min_confluence_score=72.0, min_confirmations=3, sl_atr_mult=1.8, max_sl_atr_cap=2.8, tp1_r=1.5, tp2_r=2.4, tp3_r=3.2, min_be_r=1.1, blocked_hours={7, 9, 10, 11, 15, 17, 19, 20}, blocked_sessions={"ASIA"}, module_weights={"MACRO_BIAS": 0.0, "SMC_STRUCTURE": 0.0, "FLAG_CHANNEL": 0.0})},
+        {"id": "Z3-EXP-013", "tf": "15m", "tp_mode": "SPLIT_TP2_TP3", "hyp": "15m upgraded split exit: 50% TP2 / 50% TP3 on NY + London open (08 UTC), clean modules", "kw": dict(min_confluence_score=72.0, min_confirmations=3, sl_atr_mult=1.8, max_sl_atr_cap=2.8, tp1_r=1.5, tp2_r=2.4, tp3_r=3.2, min_be_r=1.1, blocked_hours={7, 9, 10, 11, 15, 17, 19, 20}, blocked_sessions={"ASIA"}, module_weights={"MACRO_BIAS": 0.0, "SMC_STRUCTURE": 0.0, "FLAG_CHANNEL": 0.0})},
     ]
 
     tmp_db = pathlib.Path(tempfile.gettempdir()) / "zyphron3_experiments.db"

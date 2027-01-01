@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { apiClient, openExternalUrl, persistRefreshToken, setAuthToken } from "../api/client";
+import { BrandLogo } from "../components/BrandLogo";
 import { isNativeAndroid, triggerHaptic } from "../platform/capacitorBridge";
 import type { AppLanguage } from "../i18n";
 
@@ -92,7 +93,7 @@ export function LoginScreen({
     setBusy(true);
     triggerHaptic("light");
     try {
-      const label = isNativeAndroid() ? "Zyphron Trader Android" : "Web Terminal";
+      const label = isNativeAndroid() ? "ZyphronTrade Android" : "Web Terminal";
       const res = await apiClient.startTgOtp(label);
       const next: PendingOtpChallenge = {
         challenge_id: res.challenge_id,
@@ -153,7 +154,7 @@ export function LoginScreen({
       setError(null);
       setBusy(true);
       try {
-        const label = isNativeAndroid() ? "Zyphron Trader Android" : "Web Terminal";
+        const label = isNativeAndroid() ? "ZyphronTrade Android" : "Web Terminal";
         const res = await apiClient.verifyTgOtp({
           challenge_id: target.challenge_id,
           poll_secret: target.poll_secret,
@@ -207,22 +208,13 @@ export function LoginScreen({
       dir={isFa ? "rtl" : "ltr"}
       style={{ alignItems: "center", justifyContent: "center", padding: 20, overflowY: "auto" }}
     >
-      <div
-        className="card"
-        style={{
-          width: "100%",
-          maxWidth: 380,
-          padding: 24,
-          display: "flex",
-          flexDirection: "column",
-          gap: 14,
-          textAlign: "center",
-          borderColor: "var(--border-strong)",
-          position: "relative",
-        }}
-      >
-        {onChangeLang && (
-          <div style={{ display: "flex", justifyContent: "flex-end", marginBottom: -8 }}>
+      <div className="zt-login-card zt-fade-in">
+        <div className="zt-login-topbar">
+          <span className="zt-status-pill" aria-label="Protocol status">
+            <span className="zt-live-dot" aria-hidden="true" />
+            <bdi dir="ltr" className="ltr-val">Zyphron 3.5 · Shadow 2027</bdi>
+          </span>
+          {onChangeLang && (
             <div className="lang-toggle" role="group" aria-label={isFa ? "انتخاب زبان" : "Language"}>
               <button type="button" className={isFa ? "active" : ""} onClick={() => onChangeLang("fa")}>
                 فا
@@ -231,32 +223,71 @@ export function LoginScreen({
                 EN
               </button>
             </div>
-          </div>
-        )}
-        <div>
-          <div
-            style={{
-              width: 52,
-              height: 52,
-              margin: "0 auto 12px",
-              borderRadius: 14,
-              background: "linear-gradient(135deg, #2962ff, #10b981)",
-              display: "flex",
-              alignItems: "center",
-              justifyContent: "center",
-              fontSize: 22,
-              fontWeight: 800,
-              color: "#fff",
-              boxShadow: "0 8px 24px rgba(41,98,255,0.35)",
-            }}
-          >
-            Z
-          </div>
-          <div style={{ fontSize: 18, fontWeight: 800, color: "var(--text-1)" }}>Zyphron Trader</div>
-          <div style={{ fontSize: 12.5, color: "var(--text-2)", marginTop: 4, lineHeight: 1.5 }}>
+          )}
+        </div>
+
+        <div style={{ display: "flex", flexDirection: "column", alignItems: "center", gap: 10, paddingTop: 4 }}>
+          <BrandLogo variant="full" size={62} subtitle="TRADING BOT" />
+          <div style={{ fontSize: 12.5, color: "var(--text-2)", lineHeight: 1.6, maxWidth: 340 }}>
             {isFa
-              ? "ورود امن و همگام با حساب تلگرام شما — مینی‌اپ و اپلیکیشن اندروید همزمان فعال هستند."
-              : "Secure login synced with your Telegram account — Mini App and Android stay in sync."}
+              ? "ترمینال هوشمند معاملاتی متصل و همگام با حساب تلگرام شما — نسخه وب و اپلیکیشن اندروید همزمان فعال هستند."
+              : "Institutional-grade trading terminal synced with your Telegram account across Web and Android."}
+          </div>
+        </div>
+
+        <div className="zt-login-visual">
+          <svg
+            className="zt-login-chart-svg"
+            viewBox="0 0 360 64"
+            fill="none"
+            aria-hidden="true"
+            focusable="false"
+          >
+            <defs>
+              <linearGradient id="ztSparkFill" x1="0" y1="0" x2="0" y2="1">
+                <stop offset="0%" stopColor="#22c55e" stopOpacity="0.28" />
+                <stop offset="100%" stopColor="#22c55e" stopOpacity="0" />
+              </linearGradient>
+            </defs>
+            <g stroke="rgba(148,163,184,0.09)" strokeWidth="1">
+              <line x1="0" y1="16" x2="360" y2="16" />
+              <line x1="0" y1="36" x2="360" y2="36" />
+              <line x1="0" y1="56" x2="360" y2="56" />
+            </g>
+            {/* Decorative ambient market structure */}
+            <path d="M12 46 L52 40 L84 44 L126 30 L166 36 L208 24 L250 28 L296 14 L348 10 L348 64 L12 64 Z" fill="url(#ztSparkFill)" />
+            <g strokeLinecap="round">
+              <line x1="48" y1="30" x2="48" y2="50" stroke="#f23645" strokeWidth="1.5" opacity="0.7" />
+              <rect x="44" y="36" width="8" height="9" rx="1.5" fill="#f23645" opacity="0.82" />
+              <line x1="88" y1="34" x2="88" y2="52" stroke="#10b981" strokeWidth="1.5" opacity="0.75" />
+              <rect x="84" y="38" width="8" height="10" rx="1.5" fill="#10b981" opacity="0.85" />
+              <line x1="128" y1="22" x2="128" y2="42" stroke="#22c55e" strokeWidth="1.5" opacity="0.8" />
+              <rect x="124" y="26" width="8" height="11" rx="1.5" fill="#22c55e" opacity="0.9" />
+              <line x1="168" y1="26" x2="168" y2="46" stroke="#f23645" strokeWidth="1.5" opacity="0.7" />
+              <rect x="164" y="31" width="8" height="10" rx="1.5" fill="#f23645" opacity="0.82" />
+              <line x1="208" y1="16" x2="208" y2="38" stroke="#22c55e" strokeWidth="1.5" opacity="0.85" />
+              <rect x="204" y="21" width="8" height="12" rx="1.5" fill="#22c55e" opacity="0.92" />
+              <line x1="248" y1="19" x2="248" y2="36" stroke="#10b981" strokeWidth="1.5" opacity="0.8" />
+              <rect x="244" y="23" width="8" height="9" rx="1.5" fill="#10b981" opacity="0.88" />
+              <line x1="296" y1="7" x2="296" y2="28" stroke="#22c55e" strokeWidth="1.5" opacity="0.9" />
+              <rect x="292" y="11" width="8" height="11" rx="1.5" fill="#22c55e" opacity="0.95" />
+            </g>
+            <path d="M12 46 L52 40 L84 44 L126 30 L166 36 L208 24 L250 28 L296 14 L348 10" stroke="#34d399" strokeWidth="2.2" strokeLinecap="round" strokeLinejoin="round" />
+            <circle cx="348" cy="10" r="3.5" fill="#f8fafc" stroke="#22c55e" strokeWidth="2" />
+          </svg>
+          <div className="zt-feature-pills">
+            <div className="zt-feature-pill">
+              <strong>{isFa ? "هسته ۶‌ماژوله" : "6-Module Core"}</strong>
+              <span>{isFa ? "بدون تناقض" : "Zero Conflict"}</span>
+            </div>
+            <div className="zt-feature-pill">
+              <strong>{isFa ? "هر سرمایه و اهرم" : "Any Equity × Lev"}</strong>
+              <span>{isFa ? "حفاظت Stop-Out" : "Stop-Out Shield"}</span>
+            </div>
+            <div className="zt-feature-pill">
+              <strong>{isFa ? "۲۲ پلتفرم" : "22 Venues"}</strong>
+              <span>{isFa ? "بروکر و صرافی" : "Brokers & CEX"}</span>
+            </div>
           </div>
         </div>
 
@@ -303,18 +334,26 @@ export function LoginScreen({
         {!challenge ? (
           <button
             type="button"
-            className="btn btn-primary btn-lg"
-            style={{ width: "100%", minBlockSize: 48, fontSize: 14, fontWeight: 700 }}
+            className="zt-cta-telegram"
             disabled={busy}
             onClick={() => void handleStart()}
           >
-            {busy
-              ? isFa
-                ? "در حال آماده‌سازی..."
-                : "Preparing..."
-              : isFa
-                ? "ورود با تلگرام (@ZyphronTraderBot)"
-                : "Sign in with Telegram"}
+            <svg width="18" height="18" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">
+              <path d="M21.9 4.2a1 1 0 0 0-1.08-.17L2.6 11.12a1 1 0 0 0 .06 1.88l4.7 1.62 1.8 5.5a1 1 0 0 0 1.68.38l2.63-2.55 4.86 3.58a1 1 0 0 0 1.56-.59l3.15-15.4a1 1 0 0 0-.14-.84ZM8.7 14.1l9.5-5.8-7.6 7.05-.3 3.24-1.6-4.49Z" />
+            </svg>
+            <span>
+              {busy ? (
+                isFa ? "در حال آماده‌سازی..." : "Preparing..."
+              ) : isFa ? (
+                <>
+                  ورود با تلگرام (<bdi dir="ltr" className="ltr-val">@ZyphronTraderBot</bdi>)
+                </>
+              ) : (
+                <>
+                  Sign in with Telegram (<bdi dir="ltr" className="ltr-val">@ZyphronTraderBot</bdi>)
+                </>
+              )}
+            </span>
           </button>
         ) : (
           <div style={{ display: "flex", flexDirection: "column", gap: 10 }}>
@@ -381,19 +420,23 @@ export function LoginScreen({
         )}
 
         {!isNativeAndroid() && (
-          <a
-            href="/download"
-            style={{
-              marginTop: 4,
-              fontSize: 12,
-              color: "var(--accent)",
-              textDecoration: "none",
-              fontWeight: 600,
-            }}
-          >
-            {isFa ? "دانلود اپلیکیشن اندروید (APK)" : "Download Android App (APK)"}
+          <a href="/download" className="zt-apk-link">
+            <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+              <path d="M12 3v12" />
+              <path d="m7 10 5 5 5-5" />
+              <path d="M5 21h14" />
+            </svg>
+            <span>{isFa ? "دانلود اپلیکیشن اندروید (APK)" : "Download Android App (APK)"}</span>
           </a>
         )}
+
+        <div className="zt-login-footer">
+          <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+            <rect x="3" y="11" width="18" height="11" rx="2" />
+            <path d="M7 11V7a5 5 0 0 1 10 0v4" />
+          </svg>
+          <span>{isFa ? "نشست رمزنگاری‌شده · بدون ذخیره رمز عبور" : "Encrypted OTP session · Passwordless auth"}</span>
+        </div>
       </div>
     </div>
   );

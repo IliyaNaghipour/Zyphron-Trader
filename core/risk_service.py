@@ -50,6 +50,11 @@ class UnifiedRiskRequest:
     fx_quote_to_acct: float | None = None
     live_quotes: dict[str, tuple[float, float, int]] | None = None
     is_micro_live: bool = False
+    leverage: float | None = None
+    free_margin: float | None = None
+    max_margin_util_pct: float = 40.0
+    stop_out_level_pct: float = 50.0
+    contract_size_override: float | None = None
 
 
 @dataclass(slots=True, frozen=True)
@@ -69,6 +74,11 @@ class UnifiedRiskDecision:
     final_risk_pct: float
     cost_r: float
     quote_age_sec: float | None
+    required_margin_usd: float = 0.0
+    margin_util_pct: float = 0.0
+    leverage_used: float = 100.0
+    execution_mode: str = "MARKET"
+    recommended_alternatives: tuple[str, ...] = ()
 
 
 def _resolve_strict_fx_quote_to_acct(
@@ -121,7 +131,13 @@ def _resolve_strict_fx_quote_to_acct(
     return (True, q_to_usd / acct_to_usd, "OK")
 
 
-def _reject(reason: str, *, tier: str = "MICRO", quote_age_sec: float | None = None) -> UnifiedRiskDecision:
+def _reject(
+    reason: str,
+    *,
+    tier: str = "MICRO",
+    quote_age_sec: float | None = None,
+    recommended_alternatives: tuple[str, ...] = (),
+) -> UnifiedRiskDecision:
     return UnifiedRiskDecision(
         approved=False,
         reason=reason,
@@ -138,6 +154,7 @@ def _reject(reason: str, *, tier: str = "MICRO", quote_age_sec: float | None = N
         final_risk_pct=0.0,
         cost_r=0.0,
         quote_age_sec=quote_age_sec,
+        recommended_alternatives=recommended_alternatives,
     )
 
 
@@ -208,14 +225,25 @@ def evaluate_unified_order_risk(req: UnifiedRiskRequest) -> UnifiedRiskDecision:
     if req.max_risk_pct_override is not None and req.max_risk_pct_override > 0:
         eff_cap_pct = min(eff_cap_pct, float(req.max_risk_pct_override))
     if not acp.allowed:
-        return _reject(acp.reject_reason or "MIN_VOLUME_EXCEEDS_RISK_BUDGET", tier=acp.tier, quote_age_sec=q_age)
+        gold_alts = ("XAUUSDC", "XAUUSDM", "EURUSD", "GBPUSD") if meta.symbol.startswith(("XAU", "GOLD")) else ()
+        return _reject(
+            acp.reject_reason or "MIN_VOLUME_EXCEEDS_RISK_BUDGET",
+            tier=acp.tier,
+            quote_age_sec=q_age,
+            recommended_alternatives=gold_alts,
+        )
 
+    eff_contract_sz = (
+        float(req.contract_size_override)
+        if (req.contract_size_override is not None and req.contract_size_override > 0)
+        else float(meta.contract_size)
+    )
     target_risk_pct = min(
         float(req.requested_risk_pct if (req.requested_risk_pct is not None and req.requested_risk_pct > 0) else acp.est_risk_pct),
         eff_cap_pct,
     )
     risk_budget_acct = float(req.equity) * (target_risk_pct / 100.0)
-    loss_per_lot = (sl_dist + spread_used + eff_slip) * meta.contract_size * fx_q2a + max(0.0, float(req.commission_per_lot_usd))
+    loss_per_lot = (sl_dist + spread_used + eff_slip) * eff_contract_sz * fx_q2a + max(0.0, float(req.commission_per_lot_usd))
     if loss_per_lot <= 0:
         return _reject("INVALID_SL_DIST", tier=acp.tier, quote_age_sec=q_age)
 
@@ -224,27 +252,64 @@ def evaluate_unified_order_risk(req: UnifiedRiskRequest) -> UnifiedRiskDecision:
     min_vol_c = int(req.min_volume_cents if req.min_volume_cents is not None else max(step_vol_c, round(req.min_lot * lot_size_cents)))
     max_vol_c = int(req.max_volume_cents if req.max_volume_cents is not None else max(min_vol_c, round(req.max_lot * lot_size_cents)))
 
-    # Conservative floor-based normalization: NEVER round upward over the monetary risk budget.
+    # Conservative floor-based normalization: two independent caps (Risk AND Leverage/Margin)
     raw_lots = risk_budget_acct / loss_per_lot
+    eff_lev = float(req.leverage) if (req.leverage is not None and math.isfinite(req.leverage) and req.leverage > 0) else 0.0
+    eff_free_margin = float(req.free_margin) if (req.free_margin is not None and math.isfinite(req.free_margin) and req.free_margin > 0) else float(req.equity)
+    if eff_lev > 0.0:
+        max_util = max(5.0, min(85.0, float(req.max_margin_util_pct)))
+        margin_per_lot = (eff_contract_sz * float(req.entry_price) * fx_q2a) / eff_lev
+        if margin_per_lot > 0.0:
+            lot_margin = (eff_free_margin * (max_util / 100.0)) / margin_per_lot
+            raw_lots = min(raw_lots, lot_margin)
+
     raw_vol_c = raw_lots * lot_size_cents
     norm_vol_c = int(math.floor((raw_vol_c + 1e-9) / step_vol_c) * step_vol_c)
     norm_vol_c = min(norm_vol_c, max_vol_c)
     if norm_vol_c < min_vol_c:
-        # Check whether strict minimum broker volume still fits inside the hard adaptive cap.
         min_lot_calc = min_vol_c / float(lot_size_cents)
         min_risk_acct = min_lot_calc * loss_per_lot
         hard_cap_acct = float(req.equity) * (eff_cap_pct / 100.0)
+        gold_alts = ("XAUUSDC", "XAUUSDM", "EURUSD", "GBPUSD") if meta.symbol.startswith(("XAU", "GOLD")) else ()
+        if eff_lev > 0.0:
+            min_margin = (min_lot_calc * eff_contract_sz * float(req.entry_price) * fx_q2a) / eff_lev
+            max_util = max(5.0, min(85.0, float(req.max_margin_util_pct)))
+            if min_margin > eff_free_margin * (max_util / 100.0) + 1e-6:
+                return _reject(
+                    f"MIN_VOLUME_EXCEEDS_MARGIN:{min_margin:.2f}>{eff_free_margin * (max_util / 100.0):.2f}",
+                    tier=acp.tier,
+                    quote_age_sec=round(q_age, 3) if q_age is not None else None,
+                    recommended_alternatives=gold_alts,
+                )
         if min_risk_acct > hard_cap_acct + 1e-6:
             return _reject(
                 f"MIN_VOLUME_EXCEEDS_RISK_BUDGET:{min_risk_acct:.2f}>{hard_cap_acct:.2f}",
                 tier=acp.tier,
                 quote_age_sec=round(q_age, 3) if q_age is not None else None,
+                recommended_alternatives=gold_alts,
             )
         norm_vol_c = min_vol_c
 
     final_lots = round(norm_vol_c / float(lot_size_cents), 6)
     final_risk_usd = round(final_lots * loss_per_lot, 2)
     final_risk_pct = round((final_risk_usd / float(req.equity)) * 100.0, 4)
+
+    req_margin_usd = 0.0
+    margin_util_pct = 0.0
+    if eff_lev > 0.0:
+        req_margin_usd = round((final_lots * eff_contract_sz * float(req.entry_price) * fx_q2a) / eff_lev, 2)
+        margin_util_pct = round((req_margin_usd / max(1e-9, eff_free_margin)) * 100.0, 2)
+        max_util = max(5.0, min(85.0, float(req.max_margin_util_pct)))
+        stop_out_floor = max(0.0, float(req.stop_out_level_pct)) + 50.0
+        post_sl_ml = ((float(req.equity) - final_risk_usd) / max(1e-9, req_margin_usd)) * 100.0 if req_margin_usd > 0 else 999.0
+        if margin_util_pct > max_util + 0.5 or post_sl_ml < stop_out_floor:
+            gold_alts = ("XAUUSDC", "XAUUSDM", "EURUSD", "GBPUSD") if meta.symbol.startswith(("XAU", "GOLD")) else ()
+            return _reject(
+                f"MARGIN_OR_STOPOUT_BREACH:util={margin_util_pct:.1f}%,ml={post_sl_ml:.0f}%",
+                tier=acp.tier,
+                quote_age_sec=round(q_age, 3) if q_age is not None else None,
+                recommended_alternatives=gold_alts,
+            )
 
     hard_cap_acct = float(req.equity) * (eff_cap_pct / 100.0)
     if final_risk_usd > hard_cap_acct + 0.01:
@@ -294,4 +359,8 @@ def evaluate_unified_order_risk(req: UnifiedRiskRequest) -> UnifiedRiskDecision:
         final_risk_pct=final_risk_pct,
         cost_r=rk.cost_r,
         quote_age_sec=rk.quote_age_sec,
+        required_margin_usd=req_margin_usd,
+        margin_util_pct=margin_util_pct,
+        leverage_used=eff_lev if eff_lev > 0 else 100.0,
+        execution_mode="MARKET",
     )

@@ -1,0 +1,76 @@
+{
+  "schema_version": "zyphron_3_5_shadow_2027",
+  "protocol_tag": "2027_FORWARD_SHADOW_ONLY",
+  "mode": "SHADOW",
+  "allow_parameter_tuning": false,
+  "started_at_utc": 1798800888,
+  "promotion_gate": {
+    "min_closed_trade_groups_per_tf": 100,
+    "min_weeks": 8.0,
+    "min_pf": 1.2,
+    "max_dd_pct": 6.0,
+    "risk_pct_per_trade": 0.5,
+    "require_zero_reconcile_errors": true
+  },
+  "frozen_champions": {
+    "15m": {
+      "champion_id": "T35-011",
+      "runner_up_id": "T35-010",
+      "strategy_id": "PIP_UNIFIED",
+      "tp_mode": "SPLIT_TP2_TP3",
+      "module_weights": {
+        "MACRO_BIAS": 0.0,
+        "SMC_STRUCTURE": 0.0,
+        "FLAG_CHANNEL": 0.0
+      },
+      "min_confluence_score": 72.0,
+      "min_confirmations": 3,
+      "sl_atr_mult": 1.8,
+      "max_sl_atr_cap": 2.8,
+      "tp1_r": 1.5,
+      "tp2_r": 2.4,
+      "tp3_r": 3.2,
+      "min_be_r": 1.1,
+      "blocked_hours": [
+        7,
+        9,
+        10,
+        11,
+        15,
+        17,
+        19,
+        20
+      ],
+      "blocked_sessions": [
+        "ASIA"
+      ],
+      "blocked_regimes": []
+    },
+    "1H": {
+      "champion_id": "T35-047",
+      "strategy_id": "PIP_UNIFIED",
+      "tp_mode": "TP3",
+      "module_weights": {
+        "MACRO_BIAS": 0.0,
+        "FLAG_CHANNEL": 0.0
+      },
+      "min_confluence_score": 70.0,
+      "min_confirmations": 3,
+      "sl_atr_mult": 1.25,
+      "max_sl_atr_cap": 1.4,
+      "tp1_r": 1.7,
+      "tp2_r": 2.6,
+      "tp3_r": 3.6,
+      "min_be_r": 1.45,
+      "blocked_hours": [
+        12,
+        17
+      ],
+      "blocked_sessions": [],
+      "blocked_regimes": [
+        "TRENDING"
+      ]
+    }
+  },
+  "params_sha256": "4a873b26749c8c1a27c3d9fdbfb7a5afe785c963b1f833cfb38d06e2256e1c1f"
+}

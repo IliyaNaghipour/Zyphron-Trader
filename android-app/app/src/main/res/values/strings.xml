@@ -1,6 +1,6 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
-    <string name="app_name">Zyphron Trader</string>
-    <string name="widget_name">Zyphron XAUUSD &amp; PnL</string>
+    <string name="app_name">ZyphronTrade</string>
+    <string name="widget_name">ZyphronTrade XAUUSD &amp; PnL</string>
     <string name="widget_desc">نمایش زنده قیمت طلا، تعداد پوزیشن باز و سود/زیان شناور</string>
 </resources>

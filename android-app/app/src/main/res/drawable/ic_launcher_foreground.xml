@@ -4,11 +4,44 @@
     android:height="108dp"
     android:viewportWidth="108"
     android:viewportHeight="108">
-    <!-- stylized Z + bullish candle mark -->
+    <!-- Bear Candle -->
     <path
-        android:fillColor="#3B82F6"
-        android:pathData="M30,33h48v9l-30,24h30v9h-48v-9l30,-24h-30z" />
+        android:pathData="M39,54 L39,74.5"
+        android:strokeWidth="2.2"
+        android:strokeColor="#F23645"
+        android:strokeLineCap="round" />
+    <path
+        android:fillColor="#F23645"
+        android:pathData="M36.95,58h4.1a2.2,2.2 0 0,1 2.2,2.2v7.1a2.2,2.2 0 0,1 -2.2,2.2h-4.1a2.2,2.2 0 0,1 -2.2,-2.2v-7.1a2.2,2.2 0 0,1 2.2,-2.2z" />
+    <!-- Bull Candle 1 -->
+    <path
+        android:pathData="M54,48.5 L54,68"
+        android:strokeWidth="2.2"
+        android:strokeColor="#10B981"
+        android:strokeLineCap="round" />
     <path
         android:fillColor="#10B981"
-        android:pathData="M71,24h3v10h-3zM69,27h7v5h-7z" />
+        android:pathData="M51.95,52.5h4.1a2.2,2.2 0 0,1 2.2,2.2v7.1a2.2,2.2 0 0,1 -2.2,2.2h-4.1a2.2,2.2 0 0,1 -2.2,-2.2v-7.1a2.2,2.2 0 0,1 2.2,-2.2z" />
+    <!-- Bull Candle 2 -->
+    <path
+        android:pathData="M69,42 L69,61.5"
+        android:strokeWidth="2.2"
+        android:strokeColor="#22C55E"
+        android:strokeLineCap="round" />
+    <path
+        android:fillColor="#22C55E"
+        android:pathData="M66.95,46h4.1a2.2,2.2 0 0,1 2.2,2.2v6.6a2.2,2.2 0 0,1 -2.2,2.2h-4.1a2.2,2.2 0 0,1 -2.2,-2.2v-6.6a2.2,2.2 0 0,1 2.2,-2.2z" />
+    <!-- Ascending Breakout Trend Arrow -->
+    <path
+        android:pathData="M34,51 L49,43.5 L56,47 L72,34.5"
+        android:strokeWidth="3.2"
+        android:strokeColor="#F8FAFC"
+        android:strokeLineCap="round"
+        android:strokeLineJoin="round" />
+    <path
+        android:pathData="M64,34 L73,33.75 L71.75,42.75"
+        android:strokeWidth="3.2"
+        android:strokeColor="#F8FAFC"
+        android:strokeLineCap="round"
+        android:strokeLineJoin="round" />
 </vector>
